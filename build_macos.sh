@@ -91,7 +91,8 @@ if [[ ! -x "$BIN" ]]; then
   exit 1
 fi
 echo "Smoke-testing the frozen app (Fast engine) ..."
-if ! QT_QPA_PLATFORM=offscreen "$BIN" --smoke; then
+# PLAQUE_SMOKE_REQUIRE_STATS=1: this build carries the statistics stack, so a missing SciPy must fail.
+if ! QT_QPA_PLATFORM=offscreen PLAQUE_SMOKE_REQUIRE_STATS=1 "$BIN" --smoke; then
   echo "ERROR: frozen --smoke failed." >&2
   exit 1
 fi

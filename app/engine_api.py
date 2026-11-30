@@ -683,7 +683,17 @@ def smoke(extra=None):
         except Exception as e:
             print(f"  {os.path.basename(p)}: ERROR {e}")
             ok = False
+    # The Lite / onedir Windows builds leave SciPy out on purpose (build/plaque_app.spec,
+    # plaque_app_onedir.spec), so there the statistics checks are reported as absent, not failed.
+    # A build that is MEANT to carry statistics sets PLAQUE_SMOKE_REQUIRE_STATS=1 (build_macos.sh
+    # does), and then a missing SciPy fails the gate like any other error.
+    import importlib.util
+    have_scipy = importlib.util.find_spec("scipy") is not None
+    need_stats = os.environ.get("PLAQUE_SMOKE_REQUIRE_STATS", "") not in ("", "0", "false", "False")
     for name, check in (("stats", _smoke_stats), ("agreement", _smoke_agreement)):
+        if not have_scipy and not need_stats:
+            print(f"  {name}: not in this build (SciPy is not bundled)")
+            continue
         try:
             print(f"  {name}: {check()}")
         except Exception as e:                       # noqa: BLE001 -- report, then fail the gate

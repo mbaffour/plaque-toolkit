@@ -43,3 +43,35 @@ def test_smoke_fails_when_the_statistics_fail(monkeypatch, capsys, which):
     assert engine_api.smoke() == 1
     out = capsys.readouterr().out
     assert "simulated statistics failure" in out and "SMOKE FAIL" in out
+
+
+def _smoke_without_scipy(monkeypatch, capsys, require):
+    import importlib.util
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a, **k: None if name == "scipy" else real(name, *a, **k))
+
+    def missing():
+        raise ImportError("No module named 'scipy'")
+    monkeypatch.setattr(engine_api, "_smoke_stats", missing)
+    monkeypatch.setattr(engine_api, "_smoke_agreement", missing)
+    if require:
+        monkeypatch.setenv("PLAQUE_SMOKE_REQUIRE_STATS", "1")
+    else:
+        monkeypatch.delenv("PLAQUE_SMOKE_REQUIRE_STATS", raising=False)
+    code = engine_api.smoke(None)          # the bundled sample images, as --smoke runs it
+    return code, capsys.readouterr().out
+
+
+def test_smoke_reports_statistics_as_absent_on_a_build_without_scipy(monkeypatch, capsys):
+    """Release review 2026-11: the Lite / onedir Windows specs exclude SciPy on purpose; their
+    smoke must say the statistics are not in the build, not fail."""
+    code, out = _smoke_without_scipy(monkeypatch, capsys, require=False)
+    assert code == 0, out
+    assert out.count("not in this build (SciPy is not bundled)") == 2 and "SMOKE OK" in out
+
+
+def test_smoke_fails_without_scipy_when_the_build_must_carry_statistics(monkeypatch, capsys):
+    """build_macos.sh sets PLAQUE_SMOKE_REQUIRE_STATS=1: there a missing SciPy fails the gate."""
+    code, out = _smoke_without_scipy(monkeypatch, capsys, require=True)
+    assert code == 1 and "SMOKE FAIL" in out, out
