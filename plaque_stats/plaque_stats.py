@@ -2033,9 +2033,26 @@ def _caption(fig, bits):
     return fig.text(0.012, 0.008, "\n".join(lines), ha="left", va="bottom", color="#5b6a65", **kw)
 
 
-def _final_size(fig):
+FINAL_SIZE_DPI = 300           # the export dpi the final size is measured at unless told otherwise
+
+
+def _final_size(fig, dpi=FINAL_SIZE_DPI):
     """(width, height) in inches of the figure as SAVED (bbox_inches="tight", 0.1 in padding),
-    after every layout step: front-ends report this instead of the requested size (CT-R2 g8 a)."""
+    after every layout step: front-ends report this instead of the requested size (CT-R2 g8 a).
+    It is measured by saving the figure exactly as the exports do (same rc, dpi and tight box)
+    into memory and reading the PNG's size, so it equals the file on every matplotlib: the tight
+    box of the screen renderer plus 0.2 in, used before, was ~0.1 in narrower than the saved file
+    on matplotlib 3.11 (CI 2026-11)."""
+    import io
+    import struct
+    try:
+        buf = io.BytesIO()
+        with matplotlib.rc_context(_FIG_RC):
+            fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="white")
+        w, h = struct.unpack(">II", buf.getvalue()[16:24])
+        return (round(w / float(dpi), 2), round(h / float(dpi), 2))
+    except Exception:                                    # noqa: BLE001
+        pass
     try:
         bb = fig.get_tightbbox(_renderer(fig))
         return (round(float(bb.width) + 0.2, 2), round(float(bb.height) + 0.2, 2))
@@ -3686,7 +3703,9 @@ def run_grouped(args):
     _save_fig(fig, base, args)
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
         _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
-    final_size = list(getattr(fig, "final_size_in", fig.get_size_inches()))
+    # the size of the files just written (their dpi; the layout measured it at FINAL_SIZE_DPI)
+    final_size = list(getattr(fig, "final_size_in", None) if (args["dpi"] == FINAL_SIZE_DPI and
+                      getattr(fig, "final_size_in", None)) else _final_size(fig, dpi=args["dpi"]))
     plt.close(fig)
 
     rn = palette_repeat_note(sub_order, o, "subgroup level", "a different marker")
@@ -3792,7 +3811,9 @@ def run(args):
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
         _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     ann = getattr(fig, "annotation_note", "")
-    final_size = list(getattr(fig, "final_size_in", fig.get_size_inches()))
+    # the size of the files just written (their dpi; the layout measured it at FINAL_SIZE_DPI)
+    final_size = list(getattr(fig, "final_size_in", None) if (args["dpi"] == FINAL_SIZE_DPI and
+                      getattr(fig, "final_size_in", None)) else _final_size(fig, dpi=args["dpi"]))
     plt.close(fig)
 
     if log_note:
