@@ -414,8 +414,16 @@ def test_detect_plates_needed_matches_statsmodels(tmp_path, detect):
     assert pw["pooled_sd"] == pytest.approx(sd, rel=1e-12)
     # statsmodels' power of a two-sided two-sample t-test: n is the smallest n with power >= 0.8
     # (solve_power is unreliable for very large effects, so the power function itself is checked)
+    # statsmodels calls scipy's noncentral t, which is NaN on SciPy 1.17 for large effects (d = 30
+    # here at n = 2..5, CI 2026-11): where it is not finite, the power is taken from the noncentral
+    # t's definition (test_power_scipy_compat._power_reference, independent of the engine)
+    from test_power_scipy_compat import _power_reference
     tt, d = TTestIndPower(), detect / sd
-    n_sm = next(n for n in range(2, 2000) if tt.power(effect_size=d, nobs1=n, alpha=0.05) >= 0.8)
+
+    def power(n):
+        p = float(tt.power(effect_size=d, nobs1=n, alpha=0.05))
+        return p if math.isfinite(p) else _power_reference(d, n)
+    n_sm = next(n for n in range(2, 2000) if power(n) >= 0.8)
     assert pw["n_for_detect"] == max(3, n_sm)
     s = ps.power_sentence(pw, "replicate")
     assert s.startswith("**Power:** to detect a difference of %.3g (the difference you named) with 80 %% "
