@@ -17,21 +17,27 @@ import sys
 import pandas as pd
 import pytest
 
-pytest.importorskip("PySide6")
-pytest.importorskip("pytestqt")
+try:
+    import PySide6  # noqa: F401
+    import pytestqt  # noqa: F401
+    HAVE_QT = True
+except ImportError:                                   # the CI image has neither
+    HAVE_QT = False
+needs_qt = pytest.mark.skipif(not HAVE_QT, reason="PySide6 / pytest-qt not installed")
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from PySide6.QtCore import Qt                                      # noqa: E402
-from PySide6.QtWidgets import QFileDialog, QMessageBox             # noqa: E402
-
 import plaque_qc                                                   # noqa: E402
 from app import batch_measure, engine_api                          # noqa: E402
-from app import ui as appui                                        # noqa: E402
 from app import validate as V                                      # noqa: E402
+
+if HAVE_QT:
+    from PySide6.QtCore import Qt                                  # noqa: E402
+    from PySide6.QtWidgets import QFileDialog, QMessageBox         # noqa: E402
+    from app import ui as appui                                    # noqa: E402
 
 TIMEOUT = 240_000
 TEST_PLATES = os.path.join(ROOT, "Test_plates")
@@ -44,6 +50,8 @@ def _mode_index(key):
     return [k for _l, k, _h in appui.MODES].index(key)
 
 
+
+
 def _batch_tab(win):
     return win.tabs.widget(1).widget()
 
@@ -54,6 +62,8 @@ def _compare_tab(win):
 
 @pytest.fixture
 def dialogs(monkeypatch):
+    if not HAVE_QT:
+        pytest.skip("PySide6 not installed")
     seen = []
     for name in ("warning", "information", "critical"):
         monkeypatch.setattr(QMessageBox, name, staticmethod(
@@ -86,6 +96,7 @@ def test_the_release_default_is_standard():
     assert engine_api.DEFAULT_PLAQUE_SIZE == "standard"
 
 
+@needs_qt
 def test_untouched_tabs_start_on_the_default_for_current_and_sensitive(window):
     dflt = engine_api.DEFAULT_PLAQUE_SIZE
     for box in _tabs_on_current(window):
@@ -98,6 +109,7 @@ def test_untouched_tabs_start_on_the_default_for_current_and_sensitive(window):
         assert tab.scale_box.scale() == "standard"
 
 
+@needs_qt
 def test_the_tooltips_say_default_only_for_the_default(window):
     box = window.measure_tab.scale_box
     window.measure_tab.mode.setCurrentIndex(_mode_index("current"))
@@ -113,6 +125,7 @@ def test_the_tooltips_say_default_only_for_the_default(window):
     assert "provisional" in tips["auto"]
 
 
+@needs_qt
 @pytest.mark.parametrize("chosen", ["auto", "small"])
 def test_changing_the_constant_changes_every_tab_table_and_text(qtbot, dialogs, monkeypatch,
                                                                 neutral_plate_tif, tmp_path, chosen):
@@ -168,6 +181,7 @@ def _label(path, img_name, img_path):
         json.dump({"meta": meta, "plaques": recs}, fh)
 
 
+@needs_qt
 def test_validate_scores_with_the_default_and_says_so(qtbot, neutral_plate_tif, tmp_path):
     from PySide6.QtCore import QThreadPool
     from PySide6.QtWidgets import QMainWindow
@@ -225,6 +239,11 @@ def test_the_one_sentence_for_a_plate_with_no_plaques():
     assert z("small") == ("No plaques found with Plaque size: Small. If the plate has plaques, choose "
                           "Auto or Standard and detect again.")
     assert z(None) == "" and z("nonsense") == ""            # Precise has no Plaque size
+    # Published offers only Standard and Small: Auto is never named
+    assert z("standard", published=True) == (
+        "No plaques found with Plaque size: Standard. If the plate has small plaques, choose Small "
+        "and detect again.")
+    assert "Auto" not in z("small", published=True).split("Plaque size: Small.")[1]
 
 
 def test_plate_11_has_zero_plaques_on_standard_and_many_on_small_and_auto():
@@ -247,6 +266,7 @@ def _open_on_measure(win, qtbot, monkeypatch, path, dish, scale=None):
     return tab
 
 
+@needs_qt
 def test_measure_tab_says_what_to_do_when_standard_finds_no_plaque(window, qtbot, monkeypatch, tmp_path):
     tab = _open_on_measure(window, qtbot, monkeypatch, PLATE_11, 55)        # the app's default
     assert tab.det["scale"] == engine_api.DEFAULT_PLAQUE_SIZE == "standard"
@@ -261,12 +281,14 @@ def test_measure_tab_says_what_to_do_when_standard_finds_no_plaque(window, qtbot
     assert tab.det["n_plaques"] == 38 and "No plaques found" not in tab.flag_label.text()
 
 
+@needs_qt
 def test_measure_tab_gives_no_hint_when_standard_finds_plaques(window, qtbot, monkeypatch,
                                                                neutral_plate_tif):
     tab = _open_on_measure(window, qtbot, monkeypatch, neutral_plate_tif, 90)
     assert tab.det["n_plaques"] > 0 and "No plaques found" not in tab.flag_label.text()
 
 
+@needs_qt
 def test_batch_tab_says_what_to_do_for_a_plate_with_no_plaques(window, qtbot, tmp_path, neutral_plate_tif):
     folder = tmp_path / "plates"
     folder.mkdir()
@@ -292,6 +314,7 @@ def test_batch_tab_says_what_to_do_for_a_plate_with_no_plaques(window, qtbot, tm
     assert "No plaques found" not in tab.status.text()
 
 
+@needs_qt
 def test_compare_tab_says_what_to_do_for_a_plate_with_no_plaques(window, qtbot, tmp_path):
     folder = tmp_path / "cmp"
     folder.mkdir()
@@ -303,12 +326,39 @@ def test_compare_tab_says_what_to_do_for_a_plate_with_no_plaques(window, qtbot, 
     tab.run()
     qtbot.waitUntil(lambda: tab.run_btn.isEnabled(), timeout=TIMEOUT)
     text = tab.qc.text()
-    assert plaque_qc.zero_plaque_sentence("standard", ["Plate_11"]) in text
-    assert "Also check the Dish size." in text
+    assert "0 plaques: Plate_11." in text
+    assert NO_PLAQUES in text and "Also check the Dish size." in text
 
 
+@needs_qt
 def test_every_tab_uses_the_same_helper_for_the_sentence():
     """One helper: the app's own source builds the sentence nowhere else."""
     src = open(os.path.join(ROOT, "app", "ui.py"), encoding="utf-8").read()
     assert src.count("zero_plaque_sentence(") == 3            # Measure, Batch, Compare
     assert "No plaques found" not in src
+
+
+@needs_qt
+def test_published_engine_hint_never_offers_auto(window, qtbot, monkeypatch, tmp_path):
+    """Published has no Auto in its Plaque size box, so its hint must not send the user there."""
+    tab = window.measure_tab
+    tab.mode.setCurrentIndex(_mode_index("published"))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (PLATE_11, "")))
+    tab.plate.setValue(55)
+    tab.det = None
+    tab.open_btn.click()
+    qtbot.waitUntil(lambda: tab.det is not None and not tab.busy, timeout=TIMEOUT)
+    assert tab.det["published"] is True and tab.det["n_plaques"] == 0
+    want = plaque_qc.zero_plaque_sentence("standard", published=True)
+    assert want in tab.flag_label.text() and "Auto" not in want
+    folder = tmp_path / "pub"
+    folder.mkdir()
+    shutil.copy(PLATE_11, folder / "Plate_11.tif")
+    b = _batch_tab(window)
+    b.mode.setCurrentIndex(_mode_index("published"))
+    b.folder.setText(str(folder))
+    b.plate.setValue(55)
+    b._run()
+    qtbot.waitUntil(lambda: b.last_out is not None, timeout=TIMEOUT)
+    assert plaque_qc.zero_plaque_sentence("standard", ["Plate_11.tif"], published=True) in b.status.text()
+    assert "or Auto" not in b.status.text()

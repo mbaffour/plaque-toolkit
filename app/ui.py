@@ -1277,7 +1277,8 @@ class MeasureTab(QWidget):
         # Standard (the default) can find no plaque at all on a plate of small plaques: say what
         # to do (the same sentence as the Batch and Compare tabs; no detection logic)
         if not len(df) and not det.get("n_plaques") and not det.get("plaques"):
-            zero_msg = plaque_qc.zero_plaque_sentence(det.get("scale"))
+            zero_msg = plaque_qc.zero_plaque_sentence(det.get("scale"),
+                                                      published=bool(det.get("published")))
             if zero_msg:
                 flag = (flag + "  ⚠ " + zero_msg) if flag else "⚠ " + zero_msg
         # CT-R2: the plate's size warnings, from the plaques NOW on screen (engine_api's one call)
@@ -1741,9 +1742,9 @@ def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
         parts.append("⚠ %s: %s" % (", ".join(nod), plaque_qc.no_dish_sentence()))
     if zero:
         import plaque_qc
-        hint = plaque_qc.zero_plaque_sentence(scale, zero)     # the one sentence, every tab
+        hint = plaque_qc.zero_plaque_sentence(scale)           # the one sentence, every tab
         if hint:
-            parts.append("⚠ %s  Also check the Dish size." % hint)
+            parts.append("⚠ 0 plaques: %s. %s Also check the Dish size." % (", ".join(zero), hint))
         else:
             parts.append("⚠ 0 plaques: %s." % ", ".join(zero))
     if flags is not None and len(flags):
@@ -2785,8 +2786,10 @@ class BatchTab(QWidget):
             import plaque_qc
             errs = df["error"] if "error" in df.columns else [""] * len(df)
             zero = [str(i) for i, k, e in zip(df["image"], df["n_plaques"], errs)
-                    if k == 0 and (pd.isna(e) or not str(e).strip())]
-            zero_msg = plaque_qc.zero_plaque_sentence(res.get("plaque_size"), zero) if zero else ""
+                    if not pd.isna(k) and k == 0 and (pd.isna(e) or not str(e).strip())]
+            zero_msg = plaque_qc.zero_plaque_sentence(
+                res.get("plaque_size"), zero,
+                published=MODES[self.mode.currentIndex()][1] == "published") if zero else ""
             if zero_msg:
                 msg += "   ⚠ " + zero_msg
         sub = batch_measure.subfolder_note(self.folder.text().strip())      # CT-R2 N11

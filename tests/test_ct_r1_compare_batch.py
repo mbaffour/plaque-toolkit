@@ -288,7 +288,7 @@ def test_batch_numbers_plaques_top_to_bottom_like_the_measure_tab(neutral_plate_
     folder = tmp_path / "f"
     folder.mkdir()
     shutil.copy(neutral_plate_tif, folder / "P.tif")
-    # the Batch tab's Current = the Auto plaque size (CT-R1 detection D1)
+    # the same plaque size on both sides: Auto, picked explicitly
     det = engine_api.detect_single(str(folder / "P.tif"), plate_mm=90, scale="auto")
     centres = [tuple(p["center"]) for p in det["plaques"]]
     ordered = sorted(det["plaques"], key=lambda p: (p["center"][1], p["center"][0]))
@@ -297,7 +297,7 @@ def test_batch_numbers_plaques_top_to_bottom_like_the_measure_tab(neutral_plate_
     assert engine_api.reading_order(det["plaques"]) == ordered
     assert [tuple(p["center"]) for p in det["plaques"]] == centres       # input left untouched
 
-    res = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current")
+    res = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current", scale="auto")
     want = engine_api.measure_table(ordered, det["orig_bgr"], det["pxl_per_mm"], det["lawn_gray"],
                                     published=False, plate=det.get("plate"))
     allp = pd.read_csv(os.path.join(res["out_dir"], "all_plaques.csv"))
