@@ -362,7 +362,7 @@ def test_n1_compare_tab_has_the_plaque_size_box_and_a_sized_column(window, qtbot
     assert not [d for d in dialogs.seen if d[0] == "critical"]
     hdr, rows = _table(tab.plate_table)
     assert hdr[:4] == ["Plate", "Phage", "Plaques", "Sized"]
-    b = batch_measure.batch_measure(str(folder), plate_mm=55, out_dir=str(tmp_path / "b"))
+    b = batch_measure.batch_measure(str(folder), plate_mm=55, scale="auto", out_dir=str(tmp_path / "b"))
     assert rows[0][2:4] == [str(b["summary_df"]["n_plaques"][0]), str(b["summary_df"]["n_sized"][0])]
     assert json.load(open(folder / "out_turbidity" / "run_metadata.json"))["args"]["plaque_size"] == "auto"
 

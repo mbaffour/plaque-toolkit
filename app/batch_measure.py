@@ -449,6 +449,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         "out_dir": out_dir,
         "n_images": N,
         "errors": errors,
+        "plaque_size": scale_used,      # what ran (None for Precise): the tab's no-plaque hint
     }
 
 

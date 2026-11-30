@@ -18,7 +18,7 @@ _LOCK = threading.Lock()
 # The default "Plaque size" of the Current / Sensitive engines, in ONE place (an open owner
 # decision, CT-R2 coordinator note A): the Measure, Batch and Compare tabs' Plaque size box,
 # app/batch_measure.py and app/validate.py all read it. One of plaque_gui.SCALES.
-DEFAULT_PLAQUE_SIZE = "auto"
+DEFAULT_PLAQUE_SIZE = "standard"
 
 
 def numpy_version():

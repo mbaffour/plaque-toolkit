@@ -603,9 +603,10 @@ def test_validate_scores_only_label_files_and_fails_bad_ones_with_reasons(neutra
                                      "column). Skipped 1 JSON file that is not a plaque label file.")
     from app import __version__
     sent = V.report_sentence(res, {"current": "Current (corrected)"}, __version__)
+    from app import engine_api
     assert sent.startswith("Against 1 hand-corrected plate (5 plaques), the Current (corrected) "
-                           "engine (plaque size Auto) of Plaque Toolkit %s detected plaques with "
-                           "precision" % __version__)
+                           "engine (plaque size %s) of Plaque Toolkit %s detected plaques with "
+                           "precision" % (V._SIZE_WORD[engine_api.DEFAULT_PLAQUE_SIZE], __version__))
 
 
 def test_validate_with_no_label_files_has_no_zero_row(tmp_path):

@@ -518,22 +518,25 @@ def test_f6_validate_names_the_plaque_size_and_says_plainly_when_the_image_is_mi
     # the label names an image path from another computer: found by name in the folder
     _label(d / "labels_plate0.json", "plate0.tif", r"C:\Users\x\Downloads\plate0.tif")
     _label(d / "labels_gone.json", "IMG_3907.jpeg", r"C:\Users\x\Downloads\IMG_3907.jpeg")
+    from app import engine_api
+    dflt = engine_api.DEFAULT_PLAQUE_SIZE           # what Current is scored with
+    cur = "Current, " + dflt.capitalize()
     res = V.validate(str(d), modes=("current", "published"))
     pp = res["per_plate_df"]
     assert list(pp.columns[:5]) == ["label_file", "image", "mode", "engine", "plaque_size"]
     ok = pp[pp["error"] == ""]
-    assert list(ok["engine"]) == ["Current, Auto", "Published, Standard"]
-    assert list(ok["plaque_size"]) == ["auto", "standard"]
+    assert list(ok["engine"]) == [cur, "Published, Standard"]
+    assert list(ok["plaque_size"]) == [dflt, "standard"]
     gone = pp[pp["label_file"] == "labels_gone.json"]
     assert set(gone["error"]) == {
         "FileNotFoundError: the image named in this label file (IMG_3907.jpeg) was not found next "
         "to it or in the chosen folder; put the photo there and run again"}
-    assert list(gone["engine"]) == ["Current, Auto", "Published, Standard"]
+    assert list(gone["engine"]) == [cur, "Published, Standard"]
     # a label file elsewhere: its image is also looked for in the chosen folder
     other = tmp_path / "elsewhere"; other.mkdir()
     _label(other / "labels_plate0.json", "plate0.tif", "/nowhere/plate0.tif")
     r = V.score_label_file(str(other / "labels_plate0.json"), mode="current", search_dir=str(d))
-    assert r["image"] == "plate0.tif" and r["engine"] == "Current, Auto"
+    assert r["image"] == "plate0.tif" and r["engine"] == cur
     # (the bundled validation/ground_truth labels hit the missing-image message on any machine
     # without the author's photos; not asserted here, it depends on the machine)
 
@@ -546,13 +549,15 @@ def test_f6_validate_status_counts_plates_and_save_follows(neutral_plate_tif, tm
         _label(d / ("labels_plate%d.json" % i), "plate%d.tif" % i, str(d / ("plate%d.tif" % i)))
     for i in range(2):
         _label(d / ("labels_gone%d.json" % i), "IMG_39%02d.jpeg" % i, r"C:\x\IMG_39%02d.jpeg" % i)
+    from app import engine_api
+    dflt = engine_api.DEFAULT_PLAQUE_SIZE.capitalize()
     res = V.validate(str(d), modes=("current", "published"))
     assert V.summary_status(res) == ("Scored 2 of 4 plates x 2 engines; 2 plates failed (see the "
                                      "last column).")
     pm = res["per_mode_df"]
-    assert list(pm["engine"]) == ["Current, Auto", "Published, Standard"]
+    assert list(pm["engine"]) == ["Current, " + dflt, "Published, Standard"]
     sent = V.report_sentence(res, {"current": "Current (corrected)", "published": "Published (validated)"}, "9.9")
-    assert "the Current (corrected) engine (plaque size Auto) of Plaque Toolkit 9.9" in sent
+    assert "the Current (corrected) engine (plaque size %s) of Plaque Toolkit 9.9" % dflt in sent
     assert "the Published (validated) engine (plaque size Standard) of Plaque Toolkit 9.9" in sent
     # one engine fails on one plate: that plate is a failed plate, and said so
     real = V.score_label_file
@@ -575,8 +580,8 @@ def test_f6_validate_status_counts_plates_and_save_follows(neutral_plate_tif, tm
     assert tab.status.text().startswith("Scored 2 of 4 plates x 2 engines; 2 plates failed")
     assert tab.save_btn.isEnabled()
     out = tab._save(str(tmp_path / "res.csv"))
-    assert list(pd.read_csv(out[0])["engine"]) == ["Current, Auto", "Published, Standard"]
-    assert "Current, Auto" in set(pd.read_csv(out[1])["engine"])
+    assert list(pd.read_csv(out[0])["engine"]) == ["Current, " + dflt, "Published, Standard"]
+    assert "Current, " + dflt in set(pd.read_csv(out[1])["engine"])
     # every plate fails: said plainly, nothing to save
     monkeypatch.setattr(V, "score_label_file", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("x")))
     res3 = V.validate(str(d), modes=("current", "published"))

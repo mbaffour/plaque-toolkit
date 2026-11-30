@@ -269,6 +269,28 @@ def no_dish_sentence(reason=None):
     return NO_DISH_WARNING.replace("No dish found:", "No dish found (%s):" % short_dish_reason(reason), 1)
 
 
+_ZERO_SIZE_WORD = {"auto": "Auto", "standard": "Standard", "small": "Small"}
+_ZERO_SIZE_TRY = {   # plaque size run -> (what the plate may have, what to choose)
+    "standard": ("small plaques", "Small or Auto"),
+    "auto": ("plaques", "Small"),
+    "small": ("plaques", "Auto or Standard"),
+}
+
+
+def zero_plaque_sentence(scale, names=None):
+    """The ONE sentence for a plate that came out with no plaques, said by the Measure tab, the
+    Batch tab and the Compare tab: what plaque size ran and what to try next, e.g. 'No plaques
+    found with Plaque size: Standard. If the plate has small plaques, choose Small or Auto and
+    detect again.' ``names`` (plates / images) are named after 'found'. '' when the run has no
+    Plaque size (Precise) or an unknown one."""
+    if scale not in _ZERO_SIZE_TRY:
+        return ""
+    have, choose = _ZERO_SIZE_TRY[scale]
+    where = (" on %s" % ", ".join(str(n) for n in names)) if names else ""
+    return ("No plaques found%s with Plaque size: %s. If the plate has %s, choose %s and detect again."
+            % (where, _ZERO_SIZE_WORD[scale], have, choose))
+
+
 def _point_in_poly(x, y, poly):
     """Ray casting; ``poly`` is a sequence of (x, y)."""
     inside = False

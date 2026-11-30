@@ -229,13 +229,15 @@ def test_d1_measure_tab_plaque_size_choice(qtbot, mixed_plate, monkeypatch):
     box = tab.scale_box
     tab.mode.setCurrentIndex(_mode_index(appui, "current"))
     assert [box.itemData(i) for i in range(box.count())] == ["auto", "standard", "small"]
-    assert box.scale() == "auto" and box.isEnabled()
+    assert box.scale() == appui.engine_api.DEFAULT_PLAQUE_SIZE and box.isEnabled()
     tab.mode.setCurrentIndex(_mode_index(appui, "published"))
     assert [box.itemData(i) for i in range(box.count())] == ["standard", "small"]
     assert box.scale() == "standard"
     tab.mode.setCurrentIndex(_mode_index(appui, "precise"))
     assert not box.isEnabled() and box.scale() is None
     tab.mode.setCurrentIndex(_mode_index(appui, "current"))
+    assert box.scale() == appui.engine_api.DEFAULT_PLAQUE_SIZE
+    box.set_scale("auto")                     # this test is about Auto's behaviour: pick it
     assert box.scale() == "auto"
 
     calls = []
@@ -275,7 +277,7 @@ def test_d1_batch_records_plaque_size_and_dish(tmp_path, mixed_plate):
     folder = tmp_path / "f"
     folder.mkdir()
     shutil.copy(mixed_plate, folder / "M.png")
-    res = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current")
+    res = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current", scale="auto")
     meta = json.load(open(os.path.join(res["out_dir"], "run_metadata.json")))
     assert meta["settings"]["plaque_size"] == "auto" and meta["settings"]["small"] is False
     assert meta["images"][0]["dish_source"] == "standard pass"
@@ -289,11 +291,12 @@ def test_d1_batch_records_plaque_size_and_dish(tmp_path, mixed_plate):
     assert meta["settings"]["plaque_size"] == "standard"     # Published never runs Auto
 
 
-def test_d1_validate_and_batch_mode_tables_use_auto():
+def test_d1_validate_and_batch_mode_tables_use_the_default_plaque_size():
     from app import batch_measure, validate
-    # CT-R2 (coordinator A): the plaque size comes from ONE constant, filled in at run time
+    # CT-R2 (coordinator A): the plaque size comes from ONE constant, filled in at run time.
+    # Release decision: the default is Standard (the command line's default pass).
     from app import engine_api
-    assert engine_api.DEFAULT_PLAQUE_SIZE == "auto"
+    assert engine_api.DEFAULT_PLAQUE_SIZE == "standard"
     assert batch_measure.MODE_KWARGS["current"] == {}
     assert batch_measure.MODE_KWARGS["sensitive"] == {"sensitive": True}
     assert validate._MODE_KWARGS["current"] == {}
@@ -770,6 +773,7 @@ def test_d8_flag_line_and_run_metadata_report_edge_sources(qtbot, tmp_path):
     qtbot.addWidget(win)
     tab = win.measure_tab
     tab.mode.setCurrentIndex(_mode_index(appui, "current"))
+    tab.scale_box.set_scale("auto")       # split pieces / SOURCE are Auto's; pick it
     tab.plate.setValue(90)
     tab.image_path = path
     tab._detect()
@@ -934,6 +938,7 @@ def test_d10a_measure_tab_and_batch_size_summary_leave_out_core_and_no_size(qtbo
     qtbot.addWidget(win)
     tab = win.measure_tab
     tab.mode.setCurrentIndex(_mode_index(appui, "current"))
+    tab.scale_box.set_scale("auto")       # CORE? / NO_SIZE are Auto's: pick it
     tab.plate.setValue(100)
     tab.image_path = SAMPLE_TIF
     tab._detect()
@@ -949,7 +954,7 @@ def test_d10a_measure_tab_and_batch_size_summary_leave_out_core_and_no_size(qtbo
     folder = tmp_path / "f"
     folder.mkdir()
     shutil.copy(SAMPLE_TIF, folder / "sample.tif")
-    res = batch_measure.batch_measure(str(folder), plate_mm=100, mode="current")
+    res = batch_measure.batch_measure(str(folder), plate_mm=100, mode="current", scale="auto")
     row = res["summary_df"].iloc[0]
     assert int(row["n_plaques"]) == 41 and int(row["n_sized"]) == 21
     assert round(float(row["median_diam_mm"]), 2) == 5.93

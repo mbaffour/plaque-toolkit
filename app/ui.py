@@ -160,18 +160,21 @@ class PlaqueSizeBox(QComboBox):
     engine family, so switching engine and back does not lose it."""
 
     TIPS = {
-        "auto": "Runs the detector at both scales: every plaque the standard scale finds keeps "
-                "its full outline, and plaques too small for it (< ~2.5 mm) are added from the "
-                "small scale (SOURCE = small). Recommended.",
-        "standard": "One pass at the standard scale (the command line's default). Plaques "
-                    "under ~2.5 mm are not found.",
+        "auto": "Both passes merged: every plaque the standard pass finds keeps its full outline, "
+                "and plaques too small for it (< ~2.5 mm) are added from the small pass "
+                "(SOURCE = small). Counts everything, but sizes only where they are reliable; "
+                "provisional.",
+        "standard": "The standard pass, the same as the command line's default (the path "
+                    "validated against manual tracing). Plaques under ~2.5 mm are not found: "
+                    "choose Small or Auto for a plate of small plaques.",
         # CT-R3 F2: say what the app's Small IS. It is not the command line's -small: the dish
         # comes from the standard pass and a plaque outlined twice (core and halo) counts once,
         # so counts and sizes can differ (Plate_6: 89 vs 96 plaques; Plate_8: every size 4.7 %).
         "small": "The small-plaque pass, with the dish taken from the standard pass and plaques "
-                 "outlined twice counted once; the command line's -small differs in both. Finds "
-                 "plaques under ~2.5 mm, but outlines only the core of plaques wider than ~50 px, "
-                 "so large plaques come out too small.",
+                 "outlined twice counted once; the command line's -small differs in both. For "
+                 "plates of small plaques (found from about 0.3 mm); large or haloed plaques "
+                 "(wider than ~50 px) are outlined at their dark centre, so they come out too "
+                 "small.",
     }
     # Published runs the unchanged published algorithm: one pass, the dish from that same pass,
     # nothing merged -- exactly `plaque_size_tool.py --published` (with -small for Small)
@@ -183,9 +186,19 @@ class PlaqueSizeBox(QComboBox):
                  "the core of plaques wider than ~50 px.",
     }
 
+    def _default_for(self, family):
+        """The Plaque size a family starts on: engine_api.DEFAULT_PLAQUE_SIZE (Published never
+        runs Auto, so it starts on Standard unless the constant is Small)."""
+        dflt = engine_api.DEFAULT_PLAQUE_SIZE
+        return (dflt if dflt in ("standard", "small") else "standard") if family == "published" else dflt
+
     def _tip(self, key):
         tips = self.TIPS_PUBLISHED if self._family == "published" else self.TIPS
-        return tips.get(key, self.TIPS.get(key, ""))
+        text = tips.get(key, self.TIPS.get(key, ""))
+        # "default" is said only for the choice the constant names, so it cannot disagree
+        if text and key == self._default_for(self._family):
+            text += " This is the default."
+        return text
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -193,9 +206,8 @@ class PlaqueSizeBox(QComboBox):
         self._labels = dict(_pg.SCALE_LABELS)
         # CT-R2 (coordinator A): the default lives in ONE place, engine_api.DEFAULT_PLAQUE_SIZE.
         # Published never runs Auto, so its default is Standard unless the constant is Small.
-        dflt = engine_api.DEFAULT_PLAQUE_SIZE
-        self._choice = {"published": dflt if dflt in ("standard", "small") else "standard",
-                        "other": dflt}
+        self._choice = {"published": self._default_for("published"),
+                        "other": self._default_for("other")}
         self._family = None
         self.currentIndexChanged.connect(self._remember)
         self.setToolTip("Plaque size: how the detector handles small and large plaques.")
@@ -354,7 +366,7 @@ class MeasureTab(QWidget):
         self.watershed.stateChanged.connect(lambda _=0: self._update_stale())
 
         # CT-R1 detection D1: Current / Sensitive used to force the small scale, which outlines
-        # only the core of large plaques; the default is now Auto (both scales merged)
+        # only the core of large plaques; the default is engine_api.DEFAULT_PLAQUE_SIZE
         self.scale_box = PlaqueSizeBox()
         self.scale_box.set_engine(MODES[self._def_mode][1])
         self.scale_box.currentIndexChanged.connect(lambda _=0: self._update_stale())
@@ -730,7 +742,7 @@ class MeasureTab(QWidget):
             (self.plate_100, "Set dish to 100 mm", "Quick-set the lid diameter to 100 mm."),
             (self.mode, "Detection engine", "Choose the plaque-detection engine."),
             (self.watershed, "Split touching plaques", "Separate plaques whose edges touch."),
-            (self.scale_box, "Plaque size", "Auto, Standard or Small plaque-size handling."),
+            (self.scale_box, "Plaque size", "Standard, Small or Auto plaque-size handling."),
             (self.exclude_overlaps, "Exclude overlapping plaques from statistics",
              "Leave overlapping plaques out of the median and mean diameter."),
             (self.orient_btn, "Orient image", "Rotate or flip the plate to match a reference orientation."),
@@ -1035,8 +1047,8 @@ class MeasureTab(QWidget):
         self._pending = req
         self._start_busy(_BUSY_STD)
         self.window().statusBar().showMessage(f"Detecting ({MODES[self.mode.currentIndex()][0]})…")
-        # CT-R1 detection D1: the "Plaque size" choice (Auto by default for Current/Sensitive;
-        # Published: Standard unless Small is chosen, = the command line)
+        # CT-R1 detection D1: the "Plaque size" choice (engine_api.DEFAULT_PLAQUE_SIZE for
+        # Current/Sensitive; Published: Standard unless Small is chosen, = the command line)
         kw = dict(plate_mm=self.plate.value(), watershed=self.watershed.isChecked(),
                   scale=self.scale_box.scale())
         if key == "published":
@@ -1262,6 +1274,12 @@ class MeasureTab(QWidget):
                 size_msg = ("Sizes from %d of %d plaques (%s)." % (len(stats_df), n, plaque_qc.left_out_said(
                     out, "counted but left out of the size summary", present=True)))
                 flag = (flag + "  " + size_msg) if flag else size_msg
+        # Standard (the default) can find no plaque at all on a plate of small plaques: say what
+        # to do (the same sentence as the Batch and Compare tabs; no detection logic)
+        if not len(df) and not det.get("n_plaques") and not det.get("plaques"):
+            zero_msg = plaque_qc.zero_plaque_sentence(det.get("scale"))
+            if zero_msg:
+                flag = (flag + "  ⚠ " + zero_msg) if flag else "⚠ " + zero_msg
         # CT-R2: the plate's size warnings, from the plaques NOW on screen (engine_api's one call)
         pw = engine_api.plate_warnings(self.editor.plaques, cal,
                                        flags=(df["QC_FLAG"].tolist() if "QC_FLAG" in df.columns else None))
@@ -1687,11 +1705,6 @@ BATCH_COLUMNS = {
 }
 
 
-_SIZE_TRY = {"standard": "Small (plaques under ~2.5 mm) or Auto (both scales)",
-             "auto": "Small (one pass at the small scale)",
-             "small": "Auto (both scales) or Standard"}
-
-
 def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
     """The Compare tab's QC sentence(s), from qc.csv rows `q` (CT-R1 F5). Polarity is a
     pass/fail only for plates measured against a blank (ABSOLUTE_OD): without one the engine
@@ -1727,11 +1740,10 @@ def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
         import plaque_qc
         parts.append("⚠ %s: %s" % (", ".join(nod), plaque_qc.no_dish_sentence()))
     if zero:
-        if scale in _SIZE_TRY:
-            parts.append("⚠ 0 plaques: %s. If %s plaques, run again with Plaque size %s, "
-                         "and check the Dish size." % (", ".join(zero),
-                                                       "this plate has" if len(zero) == 1 else "these plates have",
-                                                       _SIZE_TRY[scale]))
+        import plaque_qc
+        hint = plaque_qc.zero_plaque_sentence(scale, zero)     # the one sentence, every tab
+        if hint:
+            parts.append("⚠ %s  Also check the Dish size." % hint)
         else:
             parts.append("⚠ 0 plaques: %s." % ", ".join(zero))
     if flags is not None and len(flags):
@@ -2575,7 +2587,7 @@ class BatchTab(QWidget):
                              "Precise is very slow over a whole folder.")
         self.watershed = QCheckBox("Split touching plaques")
         # CT-R1 detection D1: "Plaque size" replaces the "Small plaques" box. Current /
-        # Sensitive: Auto (default), Standard or Small; Published: Standard (= the command
+        # Sensitive: Auto, Standard or Small (default engine_api.DEFAULT_PLAQUE_SIZE); Published: Standard (= the command
         # line's --published) or Small; Precise: fixed. It remembers the pick per engine.
         self.scale_box = PlaqueSizeBox()
         # CT-R1 F18: each box is only enabled for the engines that use it, and shows what the
@@ -2769,6 +2781,14 @@ class BatchTab(QWidget):
             msg = "%d image%s measured → %s" % (n - bad, "" if n - bad == 1 else "s", res["out_dir"])
             if bad:
                 msg += ("   ⚠ %d could not be measured (see the Problem column)" % bad)
+            # a plate with no plaques at all: the one sentence every tab says (Plaque size run)
+            import plaque_qc
+            errs = df["error"] if "error" in df.columns else [""] * len(df)
+            zero = [str(i) for i, k, e in zip(df["image"], df["n_plaques"], errs)
+                    if k == 0 and (pd.isna(e) or not str(e).strip())]
+            zero_msg = plaque_qc.zero_plaque_sentence(res.get("plaque_size"), zero) if zero else ""
+            if zero_msg:
+                msg += "   ⚠ " + zero_msg
         sub = batch_measure.subfolder_note(self.folder.text().strip())      # CT-R2 N11
         if sub:
             msg += "   " + sub
