@@ -466,14 +466,15 @@ def test_median_offers_only_iqr_ci_or_none(st, dialogs):
     st.analyse_btn.click()
     st.error_sel.setCurrentIndex(st.error_sel.findData("sem"))
     st.center_sel.setCurrentIndex(st.center_sel.findData("median"))
-    m = st.error_sel.model()
-    enabled = {st.error_sel.itemData(i): m.item(i).isEnabled() for i in range(st.error_sel.count())}
+    # read from the model's flags (no QStandardItem wrapper left behind; see ST._set_combo_row)
+    enabled = {st.error_sel.itemData(i): ST._combo_row_enabled(st.error_sel, i)
+               for i in range(st.error_sel.count())}
     assert enabled == {"auto": True, "sem": False, "ci95": True, "sd": False, "iqr": True, "none": True}
     assert st.error_sel.currentData() == "iqr" and st.err.text() == "" and st._last_fig is not None
     st.error_sel.setCurrentIndex(st.error_sel.findData("ci95"))
     assert "bootstrap interval of the median, approximate (too narrow" in st.fig_caption.text()   # CT-R2 N3 / CT-R3
     st.center_sel.setCurrentIndex(st.center_sel.findData("mean"))
-    assert all(m.item(i).isEnabled() for i in range(st.error_sel.count()))
+    assert all(ST._combo_row_enabled(st.error_sel, i) for i in range(st.error_sel.count()))
 
 
 def test_log_y_with_values_at_or_below_zero(st, dialogs):
