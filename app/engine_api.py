@@ -695,6 +695,22 @@ def smoke(extra=None):
     return 0 if ok else 1
 
 
+def _stats_engine():
+    """The statistics engine module (plaque_stats/plaque_stats.py), found the way the Analyze tab
+    finds it (app/study_tab.py _engine; not imported from there, which would load Qt): the
+    package import of a source checkout or the frozen app, or -- when something already imported
+    the engine FILE under the top-level name 'plaque_stats' (the standalone app's own layout, and
+    tests that put plaque_stats/ on sys.path) -- that module itself."""
+    try:
+        from plaque_stats import plaque_stats as ps
+        return ps
+    except ImportError:
+        m = sys.modules.get("plaque_stats")
+        if m is not None and hasattr(m, "run_stats"):
+            return m
+        raise
+
+
 def _smoke_stats():
     """One small statistics analysis through the engine the Analyze tab uses (plaque_stats run on
     its own example data set, written by make_example into a temp folder): proves SciPy / pandas
@@ -705,7 +721,7 @@ def _smoke_stats():
     import tempfile
     import matplotlib
     matplotlib.use("Agg", force=True)
-    from plaque_stats import plaque_stats as ps      # as the Analyze tab imports it
+    ps = _stats_engine()
     tmp = tempfile.mkdtemp(prefix="plaque_smoke_stats_")
     try:
         with contextlib.redirect_stdout(io.StringIO()):

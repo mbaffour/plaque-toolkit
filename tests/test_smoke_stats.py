@@ -18,7 +18,24 @@ def test_smoke_stats_and_agreement_run():
     assert "ICC" in engine_api._smoke_agreement()
 
 
-@pytest.mark.parametrize("which", ["_smoke_stats", "_smoke_agreement"])
+@pytest.mark.parametrize("first", ["flat", "package"])
+def test_smoke_stats_whichever_way_the_engine_was_imported_first(first):
+    """CI 2026-11: with the engine FILE already imported as the top-level module 'plaque_stats'
+    (tests and the standalone app put plaque_stats/ on sys.path), `from plaque_stats import
+    plaque_stats` raised ImportError and the smoke failed. A fresh interpreter for each order."""
+    import subprocess
+    pre = ("sys.path.insert(0, os.path.join(ROOT, 'plaque_stats')); import plaque_stats; "
+           "assert hasattr(plaque_stats, 'run_stats')" if first == "flat" else
+           "from plaque_stats import plaque_stats")
+    code = ("import os, sys; ROOT = %r; sys.path.insert(0, ROOT); %s; "
+            "from app import engine_api; print(engine_api._smoke_stats())" % (ROOT, pre))
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
+                       timeout=300, env={**os.environ, "MPLBACKEND": "Agg"})
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert "p = " in r.stdout
+
+
+@pytest.mark.parametrize("which",["_smoke_stats", "_smoke_agreement"])
 def test_smoke_fails_when_the_statistics_fail(monkeypatch, capsys, which):
     def boom():
         raise RuntimeError("simulated statistics failure")
