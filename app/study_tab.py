@@ -67,6 +67,40 @@ def _engine():
         raise
 
 
+def _set_combo_row(combo, row, enabled=None, tip=None):
+    """Enable / grey one entry of a QComboBox and set its tooltip WITHOUT leaving a QStandardItem
+    wrapper behind. shiboken keeps the Python wrapper of an item it did not create in its map
+    after use; once the combo is cleared or destroyed that address can be reused by a new C++
+    object, which then comes back as the stale QStandardItem (CI 2026-11: building a MainWindow
+    failed with "'QStandardItem' object has no attribute 'connect'" in QMenu.addAction). The
+    wrapper is invalidated right after use; the item itself is untouched."""
+    import shiboken6
+    it = combo.model().item(row)
+    if it is None:
+        return
+    try:
+        if enabled is not None:
+            it.setEnabled(bool(enabled))
+        if tip is not None:
+            it.setToolTip(tip)
+    finally:
+        shiboken6.invalidate(it)
+
+
+def _combo_row_enabled(combo, row):
+    """Is one entry of a QComboBox selectable? Read from the model's flags, so no item wrapper
+    is created (see _set_combo_row)."""
+    from PySide6.QtCore import Qt
+    m = combo.model()
+    return bool(m.flags(m.index(row, 0)) & Qt.ItemIsEnabled)
+
+
+def _combo_row_tip(combo, row):
+    """The tooltip of one entry of a QComboBox, read without an item wrapper."""
+    from PySide6.QtCore import Qt
+    return combo.itemData(row, Qt.ToolTipRole) or ""
+
+
 def _legend_key():
     """The legend-key module the engine draws its keys with (see _engine)."""
     try:
@@ -1730,10 +1764,9 @@ class StudyTab(QWidget):
         IQR / 95 % CI / none; Jitter only with raw plaques; in
         grouped mode the violins are always grey and brackets are always vs the control."""
         median = self.center_sel.currentData() == "median"
-        m = self.error_sel.model()
         for i in range(self.error_sel.count()):
             if self.error_sel.itemData(i) in ("sem", "sd"):
-                m.item(i).setEnabled(not median)
+                _set_combo_row(self.error_sel, i, enabled=not median)
         if median and self.error_sel.currentData() in ("sem", "sd"):
             self.error_sel.blockSignals(True)
             self.error_sel.setCurrentIndex(self.error_sel.findData("iqr"))
@@ -1760,23 +1793,18 @@ class StudyTab(QWidget):
             for combo, key, off, why in (
                     (self.var_sel, "no", dunnett, why_d % "assumes similar variances"),
                     (self.param_sel, "nonparametric", dunnett, why_d % "is parametric")):
-                it = combo.model().item(combo.findData(key))
-                it.setEnabled(not off)
-                it.setToolTip(why if off else "")
-            cm = self.cmp_to_sel.model()
+                _set_combo_row(combo, combo.findData(key), enabled=not off, tip=why if off else "")
             block = ("Variances: Unequal (Welch)" if welch else "Test: Non-parametric" if nonpar else "")
             for i in range(self.cmp_to_sel.count()):
                 if self.cmp_to_sel.itemData(i) is not None:
-                    cm.item(i).setEnabled(not block)
-                    cm.item(i).setToolTip(
+                    _set_combo_row(self.cmp_to_sel, i, enabled=not block, tip=
                         ("Dunnett's test cannot be combined with %s: it %s. Set %s back first."
                          % (block, "assumes similar variances" if welch else "is parametric",
                             "Variances to Auto or Equal" if welch else "Test to Auto or Parametric"))
                         if block else "")
-        am = self.annot_sel.model()
         for i in range(self.annot_sel.count()):
             if self.annot_sel.itemData(i) in ("all", "adjacent", "letters"):
-                am.item(i).setEnabled(not grouped)
+                _set_combo_row(self.annot_sel, i, enabled=not grouped)
         if grouped and self.annot_sel.currentData() in ("all", "adjacent", "letters"):
             self.annot_sel.blockSignals(True)
             self.annot_sel.setCurrentIndex(self.annot_sel.findData("auto"))

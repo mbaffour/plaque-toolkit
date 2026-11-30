@@ -175,6 +175,33 @@ def icc_a1(ref, test):
 ICC_CI_MIN_N = 5           # below this no interval is reported ("n too small for an interval")
 
 
+def _f_upper_quantile(p, d1, d2):
+    """x with P(F(d1, d2) > x) = p (p = 0.025 for the 0.975 quantile). SciPy's f.ppf, checked
+    against f.sf: with a Satterthwaite df near 0 (a negative ICC estimate) the true quantile is
+    beyond the range of a float (inf) or below the smallest one (0); SciPy 1.13 returned inf / 0
+    there but SciPy 1.17 returns a finite wrong value, which gave an interval where there is none
+    (CI 2026-11). When the check fails the quantile is found from f.sf directly."""
+    from scipy import stats as _st
+    x = float(_st.f.ppf(1.0 - p, d1, d2))
+    if _finite(x) and x > 0 and abs(float(_st.f.sf(x, d1, d2)) - p) <= 1e-6 * p:
+        return x
+    big, tiny = 1e300, 1e-300
+    if float(_st.f.sf(big, d1, d2)) > p:
+        return float("inf")
+    if float(_st.f.sf(tiny, d1, d2)) < p:
+        return 0.0
+    lo, hi = math.log(tiny), math.log(big)
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if float(_st.f.sf(math.exp(mid), d1, d2)) > p:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1e-13:
+            break
+    return math.exp(0.5 * (lo + hi))
+
+
 def icc_ci(tool, fiji, n_boot=None, seed=None):
     """95% CI of ICC(A,1) by the exact F interval of McGraw & Wong (1996), Table 7, case 2A
     (two-way, absolute agreement, single measure). CT-R1 SM-F15: replaces the percentile
@@ -192,8 +219,8 @@ def icc_ci(tool, fiji, n_boot=None, seed=None):
     a = k * icc / (n * (1 - icc))
     b = 1 + k * icc * (n - 1) / (n * (1 - icc))
     v = (a * msc + b * mse) ** 2 / ((a * msc) ** 2 / (k - 1) + (b * mse) ** 2 / ((n - 1) * (k - 1)))
-    fl = float(_st.f.ppf(0.975, n - 1, v))
-    fu = float(_st.f.ppf(0.975, v, n - 1))
+    fl = _f_upper_quantile(0.025, n - 1, v)
+    fu = _f_upper_quantile(0.025, v, n - 1)
     lo = n * (msr - fl * mse) / (fl * (k * msc + (k * n - k - n) * mse) + n * msr)
     hi = n * (fu * msr - mse) / (k * msc + (k * n - k - n) * mse + n * fu * msr)
     return float(lo), float(hi)

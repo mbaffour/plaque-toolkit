@@ -476,12 +476,12 @@ def test_no_command_line_flags_or_doubled_brackets_on_screen_in_any_combination(
             st.cmp_to_sel.setCurrentIndex(st.cmp_to_sel.findData(cmp_) if cmp_ else 0)
             for par in ("auto", "parametric", "nonparametric"):
                 i = st.param_sel.findData(par)
-                if not st.param_sel.model().item(i).isEnabled():
+                if not ST._combo_row_enabled(st.param_sel, i):
                     continue
                 st.param_sel.setCurrentIndex(i)
                 for var in ("auto", "yes", "no"):
                     j = st.var_sel.findData(var)
-                    if not st.var_sel.model().item(j).isEnabled():
+                    if not ST._combo_row_enabled(st.var_sel, j):
                         continue
                     st.var_sel.setCurrentIndex(j)
                     st.analyse_btn.click()
@@ -565,7 +565,8 @@ def test_compare_reference_follows_a_rename(st, dialogs, monkeypatch):
 
 
 def _enabled(combo, data):
-    return combo.model().item(combo.findData(data)).isEnabled()
+    # read from the model's flags (no QStandardItem wrapper left behind; see ST._set_combo_row)
+    return ST._combo_row_enabled(combo, combo.findData(data))
 
 
 def test_dunnett_greys_the_choices_it_cannot_be_combined_with(st, dialogs):
@@ -576,14 +577,14 @@ def test_dunnett_greys_the_choices_it_cannot_be_combined_with(st, dialogs):
     assert _enabled(st.var_sel, "no") and _enabled(st.param_sel, "nonparametric")
     st.cmp_to_sel.setCurrentIndex(st.cmp_to_sel.findData("mutA"))
     assert not _enabled(st.var_sel, "no") and not _enabled(st.param_sel, "nonparametric")
-    tip = st.var_sel.model().item(st.var_sel.findData("no")).toolTip()
+    tip = ST._combo_row_tip(st.var_sel, st.var_sel.findData("no"))
     assert "Dunnett" in tip and "similar variances" in tip
-    assert "parametric" in st.param_sel.model().item(st.param_sel.findData("nonparametric")).toolTip()
+    assert "parametric" in ST._combo_row_tip(st.param_sel, st.param_sel.findData("nonparametric"))
     st.cmp_to_sel.setCurrentIndex(0)                         # All pairs
     assert _enabled(st.var_sel, "no") and _enabled(st.param_sel, "nonparametric")
     st.var_sel.setCurrentIndex(st.var_sel.findData("no"))
     assert not _enabled(st.cmp_to_sel, "mutA")
-    assert "Variances: Unequal (Welch)" in st.cmp_to_sel.model().item(st.cmp_to_sel.findData("mutA")).toolTip()
+    assert "Variances: Unequal (Welch)" in ST._combo_row_tip(st.cmp_to_sel, st.cmp_to_sel.findData("mutA"))
     st.var_sel.setCurrentIndex(st.var_sel.findData("auto"))
     st.param_sel.setCurrentIndex(st.param_sel.findData("nonparametric"))
     assert not _enabled(st.cmp_to_sel, "WT")
@@ -748,3 +749,22 @@ def test_area_only_file_is_not_offered_area_as_the_diameter(st, dialogs, tmp_pat
     st.add_csv_btn.click()
     assert all("AREA_MM2" not in o for o in dialogs["offered"])
     assert ". —" not in st.err.text() and "JSON, not a CSV table. Skipped." in st.err.text()
+
+
+def test_no_combo_item_wrapper_outlives_its_use(st, dialogs):
+    """CI 2026-11: greying combo entries through QStandardItem wrappers left them in shiboken's
+    map; after the window went away a new QAction at the same address came back as the stale
+    QStandardItem and building the next MainWindow failed ("'QStandardItem' object has no
+    attribute 'connect'"). After every control sync no QStandardItem wrapper may remain."""
+    import gc
+    import shiboken6
+    from PySide6.QtGui import QStandardItem
+    _fill(st, THREE)
+    st.analyse_btn.click()
+    st.cmp_to_sel.setCurrentIndex(st.cmp_to_sel.findData("mutA"))
+    st.cmp_to_sel.setCurrentIndex(0)
+    st.var_sel.setCurrentIndex(st.var_sel.findData("no"))
+    st.center_sel.setCurrentIndex(st.center_sel.findData("median"))
+    gc.collect()
+    assert not [w for w in shiboken6.getAllValidWrappers() if isinstance(w, QStandardItem)]
+    assert not _enabled(st.cmp_to_sel, "mutA") and not _enabled(st.error_sel, "sd")
