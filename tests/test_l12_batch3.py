@@ -56,7 +56,8 @@ needs_links = pytest.mark.skipif(sys.platform.startswith("win"), reason="needs s
 LINKS = ["out folder", "plate folder", "per_plate.csv", "all_plaques.csv", "stale_per_plate.csv",
          "run_metadata.json", "stale_run_metadata.json", "a/data-green-a.csv",
          "a/stale_data-green-a.csv", "a/out_a.tif", "a/out_a_legend_text.txt",
-         "a/out_a_legend_key.png", "a/a_plate.fiji.txt", "a/precise_a.csv", "dangling table",
+         "a/out_a_legend_key.png", "a/a_plate.fiji.txt", "a/precise_a.csv", "a/a_pst.json",
+         "a/plaqseg_a.csv", "a/plaqseg_overlay_a.jpg", "dangling table",
          "dangling plate folder", "dangling out folder"]
 
 

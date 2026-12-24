@@ -256,7 +256,9 @@ def _own_names(name, path):
     stem = os.path.splitext(os.path.basename(path))[0]
     ours = ["data-green-%s.csv" % name, "out_%s_legend_text.txt" % name,
             "%s_plate.tif" % name, "%s_plate.fiji.txt" % name,
-            "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem]
+            "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem,
+            # the two-environment Precise route also leaves its in-between files here
+            "%s_pst.json" % stem, "plaqseg_%s.csv" % stem, "plaqseg_overlay_%s.jpg" % stem]
     ours += [pattern % (name, ext) for ext in IMAGE_EXTS
              for pattern in ("out_%s%s", "out_%s_legend_key%s")]
     return {f.lower() for f in ours}
