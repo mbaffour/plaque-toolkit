@@ -1094,8 +1094,13 @@ pairs_to_draw <- function(pw, lev, mode = "auto", posthoc = NA_character_) {
     }
     lab <- pw$signif
   }
+  # L12 UXA-13: the legend text ends with what the brackets mean, as annotation_sentence() in plaque_stats.py
+  sentence <- if (k == 2) "Bracket: the two samples, with the p value of the test."
+    else paste0(if (identical(mode, "all")) "Brackets: every pair." else "Brackets: the significant pairs.",
+                " Stars: * p < 0.05, ** p < 0.01, *** p < 0.001, ns = not significant (",
+                if (is.na(posthoc)) "adjusted p" else posthoc, ").")
   list(pairs = data.frame(i = match(pw$group1, lev), j = match(pw$group2, lev), label = lab,
-                          stringsAsFactors = FALSE), note = note, caption = caption)
+                          stringsAsFactors = FALSE), note = note, caption = caption, sentence = sentence)
 }
 # Bracket heights: every bracket sits ABOVE `top`, the tallest drawn element (violin top,
 # points, error bars), packed into as few levels as possible; `scale` grows the spacing with
@@ -1891,12 +1896,14 @@ server <- function(input, output, session) {
   load_paper_style <- function() {
     path <- paper_style_path()
     if (!file.exists(path)) {
-      paper_style_status(paste0("No paper style (looked for ", path, ")."))
+      # L12 UXA-17: the file's name only, never the server's folders
+      where <- if (nzchar(Sys.getenv("CFU_PAPER_STYLE", ""))) ", named by CFU_PAPER_STYLE" else " beside the app"
+      paper_style_status(paste0("No paper style (looked for ", basename(path), where, ")."))
       return(invisible(NULL))
     }
     style <- tryCatch(jsonlite::read_json(path, simplifyVector = TRUE), error = function(e) NULL)
     if (is.null(style) || !is.list(style)) {
-      paper_style_status(paste0("Paper style at ", path, " could not be read; nothing was applied."))
+      paper_style_status(paste0("Paper style ", basename(path), " could not be read; nothing was applied."))
       return(invisible(NULL))
     }
     s <- if (is.list(style$settings)) style$settings else style
@@ -1965,7 +1972,7 @@ server <- function(input, output, session) {
                    "sample_palette")
     paper_style_applied(list(inputs = applied, sample_palette = kept))
     paper_style_report(list(applied = said, skipped = skipped, unused = setdiff(names(s), used_keys)))
-    paper_style_status(paste0("Paper style: ", path, ", saved ",
+    paper_style_status(paste0("Paper style: ", basename(path), ", saved ",
                               if (!is.null(style$created_at)) style$created_at else "at an unknown time", "."))
     invisible(applied)
   }
@@ -2144,8 +2151,12 @@ server <- function(input, output, session) {
             geom_segment(data = bar, aes(x = x - 0.17, xend = x + 0.17, y = cen, yend = cen),
                          linewidth = 0.7, color = "#12211d", inherit.aes = FALSE)
       }
+      # L12 UXA-6: plate means side by side, as plaque_stats.py places them (x0 + linspace(-0.05, 0.05)),
+      # so plates with much the same mean do not hide one another
+      rm$.x <- as.numeric(rm$group) + stats::ave(numeric(nrow(rm)), rm$group, FUN = function(z)
+        if (length(z) > 1) seq(-0.05, 0.05, length.out = length(z)) else 0)
       g <- g +
-        geom_point(data = rm, aes(group, value, fill = replicate, shape = .shape),
+        geom_point(data = rm, aes(.x, value, fill = replicate, shape = .shape),
                    size = 4.2, color = "#12211d", stroke = 0.9) +
         scale_fill_manual(values = sm$rcol, name = "plate", guide = "none") +
         scale_color_manual(values = sm$rcol, name = "plate", guide = "none") +

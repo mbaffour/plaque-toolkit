@@ -318,3 +318,45 @@ def test_UXA5_r_uses_the_same_names():
         assert s.startswith("Diameter ") and "diameter_mm" not in s and len(re.findall(r"\d\)? mm[ ;.]", s)) == n, (k, s)
     src = open(os.path.join(APP, "app.R"), encoding="utf-8").read()
     assert "else axis_label(metric_name())" in src
+
+
+# --------------------------------------------------------------------------- UXA-6 / 13 / 17 (R)
+_R_APP = (
+    'library(shiny)\n'
+    'app <- shinyApp(ui, server)\n'
+    'ui_in <- list(group = "group", replicate = "replicate", value = "diameter_mm", order = "", unit = "auto",'
+    ' param = "auto", equal_var = "auto", show_points = TRUE, vfill = "auto", center = "mean", error = "auto",'
+    ' show_n = TRUE, frame = FALSE, show_sig = TRUE, annotate = "auto", log_y = FALSE, title = "", ylab = "",'
+    ' xlab = "", palette_name = "", palette = "", width = 8, height = 5.2, dpi = 300, place_key = TRUE,'
+    ' font_family = "sans", font_family_custom = "", base_size = 14, axis_color = "#33413c",'
+    ' axis_line_width = 0.6)\n')
+
+
+def test_UXA6_r_plate_means_are_side_by_side_and_UXA13_text_explains_brackets():
+    got = r_eval(_R_APP + (
+        'out <- NULL\n'
+        'testServer(app, {\n'
+        '  raw(read_plaque_table("example_data_wide.csv")$df); do.call(session$setInputs, ui_in)\n'
+        '  b <- ggplot2::ggplot_build(make_main())\n'
+        '  pts <- Filter(function(d) nrow(d) == 9 && all(c("x", "shape", "fill") %in% names(d)) && all(d$size == 4.2), b$data)\n'
+        '  auto <- annotation_text(); starter <- output$key_text\n'
+        '  session$setInputs(annotate = "all"); every <- annotation_text()\n'
+        '  session$setInputs(annotate = "auto", show_sig = FALSE); off <- annotation_text()\n'
+        '  out <<- list(x = as.numeric(pts[[1]]$x), auto = auto, starter = starter, every = every, off = off)\n'
+        '})\n'
+        'cat(jsonlite::toJSON(out, auto_unbox = TRUE, digits = NA), "\\n")\n'))
+    want = [g + d for g in (1, 2, 3) for d in (-0.05, 0.0, 0.05)]
+    assert sorted(got["x"]) == pytest.approx(want, abs=1e-9)
+    stars = " Stars: * p < 0.05, ** p < 0.01, *** p < 0.001, ns = not significant (Tukey HSD)."
+    assert got["auto"] == "Brackets: the significant pairs." + stars
+    assert got["every"] == "Brackets: every pair." + stars and got["off"] == ""
+    assert got["starter"].rstrip().endswith(got["auto"]), got["starter"]
+
+
+def test_UXA17_r_shows_no_server_path(monkeypatch):
+    got = r_eval(_R_APP + (
+        'out <- NULL\n'
+        'testServer(app, { load_paper_style(); session$flushReact(); out <<- output$paper_style_status })\n'
+        'cat(jsonlite::toJSON(list(s = paste(out, collapse = " ")), auto_unbox = TRUE), "\\n")\n'))
+    assert got["s"].startswith("No paper style (looked for no_paper_style.json, named by CFU_PAPER_STYLE)"), got
+    assert os.sep not in got["s"]

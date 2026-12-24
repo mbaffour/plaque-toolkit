@@ -99,7 +99,7 @@ def test_r_shiny_paper_style_times(r_output):
     the n row, the brackets and the key; the sample colours come from the file by name; the
     figure's own settings are untouched."""
     path = os.path.join(FIXTURES, "paper_style_times.json")
-    assert r_output["STATUS3"].startswith("Paper style: " + path + ", saved 2026-11-09")
+    assert r_output["STATUS3"].startswith("Paper style: " + os.path.basename(path) + ", saved 2026-11-09")
     applied = _pairs(r_output["APPLIED3"])
     assert applied == {"font_family": "Times New Roman", "font_family_custom": "",
                        "base_size": "13", "axis_color": "#333333", "axis_line_width": "0.8"}
@@ -138,7 +138,7 @@ def test_r_shiny_no_paper_style(r_output):
     """5. No file where CFU_PAPER_STYLE points: the status says so, nothing is applied, the
     defaults are drawn."""
     assert r_output["STATUS5"].startswith("No paper style (looked for ")
-    assert r_output["STATUS5"].endswith("no_paper_style.json).")
+    assert r_output["STATUS5"].endswith("no_paper_style.json, named by CFU_PAPER_STYLE).")
     assert r_output["APPLIED5"] == "0" and r_output["FONT_STATUS5"] == ""
     assert r_output["THEME5"] == "|14|#33413c|0.6"
     key = _pairs(r_output["KEY5"])
