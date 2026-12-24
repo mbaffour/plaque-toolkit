@@ -375,10 +375,25 @@ csv_safe <- function(df) {
   if (length(df)) names(df) <- fix(names(df))
   df
 }
-# L12 stats3: the one apostrophe csv_safe() and the desktop app add is taken off again on reading
+# L12 stats3: the one apostrophe csv_safe() and the desktop app add is taken off again on reading.
+# L12 V-analysis-2, as _unmark_names() in plaque_stats.py: a file this toolkit wrote comes back
+# exactly; in a hand-made file "'=a" is the sample =a, EXCEPT when the same column (or the header
+# row) also holds the bare "=a" (this toolkit never writes that): then "'=a" is kept as typed, so
+# two samples are never merged, and the read note says so. attr "kept": the names kept as typed.
 unmark <- function(v) {
   hit <- !is.na(v) & grepl("^'+[=+@\t\r-]", v)
-  v[hit] <- substring(v[hit], 2)
+  if (!any(hit)) return(v)
+  marked <- unique(v[hit])
+  # fewest apostrophes first: "'=a" is settled before "''=a"
+  marked <- marked[order(nchar(marked) - nchar(sub("^'+", "", marked)))]
+  taken <- v[!hit]; read <- marked
+  for (i in seq_along(marked)) {
+    out <- substring(marked[i], 2)
+    if (!out %in% taken) read[i] <- out
+    taken <- c(taken, read[i])
+  }
+  v[hit] <- read[match(v[hit], marked)]
+  attr(v, "kept") <- marked[read == marked]
   v
 }
 stop_data <- function(...) stop(structure(class = c("plaque_data_problem", "error", "condition"),
@@ -444,8 +459,14 @@ read_plaque_table <- function(path, name = basename(path)) {
   if (is.null(df))
     stop_data("'", name, "' could not be read as a table. Save it as CSV (comma delimited) and upload that file.")
   df <- as.data.frame(df, stringsAsFactors = FALSE, check.names = FALSE)
-  names(df) <- unmark(trimws(names(df)))
-  for (j in seq_along(df)) { df[[j]][is.na(df[[j]])] <- ""; df[[j]] <- unmark(trimws(df[[j]])) }
+  nm <- unmark(trimws(names(df))); kept <- attr(nm, "kept"); names(df) <- as.vector(nm)
+  for (j in seq_along(df)) {
+    df[[j]][is.na(df[[j]])] <- ""
+    v <- unmark(trimws(df[[j]])); kept <- c(kept, attr(v, "kept")); df[[j]] <- as.vector(v)
+  }
+  if (length(kept))
+    notes <- c(notes, paste0("kept as typed, with the apostrophe, because the same name without it is ",
+                             "also in the file: ", paste(unique(kept), collapse = ", ")))
   empty_col <- vapply(df, function(x) all(!nzchar(x)), TRUE) & grepl("^\\.\\.\\.[0-9]+$", names(df))
   df <- df[, !empty_col, drop = FALSE]                         # trailing delimiters from Excel
   if (ncol(df)) df <- df[rowSums(as.data.frame(lapply(df, nzchar))) > 0, , drop = FALSE]

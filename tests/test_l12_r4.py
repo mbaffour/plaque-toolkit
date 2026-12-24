@@ -218,3 +218,76 @@ def test_r_key_plate_entries_stay_under_their_heading(rscript, tmp_path):
             assert max(p for _, p in cells) <= 12, what
             if len(k["label"]) > 12 and k["np"] <= 11 and k["ns"] <= 11:
                 assert first_row == 1 and len({c for c, _ in cells[head:]}) == 1, what
+
+
+# ---------------------------------------------------------------- V-analysis-2: the formula mark
+def _awkward_names():
+    import itertools
+    alphabet = ["'", "=", "+", "-", "@", "\t", "\r", " ", "1", ".", "e", "a"]
+    names = ["".join(t) for n in range(5) for t in itertools.product(alphabet, repeat=n)]
+    return names + ["+a.tif", "'+a.tif", "''@y", "-80C stock", "-inf", "+nan", "-1_000", "-1e5",
+                    "=HYPERLINK(1)", "plain", "Plate_1.tif", "'=host"]
+
+
+def test_the_two_mark_helpers_agree_and_round_trip():
+    import summarize_plates as sp
+    for v in _awkward_names():
+        out = sp._safe_cell(v)
+        assert out == ("'" + v if ps._formula_like(v) else v), repr(v)
+        assert ps._unmark(out) == v or (out == v and ps._marked(v) is False), repr(v)
+    for v in (3, -2.5, None):
+        assert sp._safe_cell(v) is v
+
+
+def test_two_batch_plates_that_differ_by_an_apostrophe_stay_two(tmp_path):
+    import pandas as pd
+    import summarize_plates as sp
+    names = ["+a.tif", "'+a.tif"]
+    path = str(tmp_path / "all_plaques.csv")
+    pd.DataFrame({"IMAGE": [sp._safe_cell(n) for n in names], "DIAMETER_MM": [1.0, 2.0]}).to_csv(path, index=False)
+    assert list(ps.read_table(path, text_columns="all")["IMAGE"]) == names
+
+
+HAND = ("group,replicate,diameter_mm\n" + "".join(
+    "%s,p%d,%s\n" % (g, p, 1.0 + i + p / 10) for i, g in enumerate(["'=a", "=a"]) for p in (1, 2, 3)))
+
+
+def test_a_hand_made_file_keeps_two_groups(tmp_path):
+    path = tmp_path / "hand.csv"
+    path.write_text(HAND)
+    df, info = ps.read_table(str(path), return_info=True)
+    assert list(dict.fromkeys(df["group"])) == ["'=a", "=a"]
+    assert "kept as typed" in info["note"] and "'=a" in info["note"]
+    res = ps.run(dict(data=str(path), value="diameter_mm", out=str(tmp_path / "o"), formats=["png"]))
+    assert res["order"] == ["'=a", "=a"]
+
+
+def test_without_the_bare_name_the_apostrophe_is_the_mark(tmp_path):
+    path = tmp_path / "hand.csv"
+    path.write_text(HAND.replace("\n=a,", "\nWT,"))
+    df, info = ps.read_table(str(path), return_info=True)
+    assert list(dict.fromkeys(df["group"])) == ["=a", "WT"] and "kept as typed" not in info["note"]
+    # a toolkit file with both names "=a" and "'=a" still comes back exactly
+    path.write_text(HAND.replace("\n=a,", "\n''=a,"))
+    assert list(dict.fromkeys(ps.read_table(str(path))["group"])) == ["=a", "'=a"]
+
+
+def test_the_r_app_reads_by_the_same_rule(rscript, tmp_path):
+    files = {"hand": HAND, "mark": HAND.replace("\n=a,", "\nWT,"), "kit": HAND.replace("\n=a,", "\n''=a,")}
+    for k, text in files.items():
+        (tmp_path / (k + ".csv")).write_text(text)
+    script = tmp_path / "read.R"
+    script.write_text(r"""
+a <- commandArgs(trailingOnly = TRUE)
+suppressMessages(suppressWarnings(source(a[1], chdir = TRUE)))
+out <- lapply(a[-1], function(p) { r <- read_plaque_table(p); list(g = unique(r$df$group), notes = paste(r$notes, collapse = " ")) })
+cat(jsonlite::toJSON(out, auto_unbox = TRUE), "\n")
+""")
+    r = subprocess.run([rscript, str(script), APP] + [str(tmp_path / (k + ".csv")) for k in files],
+                       capture_output=True, text=True, timeout=300, cwd=os.path.dirname(APP))
+    assert r.returncode == 0, r.stderr[-3000:]
+    got = json.loads(r.stdout.strip().splitlines()[-1])
+    for k, res in zip(files, got):
+        df, info = ps.read_table(str(tmp_path / (k + ".csv")), return_info=True)
+        assert res["g"] == list(dict.fromkeys(df["group"])), k
+        assert ("kept as typed" in res["notes"]) == ("kept as typed" in info["note"]), k

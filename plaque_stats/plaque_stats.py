@@ -137,12 +137,31 @@ def _formula_like(v):
     return False
 
 
+def _marked(v):
+    return isinstance(v, str) and v.startswith("'") and v.lstrip("'").startswith(_FORMULA_STARTS)
+
+
 def _unmark(v):
     """Undo that one apostrophe on reading (L12 stats3: the desktop app and this engine write it,
     and a sample called "+phage" used to come back as "'+phage")."""
-    if isinstance(v, str) and v.startswith("'") and v.lstrip("'").startswith(_FORMULA_STARTS):
-        return v[1:]
-    return v
+    return v[1:] if _marked(v) else v
+
+
+def _unmark_names(values):
+    """{as written: as read} for the marked names of one column (or of the header row), and the list
+    of those kept as written (L12 V-analysis-2). Only a hand-made file can hold both "'=a" and "=a"
+    (this toolkit never writes "=a" bare): taking the mark off would merge two samples into one."""
+    taken = {v.strip(" ") for v in values if isinstance(v, str) and not _marked(v)}
+    read, kept = {}, []
+    # fewest apostrophes first: "'=a" must be settled before "''=a" (a toolkit file's "=a" and "'=a")
+    for v in sorted({v for v in values if _marked(v)}, key=lambda s: (len(s) - len(s.lstrip("'")), s)):
+        out = v[1:]
+        if out.strip(" ") in taken:
+            out = v
+            kept.append(v.strip(" "))
+        read[v] = out
+        taken.add(out.strip(" "))
+    return read, kept
 
 
 def csv_safe(df):
@@ -403,6 +422,10 @@ def read_table(path, return_info=False, *, text_columns=None):
     * The delimiter (comma, semicolon, tab, pipe) is detected from the header, and European
       decimal commas ("2,34") are read as numbers. A file that parses to a single column is
       refused with a message that says so.
+    * A leading apostrophe before = + - @ (or a tab) is read as the formula mark csv_safe() writes
+      and is taken off, so a file written by this toolkit comes back exactly, and in a hand-made
+      file "'=a" is the sample =a. One exception: if the same column (or the header row) also holds
+      the bare "=a", "'=a" is kept as typed, the two stay two samples, and the read note says so.
 
     text_columns : names of the columns to keep as text (run() passes the group / subgroup /
                    replicate / metric columns). None = every column that is not purely numeric,
@@ -464,11 +487,16 @@ def read_table(path, return_info=False, *, text_columns=None):
                 "%s was read as ONE column (%r). Expected a comma-, semicolon- or tab-separated "
                 "table with a header row, e.g. group,replicate,diameter_mm."
                 % (os.path.basename(str(path)), str(raw.columns[0]) if raw.shape[1] else ""))
-    columns = [_unmark(str(c).strip()) for c in raw.columns]
+    columns = [str(c).strip() for c in raw.columns]
+    read, kept = _unmark_names(columns)
+    columns = [read.get(c, c) for c in columns]
     raw.columns = range(len(columns))              # by position: two columns may share a name
     for i in raw.columns:
         if raw[i].dtype == object:
-            raw[i] = raw[i].map(_unmark)
+            read, k = _unmark_names(raw[i].dropna().tolist())
+            kept += k
+            if read:
+                raw[i] = raw[i].map(lambda v: read.get(v, v) if isinstance(v, str) else v)
     raw.columns = columns
     keep_all = isinstance(text_columns, str) and text_columns == "all"
     named = None if (text_columns is None or keep_all) else {str(c) for c in text_columns if c}
@@ -498,6 +526,9 @@ def read_table(path, return_info=False, *, text_columns=None):
     if info["comment_lines"]:
         bits.append("%d line%s starting with # skipped" % (info["comment_lines"],
                                                           "" if info["comment_lines"] == 1 else "s"))
+    if kept:
+        bits.append("kept as typed, with the apostrophe, because the same name without it is also "
+                    "in the file: %s" % ", ".join(dict.fromkeys(kept)))
     info["note"] = "; ".join(bits) + "."
     return (df, info) if return_info else df
 
