@@ -170,3 +170,96 @@ def test_u1_opening_another_image_offers_save_too(window, qtbot, dialogs, tmp_pa
     dialogs.question = QMessageBox.Save
     _open(window, qtbot, dialogs, other)
     assert _saved_csv(tmp_path).exists() and tab.image_path == other and not tab.editor.dirty
+
+
+# =========================================================================== UX-U11
+def _run_batch(window, qtbot, folder, scale=None):
+    tab = _tab(window, appui.BatchTab)
+    window.tabs.setCurrentIndex(1)
+    tab.folder.setText(str(folder))
+    if scale:
+        tab.scale_box.set_scale(scale)
+    tab._run()
+    qtbot.waitUntil(lambda: tab.run_btn.isEnabled(), timeout=TIMEOUT)
+    return tab
+
+
+def _select(tab, image):
+    images = list(tab.model.dataframe()["image"])
+    tab.table.selectRow(tab.proxy.mapFromSource(tab.model.index(images.index(image), 0)).row())
+
+
+def test_u11_batch_key_row_is_the_key_of_the_annotated_images(window, qtbot, dialogs, tmp_path,
+                                                              neutral_plate_tif, blank_plate_png):
+    """Text and saved files on the tab = the files the batch wrote beside each annotated image,
+    on a real plate with several outline classes."""
+    src = tmp_path / "in"
+    _copy(PLATE_6, src)
+    _copy(neutral_plate_tif, src)
+    _copy(blank_plate_png, src)
+    tab = _tab(window, appui.BatchTab)
+    assert not tab.key_btn.isEnabled() and tab.key_text.text() == ""
+    _run_batch(window, qtbot, src, scale="auto")
+    out = src / "out_batch"
+
+    def beside(stem, end):
+        return (out / stem / ("out_%s_legend_%s" % (stem, end)))
+    all_text = tab.key_text.text()
+    assert tab.key_cap.text() == "Legend text (all plates)" and tab.key_btn.isEnabled()
+    _select(tab, "Plate_6.tif")
+    assert tab.key_cap.text() == "Legend text (selected plate)"
+    assert tab.key_text.text() == beside("Plate_6", "text.txt").read_text(encoding="utf-8").strip()
+    assert "size not used" in tab.key_text.text()
+    for clause in tab.key_text.text().rstrip(".").split("; "):
+        assert clause in all_text
+    dest = tmp_path / "keys"
+    dest.mkdir()
+    dialogs.folder = str(dest)
+    tab.key_btn.click()
+    assert sorted(os.listdir(dest)) == ["out_Plate_6_legend_key.png", "out_Plate_6_legend_key.tif",
+                                        "out_Plate_6_legend_text.txt"]
+    assert (dest / "out_Plate_6_legend_key.png").read_bytes() == beside("Plate_6", "key.png").read_bytes()
+    # a plate without plaques has nothing to key
+    _select(tab, "blank_plate.png")
+    assert tab.key_text.text() == "" and not tab.key_btn.isEnabled()
+    # nothing selected: every plate + one key for the run
+    tab.table.clearSelection()
+    assert tab.key_text.text() == all_text
+    tab.key_btn.click()
+    names = set(os.listdir(dest))
+    assert {"batch_legend_key.png", "batch_legend_key.svg", "batch_legend_key.pdf",
+            "out_neutral_plate_legend_key.png"} <= names
+    assert not [n for n in names if "blank" in n]
+    assert (dest / "batch_legend_text.txt").read_text(encoding="utf-8").strip() == all_text
+    tab.key_copy.click()
+    assert QApplication.clipboard().text() == all_text
+
+
+def test_u11_the_batch_key_never_outlives_its_run(window, qtbot, dialogs, tmp_path, neutral_plate_tif,
+                                                  monkeypatch):
+    _copy(neutral_plate_tif, tmp_path / "in")
+    tab = _run_batch(window, qtbot, tmp_path / "in")
+    assert tab.key_text.text().startswith("auto-detected (green")
+
+    def boom(*a, **k):
+        raise RuntimeError("no")
+    monkeypatch.setattr(appui.batch_measure, "batch_measure", boom)
+    tab._run()
+    assert tab.key_text.text() == "" and not tab.key_btn.isEnabled()
+    qtbot.waitUntil(lambda: tab.run_btn.isEnabled(), timeout=TIMEOUT)
+    assert tab.key_text.text() == "" and not tab.key_btn.isEnabled()
+
+
+def test_u11_key_switch_starts_on_everywhere_and_is_remembered(window, qtbot, dialogs, tmp_path,
+                                                               neutral_plate_tif):
+    assert _tab(window, appui.BatchTab).key_cb.isChecked()
+    assert _tab(window, appui.CompareTab).key_cb.isChecked()
+    assert _tab(window, appui.AgreementTab).key_cb.isChecked()
+    assert window.study_tab.legend_cb.isChecked()
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a"))
+    assert tab.editor.key_cb.isChecked() and tab.editor.key_on_figure
+    assert tab.editor._key_item is not None and not tab.editor.dirty
+    tab.editor.key_cb.setChecked(False)
+    tab.redetect_btn.click()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert not tab.editor.key_cb.isChecked() and tab.editor._key_item is None

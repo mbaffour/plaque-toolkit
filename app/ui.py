@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QFrame, QProgressBar, QStyle, QMenu, QAbstractItemView, QPlainTextEdit,
     QDialog, QTextBrowser, QLayout, QSizePolicy, QToolButton)
 
-from app import __version__, engine_api, style, batch_measure, validate
+from app import __version__, engine_api, style, batch_key, batch_measure, validate
 from app.study_tab import StudyTab
 from app.workers import Worker
 from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView
@@ -1123,7 +1123,11 @@ class MeasureTab(QWidget):
         det["orientation"] = list(self._orient_ops)
 
     def _mount_editor(self):
+        # L12 UX-U11: "Place key on figure" starts ON on every tab; a user who switched it off
+        # keeps it off for the next image too (each detection makes a new editor)
+        key_on = True
         if self.editor is not None:
+            key_on = self.editor.key_cb.isChecked()
             self.editor.setParent(None)
         else:
             self.placeholder.setParent(None)
@@ -1131,6 +1135,8 @@ class MeasureTab(QWidget):
                                    os.path.join(os.path.dirname(self.image_path), "out"),
                                    on_change=self.refresh_table,
                                    face=style.LIGHT["surface"])
+        self.editor.key_cb.setChecked(key_on)
+        self.editor._update_hint()                 # the normal hint, not "legend key placed on"
         self.editor.selection_changed.connect(self._on_canvas_selection)
         self.editor.calibration_changed.connect(self._on_calibration_changed)
         self.editor.dirty_changed.connect(lambda _on=True: self._show_status())
@@ -2297,8 +2303,8 @@ class AboutTab(QWidget):
             "ICC, r, a method-comparison figure and a sentence for your paper.</li>"
             "<li><b>About</b> — this page.</li></ul>"
 
-            "<p><b>Legend key</b> — every figure (Analyze, Compare turbidity, Fiji agreement) "
-            "has a <b>Legend key…</b> button that saves a small image listing each sample, point "
+            "<p><b>Legend key</b> — every figure (Measure, Batch, Compare turbidity, Analyze, Fiji "
+            "agreement) has a <b>Legend key…</b> button (in Measure: under <b>More ▾</b>) that saves a small image listing each sample, point "
             "and line style with its exact colour, in the figure’s format; a <b>legend text starter</b> "
             "sentence to paste into your figure legend (with Copy); and a <b>Place key on figure</b> "
             "switch that draws the same key on the figure itself.</p>"
@@ -2627,11 +2633,27 @@ class BatchTab(QWidget):
                               "cropping a plaque keeps the scale for a scale bar.")
         # CT-R2 N8 (standing figure rule): every annotated image gets its legend key + legend
         # text beside it; this switch also draws the key ON each annotated image
-        self.key_cb = QCheckBox("Place key on figure")
+        self.key_cb = QCheckBox("Place key on figure"); self.key_cb.setChecked(True)
         self.key_cb.setToolTip("Draw the legend key (what each outline colour and line means) on "
-                               "every annotated image. The stand-alone key and the legend text are "
-                               "saved beside each annotated image either way "
+                               "every annotated image of the next run. The stand-alone key and the "
+                               "legend text are saved beside each annotated image either way "
                                "(out_<name>_legend_key.*, out_<name>_legend_text.txt).")
+        # L12 UX-U11: the same key row as the other tabs, for the annotated images of this run
+        self._all_df = None                # the last run's plaque table (its keys come from it)
+        self._run_precise = False
+        self.key_cap = QLabel("Legend text"); self.key_cap.setObjectName("FieldLabel")
+        self.key_text = QLineEdit(); self.key_text.setReadOnly(True)
+        self.key_text.setPlaceholderText("appears after a run")
+        self.key_text.setToolTip("Legend text starter: every outline colour on the annotated images "
+                                 "in words. Select plates in the table for their own text; with "
+                                 "nothing selected it covers every plate of the run.")
+        self.key_copy = QPushButton("Copy"); self.key_copy.setToolTip("Copy the legend text to the clipboard.")
+        self.key_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.key_text.text()))
+        self.key_btn = QPushButton("Legend key…"); self.key_btn.clicked.connect(self._save_keys)
+        self.key_btn.setToolTip("Save the legend key of the annotated images: each outline colour and "
+                                "line style with its name, as an image, with the legend text. For the "
+                                "plates selected in the table, or for all of them (plus one key for "
+                                "the whole run).")
 
         self.run_btn = QPushButton(" Run batch"); self.run_btn.setObjectName("Primary")
         self.run_btn.setIcon(_icon(QStyle.SP_MediaPlay)); self.run_btn.clicked.connect(self._run)
@@ -2649,6 +2671,8 @@ class BatchTab(QWidget):
         # whole counts, blanks instead of "nan", 4 significant digits, full header labels,
         # natural image order (CT-R1 F18) -- see SummaryTableModel
         self.table, self.model, self.proxy = _summary_table(BATCH_COLUMNS)
+        self.table.selectionModel().selectionChanged.connect(lambda *_: self._refresh_key())
+        self._refresh_key()
         self._sync_options()
 
         inputs = QGroupBox("Batch inputs")
@@ -2670,7 +2694,9 @@ class BatchTab(QWidget):
 
         card = QFrame(); card.setObjectName("Card"); cl = QVBoxLayout(card); cl.setContentsMargins(12, 10, 12, 12)
         cap = QLabel("Per-plate summary"); cap.setObjectName("SummaryHeading")
-        cl.addWidget(cap); cl.addWidget(self.table)
+        keyrow = QHBoxLayout(); keyrow.addWidget(self.key_cap); keyrow.addWidget(self.key_text, 1)
+        keyrow.addWidget(self.key_copy); keyrow.addWidget(self.key_btn)
+        cl.addWidget(cap); cl.addWidget(self.table); cl.addLayout(keyrow)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12); lay.setSpacing(10)
         lay.addWidget(inputs); lay.addLayout(runrow); lay.addWidget(self.status); lay.addWidget(card, 1)
@@ -2762,6 +2788,9 @@ class BatchTab(QWidget):
             QMessageBox.information(self, "Heads-up",
                                     "Precise runs the deep model on every image (~1 min each). "
                                     "For a large folder, Current is far faster.")
+        self._all_df = None                    # the previous run's keys do not describe this one
+        self._run_precise = key == "precise"
+        self._refresh_key()
         self._set_busy(True); self.window().statusBar().showMessage("Batch running…")
         # only what applies to this engine is passed on (and so recorded in run_metadata.json)
         w = Worker(batch_measure.batch_measure, folder, plate_mm=self.plate.value(), mode=key,
@@ -2795,6 +2824,8 @@ class BatchTab(QWidget):
             cols = [c for c in df.columns if c not in front]
             df = df[cols[:1] + front + cols[1:]]
         self.model.set_dataframe(df)
+        self._all_df = res.get("all_df")
+        self._refresh_key()
         self.table.sortByColumn(0, Qt.AscendingOrder)     # by image name, natural order
         _fit_columns(self.table, max_width=300)
         self.last_out = res["out_dir"]; self.open_btn.setEnabled(True)
@@ -2819,6 +2850,45 @@ class BatchTab(QWidget):
         if sub:
             msg += "   " + sub
         self.status.setText(msg); self.window().statusBar().showMessage(msg)
+
+    # -- legend key of the annotated images (L12 UX-U11) ---------------------- #
+    def _key_images(self):
+        """(images the key row describes, True when the user selected them): the plates selected
+        in the table, else every plate of the run on screen."""
+        df = self.model.dataframe()
+        if self._all_df is None or "image" not in df.columns:
+            return [], False
+        rows = sorted({self.proxy.mapToSource(ix).row()
+                       for ix in self.table.selectionModel().selectedIndexes()})
+        images = [str(v) for v in df["image"]]
+        return ([images[r] for r in rows], True) if rows else (images, False)
+
+    def _refresh_key(self):
+        from plaque_stats import legend_key
+        images, picked = self._key_images()
+        key = batch_key.run_key(self._all_df, images, self._run_precise)
+        self.key_text.setText(legend_key.text_starter(key) if key else "")
+        self.key_text.setCursorPosition(0)
+        self.key_text.setPlaceholderText("no plaques, so there is no legend" if images
+                                         else "appears after a run")
+        self.key_cap.setText("Legend text" if not images else "Legend text (%s)" % (
+            "all plates" if not picked else
+            "selected plate" if len(images) == 1 else "%d selected plates" % len(images)))
+        self.key_copy.setEnabled(bool(key)); self.key_btn.setEnabled(bool(key))
+
+    def _save_keys(self):
+        """One click: the legend keys of the annotated images, into a folder the user picks."""
+        images, _picked = self._key_images()
+        dest = QFileDialog.getExistingDirectory(self, "Save the legend keys to…", self.last_out or "")
+        if not dest or not images:
+            return
+        try:
+            paths = batch_key.save_keys(self._all_df, images, dest, self._run_precise)
+        except Exception as e:                       # noqa: BLE001 -- report, never crash
+            QMessageBox.warning(self, "Legend key",
+                                "Could not save the legend keys to %s:\n%s" % (dest, e))
+            return
+        self.window().statusBar().showMessage("Legend keys saved (%d files) → %s" % (len(paths), dest), 8000)
 
     def _err(self, m):
         self._set_busy(False)
