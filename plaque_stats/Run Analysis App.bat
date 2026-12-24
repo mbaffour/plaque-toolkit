@@ -94,11 +94,10 @@ set "PYCMD=python"
 
 echo.
 
-rem Free port 8000 first so a leftover server of THIS app from a previous run
-rem can't keep serving the OLD app. Any other program on the port is left running (L12 SEC-S13).
+rem Always use port 8000, and free it first so a leftover server from a previous run
+rem can't keep serving the OLD app. Only the listener on this exact port is stopped.
 set "PLAQUE_PORT=8000"
-set "PT_APP=%~dp0app_py.py"
-powershell -NoProfile -Command "Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $_.OwningProcess); if ($p.CommandLine -and ($p.CommandLine.ToLower().Contains($env:PT_APP.ToLower()) -or $p.CommandLine -match '-m\s+plaque_stats_launch')) { Stop-Process -Id $p.ProcessId -Force } else { Write-Host 'Port 8000 is used by another program, which was left running.' } }"
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr "127.0.0.1:8000" ^| findstr LISTENING') do taskkill /F /PID %%P >nul 2>nul
 
 rem Prefer the launcher module; fall back to 'shiny run' if it isn't importable.
 

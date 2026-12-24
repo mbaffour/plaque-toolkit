@@ -52,9 +52,8 @@ set "PYCMD=python"
 
 :run
 rem Free port 8010 if a server from a previous run is still bound to it — otherwise the
-rem browser keeps showing the OLD app. Only this app's own earlier server is stopped (L12 SEC-S13).
-set "PT_APP=%~dp0app_py.py"
-powershell -NoProfile -Command "Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8010 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $_.OwningProcess); if ($p.CommandLine -and ($p.CommandLine.ToLower().Contains($env:PT_APP.ToLower()))) { Stop-Process -Id $p.ProcessId -Force } else { Write-Host 'Port 8010 is used by another program, which was left running.' } }"
+rem browser keeps showing the OLD app. Only the listener on this exact port is stopped.
+for /f "tokens=5" %%P in ('netstat -ano ^| findstr "127.0.0.1:8010" ^| findstr LISTENING') do taskkill /F /PID %%P >nul 2>nul
 echo Launching...
 %PYCMD% -m shiny run --launch-browser --port 8010 "%~dp0app_py.py"
 

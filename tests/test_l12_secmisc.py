@@ -192,15 +192,15 @@ def test_launchers_quote_the_paths_they_echo_and_keep_delayed_expansion_off():
 
 @pytest.mark.parametrize("rel,port", [("plaque_stats/Run Analysis App.bat", 8000),
                                       ("plaque_stats/agreement/Run Agreement App (browser).bat", 8010)])
-def test_web_launchers_stop_only_their_own_server(rel, port):
+def test_web_launchers_free_only_their_own_port(rel, port):
+    # SEC-S13 is NOT closed for these two: a rewrite that checked the process's command line could
+    # not be run or syntax-checked without Windows, so the original line is kept. What it does
+    # is pinned here: it stops the LISTENER on this app's own loopback port and nothing else.
     lines = dict(_bats())[os.path.normpath(rel)]
-    text = "\n".join(lines)
-    assert "taskkill" not in text.lower()
-    assert 'set "PT_APP=%~dp0app_py.py"' in lines
-    (kill,) = [x for x in lines if "Stop-Process" in x]
-    assert "-LocalPort %d -State Listen" % port in kill
-    assert "if ($p.CommandLine -and ($p.CommandLine.ToLower().Contains($env:PT_APP.ToLower())" in kill
-    assert kill.index("if ($p.CommandLine") < kill.index("Stop-Process")
+    (kill,) = [x for x in lines if "taskkill" in x.lower()]
+    assert 'findstr "127.0.0.1:%d"' % port in kill and "findstr LISTENING" in kill
+    assert "/IM" not in kill.upper()                 # by process id of that listener, never by name
+    assert not any("Stop-Process" in x for x in lines)
 
 
 # --------------------------------------------------------- SEC-S15 GitHub Actions

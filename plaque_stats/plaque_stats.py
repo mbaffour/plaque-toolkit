@@ -61,6 +61,11 @@ try:                                    # flat: python plaque_stats.py, the whee
     import legend_key as _lk
 except ImportError:                     # imported as plaque_stats.plaque_stats (desktop app, repo root)
     from . import legend_key as _lk
+# `from plaque_stats import legend_key` must work whichever `plaque_stats` Python finds first: the
+# folder (repo root on the path) or THIS file (plaque_stats/ itself on the path: the Shiny app, the
+# flat wheel, two older test files). Without this name the second case silently lost every legend
+# key written by the measuring tools (L12, found by the full-suite gate).
+legend_key = _lk
 
 __version__ = "1.1.0"            # the stand-alone plaque-stats package's own version
 

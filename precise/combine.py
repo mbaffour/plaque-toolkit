@@ -177,6 +177,10 @@ def load_clf():
     spec = importlib.util.spec_from_file_location("clf_infer", infer_path)
     infer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(infer)
+    # L12 SEC-S6: the classifier checkpoint is a pickle; check it is the shipped file before it
+    # is opened (the app's warm-up and the two-environment path come through here, not pipeline)
+    from precise import weights_check                 # _ROOT is on sys.path (top of this file)
+    weights_check.verify_once(weights_check.CLF_WEIGHTS)
     model, meta = infer.load_model()
     _CLF_CACHE = (infer, model, meta)
     return _CLF_CACHE

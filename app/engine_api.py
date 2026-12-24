@@ -309,6 +309,10 @@ def _torch_inprocess_available():
         return _TORCH_INPROC
     except NameError:
         pass
+    # L12 SEC-S10: ultralytics must not check online or install packages by itself, whichever
+    # entry point imports it first (plaque_app.py sets the same two; setdefault keeps a user's own)
+    os.environ.setdefault("YOLO_OFFLINE", "true")
+    os.environ.setdefault("YOLO_AUTOINSTALL", "false")
     try:
         import torch        # noqa: F401
         import ultralytics  # noqa: F401
