@@ -186,3 +186,19 @@ def test_web_launchers_stop_only_their_own_server(rel, port):
     assert "-LocalPort %d -State Listen" % port in kill
     assert "if ($p.CommandLine -and ($p.CommandLine.ToLower().Contains($env:PT_APP.ToLower())" in kill
     assert kill.index("if ($p.CommandLine") < kill.index("Stop-Process")
+
+
+# --------------------------------------------------------- SEC-S15 GitHub Actions
+def test_workflows_are_read_only_and_pin_actions_to_commits():
+    import glob
+    import re
+    files = glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml"))
+    assert len(files) >= 2
+    for p in files:
+        with open(p) as fh:
+            text = fh.read()
+        assert "\npermissions:\n  contents: read\n\njobs:\n" in text, p
+        uses = re.findall(r"uses:\s*(.+)", text)
+        assert uses
+        for u in uses:
+            assert re.match(r"[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$", u), u
