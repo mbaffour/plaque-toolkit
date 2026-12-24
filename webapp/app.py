@@ -146,6 +146,55 @@ def _measure_upload(files, src, name, plate_mm, clf):
         shutil.rmtree(upload, ignore_errors=True)
 
 
+# L12 SEC-S4 / SEC-S5: a small file can unpack to gigabytes, so both limits are checked from the
+# file size and the image header, before anything decodes the pixels
+MAX_UPLOAD_MB = 30
+MAX_MEGAPIXELS = 60
+
+
+class UploadRejected(ValueError):
+    """An upload that is not measured; the message is what the visitor reads."""
+
+
+def _too_many_pixels(size=""):
+    return UploadRejected("This photo is %stoo large: the limit is %d megapixels. Make the photo "
+                          "smaller (a dish about 2000 px across is plenty) and upload it again."
+                          % (size, MAX_MEGAPIXELS))
+
+
+def _check_upload(path):
+    from PIL import Image
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+    except ImportError:
+        pass
+    n = os.path.getsize(path)
+    if n > MAX_UPLOAD_MB * 1024 * 1024:
+        raise UploadRejected("This file is %.0f MB; the limit is %d MB. Resize the photo or save it "
+                             "as a JPG, then upload it again." % (n / 1024.0 / 1024.0, MAX_UPLOAD_MB))
+    damaged = ("This file could not be read as an image (it may be damaged or incomplete): export "
+               "the photo again as a JPG or PNG and upload that.")
+    try:
+        with Image.open(path) as im:                 # reads the header only
+            w, h = im.size
+            if w * h > MAX_MEGAPIXELS * 1000000:
+                raise _too_many_pixels("%d x %d px, which is " % (w, h))
+            im.load()                                # within the limits: is it all there?
+    except UploadRejected:
+        raise
+    except Image.DecompressionBombError:             # Pillow's own refusal, at about 179 MP
+        raise _too_many_pixels()
+    except Exception:                                # noqa: BLE001
+        raise UploadRejected(damaged)
+
+
+def _measure_checked(files, src, name, plate_mm, clf):
+    files.purge()
+    _check_upload(src)
+    return _measure_upload(files, src, name, plate_mm, clf)
+
+
 HELP = """
 <div style="max-width:820px;line-height:1.5">
 <h4>What this is</h4>
@@ -154,7 +203,7 @@ the dish diameter, and it detects and measures the plaques with the <b>Precise</
 validated code as the desktop app (PST detector + PlaqSeg YOLO + a ResNet precision gate).</p>
 <h4>How to use it</h4>
 <ol>
-<li><b>Upload</b> a plate photo (JPG / PNG / TIFF). A flat, evenly lit, top-down shot works best.</li>
+<li><b>Upload</b> a plate photo (JPG / PNG / TIFF, up to 30 MB and 60 megapixels). A flat, evenly lit, top-down shot works best.</li>
 <li>Set the <b>dish diameter (mm)</b> — the true outer dish size (e.g. 90 mm). This is the scale, so
    get it right: every size depends on it.</li>
 <li>Click <b>Measure</b>. On a free CPU host the first run wakes the server and can take ~1 min;
@@ -219,12 +268,15 @@ def server(input, output, session):
             with ui.Progress(min=0, max=1) as p:
                 p.set(0.1, message="Detecting plaques…",
                       detail="Precise engine on CPU — this can take ~20–60 s.")
-                summary, df, overlay = _measure_upload(files, f[0]["datapath"], f[0]["name"],
-                                                       input.plate_mm(), input.clf())
+                summary, df, overlay = _measure_checked(files, f[0]["datapath"], f[0]["name"],
+                                                        input.plate_mm(), input.clf())
                 p.set(1.0, message="Done")
             result.set((summary, df, overlay))
+        except UploadRejected as e:
+            ui.notification_show(str(e), type="error", duration=None)
         except Exception as e:                              # noqa: BLE001
-            ui.notification_show("Measurement failed: %s" % e, type="error", duration=None)
+            first = (str(e).strip().splitlines() or [type(e).__name__])[0]
+            ui.notification_show("Measurement failed: %s" % first, type="error", duration=None)
             result.set(None)
         finally:
             busy.set(False)

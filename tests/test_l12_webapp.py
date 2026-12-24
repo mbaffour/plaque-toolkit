@@ -147,3 +147,61 @@ def test_engine_loads_when_the_app_file_is_the_module_app():
     r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, timeout=120,
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     assert r.stdout.strip() == "detect_single", r.stderr
+
+
+# ------------------------------------------------------------- SEC-S4 / SEC-S5 upload limits
+def _png_header_only(path, w, h):
+    """A PNG that says it is w x h and has no pixel data: decoding it cannot succeed."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    with open(str(path), "wb") as fh:
+        fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                 + chunk(b"IEND", b""))
+
+
+def _refusal(web, monkeypatch, path):
+    ran = []
+    monkeypatch.setattr(web, "_run_precise", lambda *a: ran.append(a))
+    with pytest.raises(web.UploadRejected) as err:
+        web._measure_checked(web._SessionFiles(), str(path), "a.png", 90, True)
+    assert ran == [] and "\n" not in str(err.value) and str(path) not in str(err.value)
+    return str(err.value)
+
+
+def test_a_file_over_30_mb_is_refused(web, tmp_path, monkeypatch):
+    big = tmp_path / "big.png"
+    with open(str(big), "wb") as fh:
+        fh.truncate(30 * 1024 * 1024 + 1)
+    assert _refusal(web, monkeypatch, big).startswith("This file is 30 MB; the limit is 30 MB. Resize")
+
+
+@pytest.mark.parametrize("side", [8000, 30000])     # our limit; Pillow's own refusal
+def test_too_many_pixels_is_refused_from_the_header(web, tmp_path, monkeypatch, side):
+    from PIL import ImageFile
+    decoded = []
+    monkeypatch.setattr(ImageFile.ImageFile, "load", lambda self: decoded.append(1))
+    png = tmp_path / "huge.png"
+    _png_header_only(png, side, side)
+    text = _refusal(web, monkeypatch, png)
+    assert "the limit is 60 megapixels. Make the photo smaller" in text and decoded == []
+
+
+@pytest.mark.parametrize("content", [b"not an image", None])
+def test_a_damaged_file_gives_one_sentence(web, tmp_path, monkeypatch, content):
+    path = tmp_path / "bad.png"
+    if content is None:                             # a real PNG cut in half
+        ok, buf = cv2.imencode(".png", np.random.RandomState(1).randint(0, 255, (80, 80, 3)).astype(np.uint8))
+        content = buf.tobytes()[: len(buf) // 2]
+    path.write_bytes(content)
+    assert _refusal(web, monkeypatch, path).startswith("This file could not be read as an image")
+
+
+@pytest.mark.parametrize("ext,dtype", [(".jpg", np.uint8), (".png", np.uint8), (".tif", np.uint16)])
+def test_ordinary_photos_pass_the_check(web, tmp_path, ext, dtype):
+    path = tmp_path / ("ok" + ext)
+    assert cv2.imwrite(str(path), np.zeros((60, 80, 3), dtype))
+    web._check_upload(str(path))
+    web._check_upload(SAMPLE)
