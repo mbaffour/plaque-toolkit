@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 from app import study_jobs, style
 from app.messages import plain
 from app.widgets import PandasTableModel
+from label_store import csv_cell, csv_name
 
 
 def _stats_available():
@@ -384,9 +385,10 @@ def _read_text_table(path):
                          quoting=csv.QUOTE_MINIMAL, skip_blank_lines=True)
     except Exception as e:                                        # noqa: BLE001
         raise ValueError("could not read %s as a table: %s" % (name, e))
-    df.columns = [str(c).strip() for c in df.columns]
+    df.columns = [csv_name(str(c).strip()) for c in df.columns]
     for c in df.columns:
-        df[c] = df[c].astype(str).str.strip()
+        # L12 V-security-3: the apostrophe _write_csv / Batch put before a formula-like name
+        df[c] = df[c].astype(str).str.strip().map(csv_name)
     # one physical line per row unless a quoted cell spans lines; then fall back to row numbers
     df.attrs["line_numbers"] = line_no[1:] if len(line_no) - 1 == len(df) else None
     return df
@@ -402,7 +404,12 @@ def _write_csv(df, path):
     """Write a table the tab will read back, quoting a FIRST cell that starts with '#'
     (CT-R2 F2): '"#3 phage",…' starts with a quote, so no reader -- this tab, the statistics
     engine or the R app, before or after their own comment rule changed -- takes the row for a
-    comment line."""
+    comment line. A text cell a spreadsheet would run as a formula gets a leading apostrophe
+    (L12 V-security-3, label_store.csv_cell; _read_text_table takes it off again)."""
+    df = df.copy()
+    for c in df.columns:
+        if not pd.api.types.is_numeric_dtype(df[c].dtype):
+            df[c] = df[c].astype(object).map(csv_cell)
     text = df.to_csv(index=False)
     out, inq = [], False
     for ln in text.splitlines(keepends=True):
@@ -3029,10 +3036,12 @@ class StudyTab(QWidget):
             return
         if not os.path.splitext(path)[1]:
             path += ".csv"
-        pl["summary"].to_csv(path, index=False)
+        ps = _engine()              # L12 V-security-3: as the statistics engine writes its tables
+        ps.csv_safe(pl["summary"]).to_csv(path, index=False)
         extra = "comparisons" if kind == "grouped" else "pairwise"
         if pl.get(extra) is not None and len(pl[extra]):
-            pl[extra].to_csv(os.path.splitext(path)[0] + "_" + extra + ".csv", index=False)
+            ps.csv_safe(pl[extra]).to_csv(os.path.splitext(path)[0] + "_" + extra + ".csv",
+                                          index=False)
         self._status("Summary (+ %s) saved next to it." % extra, 5000)
 
     def _save_data_wide(self):

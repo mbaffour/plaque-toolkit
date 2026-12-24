@@ -127,3 +127,111 @@ def test_a_file_named_like_html_is_shown_as_text(tab, dialogs, tmp_path):
     for lab in (tab.err, tab.warn_lbl, tab.caution_lbl, tab.count_lbl, tab.fig_caption, tab.cmp_cap,
                 tab._chips["effect"]):
         assert isinstance(lab, QLabel) and lab.textFormat() == Qt.PlainText
+
+
+# ------------------------------------------------------------ V-security-3: formula-like names
+NAMES = ["=WT", "+phage", "-80C stock", "@x", "'WT", "'=WT", "-5", "'-5", "''@y", "# 3", "plain"]
+STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def test_the_cell_and_name_helpers_are_exact_inverses():
+    import label_store as ls
+    for v in NAMES + ["\tq", "\rq", "'", "''", "", 3, -2.5, None]:
+        assert ls.csv_name(ls.csv_cell(v)) == v
+    assert [ls.csv_cell(v) for v in ("=WT", "'=WT", "'WT", "-5", -5)] == [
+        "'=WT", "''=WT", "'WT", "'-5", -5]
+
+
+def _fill(tab):
+    for i, n in enumerate(NAMES):
+        tab._samples.append({"group": n, "subgroup": n})
+        tab._add_plate(i, [1.0 + i, 2.0], [3.0, 4.0], rep=n, source=n + ".csv")
+    tab._refresh_tree()
+
+
+def _state(tab):
+    return ([(s["group"], s["subgroup"]) for s in tab._samples],
+            [(p["group"], p["subgroup"], p["replicate"], p["diam"], p["area"], p["source"])
+             for p in tab._plates])
+
+
+def _raw_names(path):
+    import csv
+    with open(path, newline="", encoding="utf-8") as fh:
+        return [c for row in csv.reader(fh) for c in row]
+
+
+@pytest.mark.parametrize("save", ["_save_study", "_save_data_wide", "_save_data_long"])
+def test_names_survive_save_and_load(tab, dialogs, tmp_path, save):
+    _fill(tab)
+    want = _state(tab)
+    path = str(tmp_path / "s.csv")
+    dialogs["save"] = dialogs["open"] = path
+    getattr(tab, save)()
+    cells = _raw_names(path)
+    assert not [c for c in cells if c.startswith(STARTS)]       # nothing a spreadsheet would run
+    assert "'=WT" in cells and "''=WT" in cells and "'WT" in cells
+    tab._samples, tab._plates, tab._dirty = [], [], False
+    tab._load_study()
+    got = _state(tab)
+    if save == "_save_data_long":                                # that format keeps no source
+        want = (want[0], [p[:5] + ("",) for p in want[1]])
+    assert got == want
+
+
+@pytest.mark.parametrize("route", ["_add_csvs", "_import_assign"])
+def test_names_survive_add_csv_and_import(tab, dialogs, tmp_path, monkeypatch, route):
+    from PySide6.QtWidgets import QDialog
+    from app import study_tab as ST
+    _fill(tab)
+    want = _state(tab)
+    path = str(tmp_path / "s.csv")
+    dialogs["save"], dialogs["openN"] = path, [path]
+    tab._save_study()
+    tab._samples, tab._plates = [], []
+    monkeypatch.setattr(ST._AssignDialog, "exec", lambda self: QDialog.Accepted)
+    getattr(tab, route)()
+    assert _state(tab)[0] == want[0]
+    assert [p[:5] for p in _state(tab)[1]] == [p[:5] for p in want[1]]
+
+
+@pytest.mark.parametrize("route", ["_add_csvs", "_import_assign"])
+def test_a_batch_table_reads_back_with_the_real_names(tab, dialogs, tmp_path, monkeypatch, route):
+    """Batch writes its name cells with summarize_plates._safe_cell (its own lane)."""
+    from PySide6.QtWidgets import QDialog
+    from app import study_tab as ST
+    from summarize_plates import _safe_cell
+    names = ["=p1.tif", "-80C_2.tif", "@c.tif"]
+    path = tmp_path / "all_plaques.csv"
+    pd.DataFrame({"IMAGE": [_safe_cell(n) for n in names], "DIAMETER_MM": [1.0, 2.0, 3.0],
+                  "QC_FLAG": ["OK"] * 3}).to_csv(path, index=False)
+    dialogs["openN"] = [str(path)]
+    tab._samples.append({"group": "WT", "subgroup": ""})
+    tab._refresh_tree()
+    monkeypatch.setattr(ST._AssignDialog, "exec", lambda self: QDialog.Accepted)
+    monkeypatch.setattr(ST, "_sample_guess", lambda stem: "WT")
+    getattr(tab, route)()
+    assert [p["source"] for p in tab._plates] == ["all_plaques.csv · %s" % n for n in names]
+
+
+def test_the_shipped_example_is_written_as_before(tmp_path):
+    from app import study_tab as ST
+    df = pd.read_csv(os.path.join(ROOT, "plaque_stats", "example_data_wide.csv"))
+    ST._write_csv(df, str(tmp_path / "out.csv"))
+    assert (tmp_path / "out.csv").read_bytes() == df.to_csv(index=False).encode("utf-8")
+
+
+def test_the_saved_summary_tables_hold_no_formula(tab, dialogs, tmp_path):
+    pytest.importorskip("scipy")
+    for i, n in enumerate(["=WT", "-80C stock"]):
+        tab._samples.append({"group": n, "subgroup": ""})
+        for k in range(3):
+            tab._add_plate(i, [1.0 + i + k / 10, 1.5 + i], [1.0, 2.0])
+    tab._refresh_tree()
+    tab.analyse_btn.click()
+    path = str(tmp_path / "sum.csv")
+    dialogs["save"] = path
+    tab._save_summary()
+    cells = _raw_names(path) + _raw_names(str(tmp_path / "sum_pairwise.csv"))
+    assert "'=WT" in cells and "'-80C stock" in cells
+    assert not [c for c in cells if c[:1] in ("=", "@") or c.startswith("-80C")]

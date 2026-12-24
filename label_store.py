@@ -88,6 +88,29 @@ def find_image(label_json_path, meta, search_dir=None):
     return None, None
 
 
+# L12 V-security-3: names in CSV files. A cell a spreadsheet would run as a formula is written with
+# a leading apostrophe, by the helper summary.csv and Batch's tables use (summarize_plates; it is
+# imported when first needed, so that this module stays stdlib-only to import), and the readers
+# take that one apostrophe off again. A name that itself starts with apostrophes before such a
+# character gets one more, so it comes back unchanged too.
+def _would_be_read_as_marked(v):
+    from summarize_plates import FORMULA_STARTS
+    return isinstance(v, str) and v.lstrip("'").startswith(FORMULA_STARTS)
+
+
+def csv_cell(v):
+    """`v` as it is written into a CSV file; numbers and ordinary text are unchanged."""
+    if not _would_be_read_as_marked(v):
+        return v
+    from summarize_plates import _safe_cell
+    return "'" + v if v.startswith("'") else _safe_cell(v)
+
+
+def csv_name(v):
+    """A cell read from a CSV file, without the apostrophe csv_cell put in front."""
+    return v[1:] if _would_be_read_as_marked(v) and v.startswith("'") else v
+
+
 class LabelStoreError(ValueError):
     """The store cannot be used as it is; the message is meant for the user."""
 
