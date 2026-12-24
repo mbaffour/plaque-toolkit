@@ -224,3 +224,27 @@ def test_ctrl_c_stops_with_one_line_and_no_traceback(tmp_path, workers, when):
         assert text.count("Stopping: no new plate is started") == 1
         assert batch_measure.run_status(out) is False
         assert not os.path.exists(os.path.join(out, "per_plate.csv"))
+
+
+# =========================================================================== V-cli-4: dish size
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "0", "-5"])
+def test_an_impossible_dish_size_is_refused_before_anything(tmp_path, monkeypatch, capsys, bad):
+    folder = _folder(tmp_path, "a.tif")
+    before = _tree(folder)
+    measured = []
+    monkeypatch.setattr(engine_api, "detect_single", lambda *a, **k: measured.append(1))
+    want = "the dish diameter must be a number of millimetres above 0, got %r" % float(bad)
+    with pytest.raises(ValueError) as err:
+        batch_measure.batch_measure(folder, plate_mm=float(bad))
+    assert str(err.value) == want
+    with pytest.raises(SystemExit) as stop:
+        batch_measure.main([folder, "--plate-mm=" + bad])
+    assert stop.value.code == 2
+    assert "--plate-mm: " + want in capsys.readouterr().err
+    assert measured == [] and _tree(folder) == before
+
+
+def test_no_dish_size_still_means_pixels_only(tmp_path):
+    res = batch_measure.batch_measure(_folder(tmp_path, "a.tif"), plate_mm=None)
+    assert res["errors"] == [] and res["summary_df"]["mm_per_px"].isna().all()
+    assert res["all_df"]["DIAMETER_PXL"].notna().all()

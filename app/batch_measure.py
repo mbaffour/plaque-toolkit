@@ -22,6 +22,7 @@ or
 """
 
 import contextlib
+import math
 import os
 import signal
 import sys
@@ -340,6 +341,21 @@ def _write_run_record(out_dir, engine, settings, images, extra):
     except Exception as exc:
         print("  (could not write run_metadata.json: %s)" % exc)
     return False
+
+
+def check_plate_mm(plate_mm):
+    """Raise ValueError unless ``plate_mm`` is a dish size: a finite number above 0, the size
+    tool's rule for -p (L12 V-cli-4: -5 gave negative mm per pixel and wrong diameters, nan
+    blank ones, both without a word). None = no dish size: sizes in pixels only."""
+    if plate_mm is None:
+        return
+    try:
+        ok = math.isfinite(float(plate_mm)) and float(plate_mm) > 0
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise ValueError("the dish diameter must be a number of millimetres above 0, got %r"
+                         % (plate_mm,))
 
 
 def output_names(images):
@@ -771,6 +787,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         raise RuntimeError('batch_measure called while a worker process was starting: put the '
                            'call under  if __name__ == "__main__":')
 
+    check_plate_mm(plate_mm)                    # before anything is read or written
     mode = (mode or "current").lower()
     if mode not in ("published", "current", "sensitive", "precise"):
         raise ValueError(
@@ -994,6 +1011,10 @@ def main(argv=None):
                          "1 = one at a time)")
     args = ap.parse_args(argv)
 
+    try:
+        check_plate_mm(args.plate_mm)
+    except ValueError as exc:
+        ap.error("--plate-mm: %s" % exc)                                   # exit 2
     if not find_images(args.folder):
         # an empty folder used to "succeed" with 0 images and two header-only CSVs
         print("No images found in %s (looked for %s). Nothing was written."
