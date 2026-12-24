@@ -122,6 +122,15 @@ def _sd(a):
     return math.sqrt(sum((x - m) ** 2 for x in a) / (len(a) - 1))
 
 
+# L12 V-web-3: R's and Excel's ways of writing "no value": such a cell is a blank cell
+MISSING_TEXTS = ("", "na", "n/a", "nan", "null", "-")
+
+
+def is_missing_text(cell):
+    """True when a cell (the whole of it, any case) says there is no value."""
+    return str(cell).strip().strip("\"'").strip().lower() in MISSING_TEXTS
+
+
 def _finite(v):
     try:
         return v is not None and math.isfinite(float(v))
@@ -1053,7 +1062,7 @@ DROP_REASON = "a value missing or not a number"
 def _to_number(col):
     """(float series, decimal comma used?) or (None, False) when the column is not numeric."""
     txt = col.astype(str).str.strip()
-    blank = col.isna() | (txt == "")
+    blank = col.isna() | txt.str.lower().isin(MISSING_TEXTS)     # L12 V-web-3
     num = pd.to_numeric(txt.where(~blank), errors="coerce")
     if (num.isna() & ~blank).any():
         alt = pd.to_numeric(txt.str.replace(",", ".", regex=False).where(~blank), errors="coerce")
@@ -1065,7 +1074,41 @@ def _to_number(col):
     return num.astype(float), False
 
 
-def read_paired(path_or_text, name=None, is_text=None):
+def _first_not_number(col):
+    """(position of the first cell that is not a number, the cell, most filled cells are
+    numbers?) of a column refused as not numeric; None when it holds no such cell."""
+    txt = col.astype(str).str.strip()
+    filled = ~(col.isna() | txt.str.lower().isin(MISSING_TEXTS))
+    plain = pd.to_numeric(txt, errors="coerce").notna()
+    comma = pd.to_numeric(txt.str.replace(",", ".", regex=False), errors="coerce").notna()
+    bad = filled & ~comma
+    if not bad.any():                                   # decimal points and decimal commas mixed
+        bad = filled & ~plain
+    if not bad.any():
+        return None
+    i = int(bad.to_numpy().argmax())
+    return i, txt.iloc[i], int((filled & comma).sum()) * 2 > int(filled.sum())
+
+
+def _measurement_like(name):
+    return bool(set(_tokens(name)) & set(TOOL_HINTS + MANUAL_HINTS)) or column_kind(name) is not None \
+        or is_length(name)
+
+
+def not_numbers_text(df, cols=None, every=False):
+    """' Column 'x' is not used: line 5 ("abc") is not a number.' for the columns refused because
+    of a word in them (L12 V-web-3, as the desktop tab names the line). By default only columns
+    that are mostly numbers; ``every`` adds those whose name says they are measurements;
+    ``cols`` asks about exactly these."""
+    out = []
+    for c, (where, cell, mostly) in df.attrs.get("not_numbers", {}).items():
+        if (c in cols) if cols is not None else (mostly or (every and _measurement_like(c))):
+            out.append(" Column '%s' is not used: %s (\"%s\") is not a number."
+                       % (c, where, cell if len(cell) <= 20 else cell[:19] + "…"))
+    return "".join(out[:3])
+
+
+def read_paired(path_or_text, name=None, is_text=None, line_numbers=None):
     """(DataFrame, note) for a CSV / TSV / TXT / XLSX of paired measurements, or for the TEXT of
     one (a string with line breaks that is not a file): the delimiter is detected from the
     header (comma, semicolon, tab, pipe), European decimal commas are read as numbers, lines
@@ -1082,6 +1125,9 @@ def read_paired(path_or_text, name=None, is_text=None):
             df = pd.read_excel(path_or_text)
         except Exception as e:                                # noqa: BLE001
             raise ValueError("could not read %s as a spreadsheet: %s" % (name, e))
+        if not len(df):
+            raise ValueError("%s has a header line but no data rows." % name)
+        where = ["row %d" % (i + 2) for i in range(len(df))]
         note = "read %d rows x %d columns (spreadsheet)" % df.shape
     else:
         if is_text:
@@ -1089,7 +1135,10 @@ def read_paired(path_or_text, name=None, is_text=None):
         else:
             with open(path_or_text, "r", encoding="utf-8-sig", errors="replace") as fh:
                 body = fh.read()
-        lines = [ln for ln in body.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+        kept = [(i, ln) for i, ln in enumerate(body.splitlines(), 1)
+                if ln.strip() and not ln.lstrip().startswith("#")]
+        lines = [ln for _i, ln in kept]
+        numbers = line_numbers or [i for i, _ln in kept]     # the user's own line numbers
         if not lines:
             raise ValueError("%s is empty." % name)
         counts = {d: lines[0].count(d) for d in _DELIMS}
@@ -1097,6 +1146,9 @@ def read_paired(path_or_text, name=None, is_text=None):
         if not counts[sep]:
             raise ValueError("%s was read as ONE column (%r). Expected two or more columns separated "
                              "by commas, semicolons or tabs, with a header row." % (name, lines[0][:60]))
+        if len(lines) == 1:                                   # L12 V-web-8
+            raise ValueError("%s has a header line but no data rows." % name)
+        where = ["line %d" % i for i in numbers[1:]]
         try:
             df = pd.read_csv(io.StringIO("\n".join(lines)), sep=sep, dtype=str, keep_default_na=False,
                              na_values=[""])
@@ -1107,6 +1159,7 @@ def read_paired(path_or_text, name=None, is_text=None):
             note += "; %s-separated" % _DELIMS[sep]
     df.columns = [str(c).strip() for c in df.columns]
     comma = False
+    refused = {}
     for c in df.columns:
         if pd.api.types.is_numeric_dtype(df[c]):
             continue
@@ -1114,9 +1167,15 @@ def read_paired(path_or_text, name=None, is_text=None):
         if num is not None:
             df[c] = num
             comma = comma or dc
+            continue
+        first = _first_not_number(df[c])
+        if first is not None:
+            i, cell, mostly = first
+            refused[c] = (where[i] if i < len(where) else "row %d" % (i + 1), cell, mostly)
+    df.attrs["not_numbers"] = refused
     if comma:
         note += "; decimal commas read as decimal points"
-    return df, note + "."
+    return df, note + "." + not_numbers_text(df)
 
 
 def drop_text(n_drop, n_rows):
@@ -1132,8 +1191,8 @@ def pair_values(df, tool, manual, convert=False):
     num = numeric_cols(df)
     for c in (tool, manual):
         if c not in num:
-            raise ColumnError("%r is not a numeric column. Numeric columns: %s."
-                              % (c, ", ".join(map(str, num)) or "none"))
+            raise ColumnError("%r is not a numeric column. Numeric columns: %s.%s"
+                              % (c, ", ".join(map(str, num)) or "none", not_numbers_text(df, cols=[c])))
     if tool == manual:
         raise ValueError("The tool and the reference column are the same column (%s). Pick the two "
                          "different methods." % tool)
@@ -1251,16 +1310,18 @@ def run(args):
     for flag, key in (("--tool", "tool"), ("--manual", "manual")):
         name = args.get(key)
         if name and name not in num:       # CT-R1: a one-line message, not a pandas KeyError
-            raise ColumnError("%s %r is not a numeric column of %s. Numeric columns: %s."
+            raise ColumnError("%s %r is not a numeric column of %s. Numeric columns: %s.%s"
                               % (flag, name, os.path.basename(str(args["data"])),
-                                 ", ".join(map(str, num)) or "none"))
+                                 ", ".join(map(str, num)) or "none", not_numbers_text(df, cols=[name])))
     tcol, mcol = guess_columns(df, args.get("tool"), args.get("manual"))
     if tcol is None or mcol is None or tcol == mcol:
         raise SystemExit("Could not identify the two columns. Pass --tool COL --manual COL. "
-                         "Numeric columns found: %s" % num)
+                         "Numeric columns found: %s.%s" % (num, not_numbers_text(df, every=True)))
     if not (args.get("tool") or args.get("manual")) and not roles_hinted(tcol, mcol):
         print("note: neither column name says which method it is — using '%s' (tool) vs '%s' "
               "(manual), the file order. Override with --tool/--manual." % (tcol, mcol))
+    if not_numbers_text(df):                     # a column meant as numbers was passed over
+        print("note:" + not_numbers_text(df))
     # Always say which columns were compared: a wrong silent pick is the worst outcome.
     print("columns: tool = %r, manual/reference = %r  (override with --tool/--manual)" % (tcol, mcol))
 

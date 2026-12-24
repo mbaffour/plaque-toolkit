@@ -66,6 +66,11 @@ def _num(cell):
     return None
 
 
+def _marked(cell):
+    """A cell that SAYS it is missing (NA, -, ...), as opposed to an empty one (L12 V-web-3)."""
+    return bool(str(cell).strip()) and is_missing_text(cell)
+
+
 def _cells(line):
     """Split one line into cells: tab, then semicolon, then comma-separated when the commas
     cannot be decimal commas (a '.' elsewhere, or ', '), else whitespace."""
@@ -100,6 +105,7 @@ def parse_values(text):
     chosen. Raises ``ValueError`` naming the line when a line in the middle is not a number
     or the rows have different numbers of cells (never a silent drop).
 
+    * A cell reading NA, N/A, NaN, null or - is a MISSING VALUE too (``None``, position kept).
     * A first line that is not purely numbers is a header (digits inside a header such as
       ``AREA_MM2`` are not data) and is skipped.
     * A blank line INSIDE the column is a MISSING VALUE that keeps its position (``None`` in the
@@ -122,13 +128,14 @@ def parse_values(text):
         return [], notes
     header = None
     first_no, first = lines[0]
-    if any(_num(c) is None for c in _cells(first) if c):
+    if any(_num(c) is None and not _marked(c) for c in _cells(first) if c):
         header = _cells(first)
         notes.append('Skipped the header line "%s".' % _clip(first))
         lines = lines[1:]
         while lines and is_blank(lines[0][1]):          # blank lines between the header and the data
             lines.pop(0)
     rows = []                                           # (line no, values) or (line no, None) = blank
+    n_marked = n_marked_lines = 0
     for no, l in lines:
         if is_blank(l):
             rows.append((no, None))
@@ -137,20 +144,28 @@ def parse_values(text):
         if any(not c for c in cells):
             raise ValueError('Line %d ("%s") has an empty cell. Remove it or fill it in; '
                              'nothing was computed.' % (no, _clip(l)))
-        vals = [_num(c) for c in cells]
-        if any(v is None for v in vals):
-            bad = next(c for c, v in zip(cells, vals) if v is None)
+        vals = [None if _marked(c) else _num(c) for c in cells]
+        n_marked += sum(_marked(c) for c in cells)
+        wrong = [c for c, v in zip(cells, vals) if v is None and not _marked(c)]
+        if wrong:
+            bad = wrong[0]
             what = "" if bad.strip() == l.strip() else ' ("%s" is not a number)' % _clip(bad, 20)
             raise ValueError('Line %d ("%s") is not a number%s. Remove or fix that line; '
                              'nothing was computed.' % (no, _clip(l), what))
+        if len(vals) == 1 and vals[0] is None:          # the whole line is "NA": a gap in place
+            n_marked_lines += 1
+            vals = None
         rows.append((no, vals))
     data = [r for r in rows if r[1] is not None]
-    n_blank = len(rows) - len(data)
+    n_blank = len(rows) - len(data) - n_marked_lines
     if not data:
         return [], notes
     if n_blank:
         notes.append("%d blank line%s inside the column read as missing value%s (the position is kept)."
                      % (n_blank, "" if n_blank == 1 else "s", "" if n_blank == 1 else "s"))
+    if n_marked:
+        notes.append("%d cell%s reading NA, N/A, NaN, null or - read as missing value%s (the position "
+                     "is kept)." % (n_marked, "" if n_marked == 1 else "s", "" if n_marked == 1 else "s"))
     if len(rows) == 1 and len(rows[0][1]) > 1:      # values typed on one line = a column
         notes.append("Read the %d values on line %d as one column." % (len(rows[0][1]), rows[0][0]))
         return list(rows[0][1]), notes
@@ -247,6 +262,15 @@ def _sd(a):
         return 0.0
     m = _mean(a)
     return math.sqrt(sum((x - m) ** 2 for x in a) / (len(a) - 1))
+
+
+# L12 V-web-3: R's and Excel's ways of writing "no value": such a cell is a blank cell
+MISSING_TEXTS = ("", "na", "n/a", "nan", "null", "-")
+
+
+def is_missing_text(cell):
+    """True when a cell (the whole of it, any case) says there is no value."""
+    return str(cell).strip().strip("\"'").strip().lower() in MISSING_TEXTS
 
 
 def _finite(v):

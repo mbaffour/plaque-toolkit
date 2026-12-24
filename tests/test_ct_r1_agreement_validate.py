@@ -86,8 +86,8 @@ def test_parser_picks_the_area_column_in_a_fiji_table_and_says_so():
 
 
 def test_parser_refuses_a_word_in_the_middle_naming_the_line():
-    with pytest.raises(ValueError, match=r"Line 3 \(\"n/a\"\)"):
-        ap.parse_values("Area\n1.2\nn/a\n1.4")
+    with pytest.raises(ValueError, match=r"Line 3 \(\"high\"\)"):     # L12 V-web-3: n/a is a gap now
+        ap.parse_values("Area\n1.2\nhigh\n1.4")
 
 
 def test_parser_refuses_ragged_rows():

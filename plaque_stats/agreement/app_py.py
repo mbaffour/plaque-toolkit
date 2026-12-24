@@ -54,7 +54,9 @@ def read_pasted(text):
     file reader (ag.read_paired). A paste with no header line keeps its first pair: the columns
     are named tool (first) and reference (second). The text is never taken as a file name."""
     check_size(len((text or "").encode("utf-8")))
-    lines = [ln for ln in (text or "").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    kept = [(i, ln) for i, ln in enumerate((text or "").splitlines(), 1)
+            if ln.strip() and not ln.lstrip().startswith("#")]
+    lines, numbers = [ln for _i, ln in kept], [i for i, _ln in kept]
     if not lines:
         raise ValueError("nothing was pasted. Paste two columns, one plaque per line.")
 
@@ -74,20 +76,20 @@ def read_pasted(text):
         # Fiji" over two numbers would otherwise add an empty column and swap the two methods
         if len(words[0]) > 1 and all(len(w) == len(words[0]) and not any(c.endswith(",") for c in w)
                                      for w in words) \
-                and all(number(c) for w in words[1:] for c in w):
+                and all(number(c) or ag.is_missing_text(c) for w in words[1:] for c in w):
             sep, lines = "\t", ["\t".join(w) for w in words]       # columns separated by spaces
             first = lines[0]
         else:
             sep = ","
     cells = first.split(sep)
-    filled = [c for c in cells if c.strip() and c.strip().lower() not in ("na", "n/a", "nan", "-")]
+    filled = [c for c in cells if not ag.is_missing_text(c)]     # L12 V-web-3
     added = ""
     n_num = sum(number(c) for c in filled)
     if 0 < n_num < len(filled):        # not a header, not a pair: never silently lose the first line
         raise ValueError("the first line (%s) mixes numbers and text. Write plain numbers (1234.5, "
                          "a normal minus sign), or start with a line that only names the columns."
                          % first.strip()[:60])
-    if filled and n_num == len(filled):                            # no header line
+    if n_num == len(filled):                                       # no header line
         if sep == "," and len(cells) > 1 and not any("." in ln for ln in lines) \
                 and not any(", " in ln for ln in lines):
             raise ValueError("the commas could be decimal commas or column separators. Add a first "
@@ -95,10 +97,10 @@ def read_pasted(text):
                              "spreadsheet (tab-separated).")
         names = ["tool", "reference"] if len(cells) == 2 else \
                 ["column_%d" % (i + 1) for i in range(len(cells))]
-        lines = [sep.join(names)] + lines
+        lines, numbers = [sep.join(names)] + lines, [0] + numbers
         added = (" No header line: the columns were named %s, in the order pasted."
                  % ", ".join(names))
-    df, note = read_paired("\n".join(lines) + "\n", "the pasted text", is_text=True)
+    df, note = read_paired("\n".join(lines) + "\n", "the pasted text", is_text=True, line_numbers=numbers)
     return df, note + added
 
 
@@ -739,8 +741,9 @@ def server(input, output, session):
         num = numeric_cols(df)
         if len(num) < 2:
             return ui.p("This file has %s numeric column%s (%s); agreement needs two: the tool's "
-                        "measurement and the reference." % (len(num), "" if len(num) == 1 else "s",
-                                                             ", ".join(num) or "none"),
+                        "measurement and the reference.%s" % (len(num), "" if len(num) == 1 else "s",
+                                                               ", ".join(num) or "none",
+                                                               ag.not_numbers_text(df, every=True)),
                         class_="text-danger")
         tguess, mguess = guess_columns(df)
         return ui.TagList(
