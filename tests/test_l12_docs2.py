@@ -1,0 +1,124 @@
+"""L12 docs2: the user documents agree with the code (buttons, flags, colours, messages)."""
+import ast
+import glob
+import html
+import os
+import re
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _plain(rel):
+    text = _read(rel)
+    if rel.endswith(".html"):
+        text = re.sub(r"data:image[^\"']+", "", text)
+        text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    text = re.sub(r"[*`]", "", re.sub(r"(?m)^\s*> ", " ", text))
+    return " ".join(text.replace("\u2011", "-").split())
+
+
+def _docs():
+    """Every user document of this lane. UPSTREAM_README and HOW_IT_WAS_BUILT are history."""
+    pats = ("README.md", "docs/*.md", "docs/*.html", "labelling/*.md", "plaque_stats/README*.md",
+            "plaque_stats/GUIDE.html", "plaque_stats/agreement/*.md",
+            "plaque_stats/agreement/GUIDE.html", "webapp/README.md", "validation/README.md")
+    skip = ("UPSTREAM_README.md", "HOW_IT_WAS_BUILT.md")
+    out = sorted({os.path.relpath(p, ROOT) for pat in pats for p in glob.glob(os.path.join(ROOT, pat))})
+    return [p for p in out if os.path.basename(p) not in skip]
+
+
+def test_no_export_menu_that_the_app_calls_more():
+    assert 'QPushButton("More ▾")' in _read("app/plaque_canvas.py")
+    bad = [(rel, m.group(0)) for rel in _docs()
+           for m in re.finditer(r"Export ?(?:\(?[▾▼]\)? ?)?→|Export [▾▼]", _plain(rel))]
+    assert bad == []
+
+
+def test_watershed_outline_colours_match_both_drawers():
+    assert '"watershed": ("watershed split", (180, 120, 255), "dashdot")' in _read("plaque_gui.py")
+    assert "PLAQUE_BGR, WATERSHED_BGR = (0, 255, 0), (255, 255, 0)" in _read("plaque_size_tool.py")
+    assert "cyan, dash-dot" in _plain("docs/PLAQUE_SIZE_TOOL.md")
+    guide = _plain("docs/USER_GUIDE.md")
+    assert "cyan, dash-dot" in guide and "purple, dash-dot" in guide
+    assert "(drawn cyan)" not in guide and "watershed-recovered in cyan)" not in guide
+    web = _plain("docs/guide.html")
+    assert "Purple, dash-dot" in web and "Cyan Recovered by watershed" not in web
+    assert "Detected by PlaqSeg (auto, high confidence)" not in web
+
+
+def test_outside_limit_points_are_described_as_triangles_too():
+    assert '"kind": "marker", "marker": "^", "colour": _OUT' in _read("app/agreement.py")
+    for rel in _docs():
+        text = _plain(rel)
+        if re.search(r"red points|turn red|= outside them|red = outside", text):
+            assert "triangle" in text, rel
+
+
+def test_regression_slope_is_quoted_to_three_decimals():
+    assert "| regression (tool on ref) | y = 0.985 x" in _read("validation/figures/agreement_report_diameter.md")
+    for rel in ("docs/PAPER_METHODS.md", "docs/VALIDATION_RESULTS.md", "docs/STATS_EXPLAINED.html"):
+        assert not re.search(r"slope(?: was| is| vs)? 0\.98(?!\d)|diameter value 0\.98(?!\d)", _plain(rel)), rel
+
+
+def test_editor_controls_are_where_the_docs_say():
+    web = _plain("docs/guide.html")
+    assert "Click Select all button" not in web and "Dropdown in the toolbar" not in web
+    for label in ("Labels on the plaques", "Scale bar length", "Select all plaques"):
+        assert label in _read("app/ui.py")
+    assert "More ▾" in _plain("docs/TOOL_ATLAS.html") and "Scale bar + Colour" not in _plain("docs/TOOL_ATLAS.html")
+    assert "F key or the Fit button" not in web          # the key is 0 (or Home)
+    assert "Qt.Key_0, Qt.Key_Home" in _read("app/plaque_canvas.py")
+
+
+# ---- command-line flags ------------------------------------------------------------ #
+def _flags(*sources):
+    """Long and short options given to add_argument in these files (no imports needed)."""
+    out = {"--help", "--version"}
+    for rel in sources:
+        for node in ast.walk(ast.parse(_read(rel))):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument":
+                out |= {a.value for a in node.args
+                        if isinstance(a, ast.Constant) and str(a.value).startswith("-")}
+            elif isinstance(node, ast.Constant) and rel == "plaque_app.py":
+                out |= set(re.findall(r"--[a-z][a-z-]+", str(node.value)))
+    return out
+
+
+# options of other programs (conda, pip, git, shiny, docker)
+OUTSIDE = {"--launch-browser", "--depth", "--upgrade", "--no-capture-output", "--port", "--host",
+           "--reload", "--no-deps", "--name", "--live-stream", "--prune"}
+
+
+def _quoted_flags(text):
+    spans = re.findall(r"```.*?```|`[^`\n]+`", text, re.S)
+    return {f for s in spans for f in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", s)}
+
+
+def test_every_quoted_flag_exists_somewhere():
+    sources = [os.path.relpath(p, ROOT) for pat in
+               ("*.py", "app/*.py", "precise/*.py", "plaque_stats/*.py", "plaque_stats/agreement/*.py",
+                "labelling/*.py", "validation/**/*.py", "_research/clf/*.py", "training_data/*.py")
+               for p in glob.glob(os.path.join(ROOT, pat), recursive=True)]
+    known = _flags(*sources) | OUTSIDE
+    for p in glob.glob(os.path.join(ROOT, "**", "*.sh"), recursive=True):
+        known |= set(re.findall(r"--[a-z][a-z-]+", _read(os.path.relpath(p, ROOT))))
+    bad = {rel: sorted(_quoted_flags(_read(rel)) - known) for rel in _docs() if rel.endswith(".md")}
+    assert {k: v for k, v in bad.items() if v} == {}
+
+
+def test_flags_of_a_one_tool_document_belong_to_that_tool():
+    for doc, source in (("docs/PLAQUE_SIZE_TOOL.md", "plaque_size_tool.py"),
+                        ("plaque_stats/agreement/README.md", "plaque_stats/agreement/agreement.py")):
+        assert sorted(_quoted_flags(_read(doc)) - _flags(source)) == [], doc
+    guide = _read("docs/USER_GUIDE.md")
+    for head, source in (("### `plaque_size_tool.py`", "plaque_size_tool.py"),
+                         ("### `plaque_gui.py`", "plaque_gui.py"),
+                         ("### `plaque_turbidity.py`", "plaque_turbidity.py"),
+                         ("### `heic_to_tiff.py`", "heic_to_tiff.py")):
+        section = re.split(r"\n##", guide.split(head, 1)[1])[0]
+        assert sorted(_quoted_flags(section) - _flags(source)) == [], head

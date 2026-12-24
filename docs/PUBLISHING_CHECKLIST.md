@@ -18,7 +18,7 @@ You do **not** need to publish the tool to use it. Treat it like any instrument:
 locally, cite it. Roughly a day of work.
 
 ### 1. Local validation for the figure  *(this is the “minimal” validation)*
-- [ ] Correct **≥ 5–9 plates** by hand in the editor (spanning sparse → dense), then **Export → Ground-truth labels**.
+- [ ] Correct **≥ 5–9 plates** by hand in the editor (spanning sparse → dense), then **More ▾ → Ground-truth labels**.
 - [ ] Run the **Validate** tab on that label folder → record, per engine: **precision, recall, F1** (per-plate mean ± 95% CI).
 - [ ] **Size agreement** on matched plaques: Bland–Altman bias + 95% limits of agreement, and/or ICC vs manual Fiji diameters.
 - [ ] **Negative control**: run a few **uninfected-lawn** plates → report the false-positive count (the app's Batch tab, or `plaque_size_tool.py -d`; the authors' `_research/neg_control.py` script is author-local and not in the public repo).

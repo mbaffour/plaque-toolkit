@@ -177,7 +177,7 @@
   <section id="editor">
     <h2>The editor &amp; its tools</h2>
     <p>Once a plate is open, the left panel becomes an interactive editor. Green outlines are detected plaques, each with a
-    white number. The toolbar holds every editing tool.</p>
+    white number. The toolbar holds the editing tools; labels, the scale bar and select all / deselect all are under <b>More ▾</b>.</p>
     <figure>
       <img src="atlas_img/editor.png" alt="The editor toolbar and canvas">
       <figcaption>The editor: tool buttons on top, the zoomable image below, and a live hint line at the very bottom.</figcaption>
@@ -189,10 +189,10 @@
       <tr><td><b>Detect area</b></td><td>Rubber‑band a rectangle to <b>re‑scan just that region</b> (good for a patch the detector missed).</td></tr>
       <tr><td><b>Erase</b></td><td>Click a plaque to remove it. <b>Right‑click</b> erases in any tool.</td></tr>
       <tr><td><b>Set plate</b></td><td>Click <b>3 points on the real agar rim</b>, then type its diameter (mm) → recalibrates the scale. (See <a href="#calibration">Calibration</a>.)</td></tr>
-      <tr><td><b>Select all / Deselect all / Remove selected</b></td><td>Bulk selection, and delete everything selected (<kbd>Delete</kbd>).</td></tr>
+      <tr><td><b>Remove selected</b></td><td>Delete everything selected (<kbd>Delete</kbd>). <b>Select all plaques</b> (<kbd>Ctrl</kbd>+<kbd>A</kbd>) and <b>Deselect all</b> (<kbd>Esc</kbd>) are in <b>More ▾</b>.</td></tr>
       <tr><td><b>Undo</b></td><td>Step back through edits (<kbd>u</kbd>).</td></tr>
       <tr><td><b>– / Fit / +</b></td><td>Zoom out / fit to window (<kbd>0</kbd>) / zoom in. The mouse wheel also zooms at the cursor.</td></tr>
-      <tr><td><b>Scale bar</b> + <b>Colour</b></td><td>Pick a bar length (Auto or fixed mm) and colour; <b>drag the bar</b> on the image to reposition it.</td></tr>
+      <tr><td><b>More ▾</b> → scale bar</td><td><b>Scale bar length</b> (Auto or fixed mm) and <b>Scale bar colour…</b>; <b>drag the bar</b> on the image to reposition it. <b>Labels on the plaques</b> is in the same menu.</td></tr>
       <tr><td><span class="pill green">⬇ Export all</span></td><td>One click → CSV + annotated figure to <code>out/</code>, then opens the folder.</td></tr>
       <tr><td><b>More ▾</b></td><td>Individual exports (see <a href="#exports">Exporting</a>).</td></tr>
     </table>
@@ -361,7 +361,7 @@
       <figcaption>Point at a folder of your <code>labels_*.json</code> ground‑truth files to score each engine.</figcaption>
     </figure>
     <p>This is how you turn “Precise looks good” into a defensible number. Correct a few plates by hand in the editor,
-    <b>Export → Ground‑truth labels</b>, then point the Validate tab at that folder. It reports, per engine,
+    <b>More ▾ → Ground‑truth labels</b>, then point the Validate tab at that folder. It reports, per engine,
     <b>precision / recall / F1</b> and per‑plaque <b>size agreement</b> — the exact figures to put in your Methods.</p>
   </section>
 

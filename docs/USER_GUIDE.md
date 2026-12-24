@@ -113,7 +113,8 @@ the dish scale is set). The loaded photo's name, dimensions and camera appear ju
 ![A detected plate — numbered outlines, the live per‑plaque table, and the calibration readout](atlas_img/measure_full.png)
 
 ### Step 3 — Correct by hand (optional)
-The editor toolbar lets you fix anything the detector missed or over‑called:
+The editor toolbar lets you fix anything the detector missed or over‑called (**Labels on the plaques**,
+**Scale bar length**, **Scale bar colour…**, **Select all plaques** and **Deselect all** are under **More ▾**):
 
 - **Add** — click a missed plaque and it *auto‑traces* the true outline (the **Trace tol** box tunes sensitivity); or drag to draw a circle.
 - **Draw shape** — freehand around an irregular / comet / fused plaque; it's measured by its *true area*, not a circle fit.
@@ -143,8 +144,8 @@ side‑by‑side, ground‑truth labels, plate crop, and the **Fiji registration
 ### Step 6 — Validate against Fiji, for a paper (the *Fiji agreement* tab)
 Measure the same plaques in the tool and by hand in Fiji/ImageJ, then paste the two columns here.
 It computes **Bland–Altman bias + 95% limits of agreement, ICC, Pearson r and the regression
-slope**, draws the method‑comparison + Bland–Altman figure (plaques outside the 95% limits turn
-red), and writes a ready‑to‑paste Methods sentence. New to the statistics? The green
+slope**, draws the method‑comparison + Bland–Altman figure (plaques outside the 95% limits are red
+triangles; plaques within them are circles), and writes a ready‑to‑paste Methods sentence. New to the statistics? The green
 **“Understanding the agreement statistics”** link opens a plain‑language explainer. (See also
 [STATS_EXPLAINED.html](STATS_EXPLAINED.html) and [PAPER_METHODS.md](PAPER_METHODS.md).)
 
@@ -446,7 +447,9 @@ mm values were calibrated (blank when the CSV had no rows). The analysis helpers
 fix the sample order; `measure_samples.py` and `run_viralplaque.py` take `--no-small` (and
 `run_viralplaque.py --plate <mm>`).
 
-- **`out_<name>.<ext>`** — annotated image (plaques circled + numbered; watershed‑recovered in cyan).
+- **`out_<name>.<ext>`** — annotated image (plaques circled + numbered). A watershed‑recovered plaque is outlined cyan, dash-dot
+  by the size command line, and purple, dash-dot by the desktop app and the click editor; the legend key
+  beside the image says which is which.
 
 ### QC flags: which plaques to look at again
 `QC_FLAG` is `OK` or one or more flags joined with `|`; `QC_REASON` says what triggered them. Flags
@@ -564,7 +567,8 @@ Turbidity is only as good as the imaging. For defensible numbers (transmitted li
 The validated detector drops plaques that are fused into a non‑circular blob. `--watershed`
 (opt‑in, all tools) splits those blobs — one at a time, using a distance‑transform watershed with
 local‑maxima seeding — and recovers the extra plaques, measured by the same math and tagged
-`SOURCE=watershed` (drawn cyan). It recovers **real‑sized** plaques on dense plates and **nothing**
+`SOURCE=watershed` (outlined cyan, dash-dot by the size command line; purple, dash-dot by the
+desktop app and the click editor). It recovers **real‑sized** plaques on dense plates and **nothing**
 on well‑separated ones (no over‑segmentation). It is **off by default** and **forced off** in
 `--published` mode, so it never changes the validated result unless you ask for it. (This is the
 classical equivalent of what the deep‑learning PlaqSeg app does for overlap.)

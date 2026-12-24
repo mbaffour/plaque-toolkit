@@ -69,7 +69,7 @@ specifics (camera, illumination, host/phage, engine used, number of plates).
 > showed a small mean bias of **−0.03 mm** (Plaque Toolkit − Fiji; ≈1.8%; paired *t*-test p < 0.001),
 > with 95% limits of agreement of **−0.15 to +0.09 mm** and no proportional bias (the difference did not
 > vary with plaque size: regression of difference on mean, slope = +0.006, p = 0.78; equivalently the
-> Toolkit-on-Fiji slope was 0.98, not significantly different from 1). `[If you report area:
+> Toolkit-on-Fiji slope was 0.985, not significantly different from 1). `[If you report area:
 > mean bias −0.07 mm², 95% limits of agreement −0.34 to +0.20 mm², ICC = 0.97.]` The software therefore
 > reproduces manual plaque sizing to within a few percent, with a small, size‑independent tendency to
 > read marginally smaller than hand tracing.
@@ -80,7 +80,7 @@ Use `PlaqueToolkit_vs_Fiji_BlandAltman.png` (this folder / your Downloads).
 > **Figure X.** Agreement between Plaque Toolkit and manual Fiji/ImageJ plaque diameter measurements
 > (n = 100). **(A)** Method comparison against the line of identity (*r* = 0.98, ICC = 0.97).
 > **(B)** Bland–Altman plot; solid line = mean bias (−0.03 mm), dashed lines = 95% limits of agreement.
-> In both panels, red points mark the 8 plaques whose Toolkit − Fiji difference fell outside the 95%
+> In both panels, red points (triangles in figures made by the current version) mark the 8 plaques whose Toolkit − Fiji difference fell outside the 95%
 > limits of agreement (the largest disagreements); green/blue points fall within the limits.
 
 ---

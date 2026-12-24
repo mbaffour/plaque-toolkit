@@ -16,7 +16,7 @@ It complements [PUBLICATION.md](PUBLICATION.md) (the honesty playbook) and
    Precise, the `--clf` classifier, turbidity OD) is **in-house and must be validated locally**
    before you report a single number from it.
 2. Open each plate in the app's editor, **fix the detection by hand** (remove artifacts, add
-   missed plaques), and **Export → Ground-truth labels…** to write `labels_<plate>.json` (+ `.csv`,
+   missed plaques), and **More ▾ → Ground-truth labels…** to write `labels_<plate>.json` (+ `.csv`,
    schema `plaque-groundtruth-v1`). That corrected set is your **gold standard**.
 3. Run each engine on the same plates, **match** its detections to your gold standard, and compute
    **precision / recall / F1** (counts) and **Bland–Altman bias + MAE + ICC** (sizes).
@@ -109,7 +109,7 @@ to check agreement.
 
 ### 2.3 Export the gold standard
 
-When the plate matches your eye, **Export (▾) → Ground-truth labels…**. This writes two files next
+When the plate matches your eye, **More ▾ → Ground-truth labels…**. This writes two files next
 to each other:
 
 - `labels_<plate>.json` — schema **`plaque-groundtruth-v1`**
@@ -157,7 +157,7 @@ let you report how much manual correction the gold standard needed (a transparen
 For **each** plate, run **each** engine (Current, Sensitive, Precise — and Published as the
 reference) and keep its per-plaque output:
 
-- **App:** load the plate, pick the engine in the dropdown, **Export → Data table (CSV)…**.
+- **App:** load the plate, pick the engine in the dropdown, **More ▾ → Data table (CSV)…**.
 - **Launchers / CLI:** `Measure Plaques.bat` / `Precise Detect (best engine).bat`, or
   `plaque_gui.py <img> -p 100 [--sensitive]`, Precise via `precise/run_precise.py`.
 
@@ -388,7 +388,7 @@ numbers above are *your* local validation — not inherited from the 2021 paper.
 - [ ] Entered the **true** dish diameter; verified the traced dish circle on the overlay.
 - [ ] Corrected each plate in the editor (**Detect area** to surface misses, **Remove** artifacts —
       texture, label, rim — **Add/trace** missed plaques) under a written inclusion rule.
-- [ ] **Export → Ground-truth labels…** → all `labels_*.json` in one `groundtruth/` folder.
+- [ ] **More ▾ → Ground-truth labels…** → all `labels_*.json` in one `groundtruth/` folder.
 - [ ] Ran **each** engine on the same plates; kept one CSV per plate per engine.
 - [ ] Matched by centre distance; computed **per-plate** and **pooled** P / R / **F1**.
 - [ ] Computed **Bland–Altman bias + LoA, MAE, ICC** on matched diameters (not just r).

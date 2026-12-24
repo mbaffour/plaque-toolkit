@@ -125,14 +125,14 @@ Diameters are area-equivalent (`d = 2·√(A/π)`).
 
 *Proportional-bias tests (diameter):* Bland–Altman regression of the difference on the mean gives
 slope **+0.006, p = 0.78** (Spearman ρ = 0.03, p = 0.79) — the disagreement does **not** grow with
-plaque size. Equivalently the least-squares slope of Toolkit on Fiji is **0.98**, not significantly
+plaque size. Equivalently the least-squares slope of Toolkit on Fiji is **0.985**, not significantly
 different from 1 (p = 0.46). *(The "1.006" in earlier drafts came from a different regression —
-Fiji-**area** on Toolkit-area; the app and figure use the diameter slope 0.98.)* The mean bias, though
+Fiji-**area** on Toolkit-area; the app and figure use the diameter slope 0.985.)* The mean bias, though
 small, is statistically **real** (paired *t* = −4.76, **p = 6.6 × 10⁻⁶**): a consistent −1.8% offset,
 not sampling noise.
 
 Figure: `PlaqueToolkit_vs_Fiji_BlandAltman.png` (method-comparison scatter + Bland–Altman; red points
-= the 8 plaques outside the 95% limits).
+= the 8 plaques outside the 95% limits; a figure made by the current version marks them with triangles).
 
 **Interpretation.** Strong agreement — **ICC = 0.97**, tight limits (±≈0.1 mm on ~1.5 mm plaques ≈
 6–9%). The tool reads **~1.8% smaller** than the manual traces on average: a small, *constant* offset
