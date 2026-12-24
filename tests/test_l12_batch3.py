@@ -1,7 +1,11 @@
 """Improvement loop 2026-12, lane "batch3": verification findings on the folder batch."""
+import contextlib
 import os
 import shutil
+import signal
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -122,3 +126,101 @@ def test_links_that_are_left_around_do_not_matter_and_linked_photos_are_measured
     os.umask(mask)
     for name in batch_measure.COMBINED_FILES:
         assert os.stat(os.path.join(out, name)).st_mode & 0o777 == 0o666 & ~mask
+
+
+# =========================================================================== V-cli-2 / V-cli-8
+def _group(pgid):
+    """PIDs of the live processes in a process group."""
+    out = subprocess.run(["ps", "-axo", "pid=,pgid=,stat="], capture_output=True, text=True).stdout
+    return [int(f[0]) for f in (line.split() for line in out.splitlines())
+            if int(f[1]) == pgid and not f[2].startswith("Z")]
+
+
+def _wait_for(what, seconds, message):
+    end = time.time() + seconds
+    while time.time() < end:
+        value = what()
+        if value:
+            return value
+        time.sleep(0.1)
+    raise AssertionError(message)
+
+
+def _default_signals():
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, signal.SIG_DFL)
+
+
+@contextlib.contextmanager
+def _batch_process(tmp_path, workers, plates=8):
+    """A real `python -m app.batch_measure` in its own process group; every process of it that
+    is still alive at the end is killed by PID, and none may be left."""
+    folder = _folder(tmp_path, *("p%d.tif" % i for i in range(plates)))
+    log = tmp_path / "log.txt"
+    with open(log, "w") as fh:
+        p = subprocess.Popen(
+            [sys.executable, "-B", "-m", "app.batch_measure", folder, "--workers", str(workers),
+             "--out", str(tmp_path / "o")], cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT,
+            env=dict(os.environ, PYTHONUNBUFFERED="1", PYTHONDONTWRITEBYTECODE="1"),
+            start_new_session=True, preexec_fn=_default_signals)
+    try:
+        yield p, str(tmp_path / "o"), lambda: log.read_text()
+    finally:
+        for pid in _group(p.pid):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        p.wait(timeout=30)
+        _wait_for(lambda: not _group(p.pid), 20, "processes of the run are still alive")
+
+
+def _newest(folder):
+    return max(os.path.getmtime(os.path.join(r, f)) for r, _d, fs in os.walk(folder) for f in fs)
+
+
+posix = pytest.mark.skipif(sys.platform.startswith("win"), reason="POSIX signals")
+
+
+@posix
+@pytest.mark.parametrize("how", [signal.SIGKILL, signal.SIGTERM], ids=["sigkill", "sigterm"])
+def test_no_worker_outlives_a_killed_parent(tmp_path, how):
+    with _batch_process(tmp_path, workers=3) as (p, out, log):
+        _wait_for(lambda: "1/8 " in log(), 300, "no plate finished:\n" + log())
+        family = _group(p.pid)
+        assert len(family) >= 4                               # the parent and three workers
+        if how == signal.SIGKILL:
+            killed = time.time()
+            p.send_signal(how)
+            p.wait(timeout=30)
+            _wait_for(lambda: not _group(p.pid), 8, "left behind: %s" % _group(p.pid))
+            time.sleep(2)
+            assert _newest(out) < killed + 1.0                # nothing written after it died
+        else:                                                 # handled as a cancel
+            p.send_signal(how)
+            assert p.wait(timeout=300) == 128 + signal.SIGTERM
+            _wait_for(lambda: not _group(p.pid), 8, "left behind: %s" % _group(p.pid))
+            assert "Stopped: " in log() and "of 8 images measured" in log()
+            assert "could not measure plates in parallel" not in log()
+        assert batch_measure.run_status(out) is False
+        assert not os.path.exists(os.path.join(out, "per_plate.csv"))
+        assert "Traceback" not in log()
+
+
+@posix
+@pytest.mark.parametrize("workers,when", [(3, "as the workers start"), (3, "while measuring"),
+                                          (1, "while measuring")])
+def test_ctrl_c_stops_with_one_line_and_no_traceback(tmp_path, workers, when):
+    with _batch_process(tmp_path, workers) as (p, out, log):
+        if when == "while measuring":
+            _wait_for(lambda: "1/8 " in log(), 300, "no plate finished:\n" + log())
+        else:
+            _wait_for(lambda: len(_group(p.pid)) >= 4, 120, "no workers")
+        for pid in _group(p.pid):                             # Ctrl-C reaches them all
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGINT)
+        assert p.wait(timeout=300) == 128 + signal.SIGINT
+        _wait_for(lambda: not _group(p.pid), 8, "left behind: %s" % _group(p.pid))
+        text = log()
+        assert "Traceback" not in text and "KeyboardInterrupt" not in text, text
+        assert text.count("Stopping: no new plate is started") == 1
+        assert batch_measure.run_status(out) is False
+        assert not os.path.exists(os.path.join(out, "per_plate.csv"))

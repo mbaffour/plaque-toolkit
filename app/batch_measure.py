@@ -21,7 +21,9 @@ or
     python app/batch_measure.py FOLDER ...
 """
 
+import contextlib
 import os
+import signal
 import sys
 
 # Image extensions we attempt to load (lower-case, with leading dot).
@@ -388,6 +390,38 @@ def _drop_replaced(perimg, name, path):
             os.remove(old)
 
 
+# ---- a worker must not outlive the run (L12 V-cli-2) ------------------------------------ #
+_in_pool_worker = False      # set by _init_worker; the serial path never ends its own process
+
+
+def _stop_if_orphaned():
+    """In a pool worker whose parent is gone (killed): leave now, before writing anything."""
+    import multiprocessing
+    if _in_pool_worker and not multiprocessing.parent_process().is_alive():
+        os._exit(1)
+
+
+def _exit_with_parent():
+    import multiprocessing
+    multiprocessing.parent_process().join()      # returns when the parent has ended, however
+    os._exit(1)
+
+
+@contextlib.contextmanager
+def _children_deaf_to_ctrl_c():
+    """Ctrl-C reaches every process of a terminal's run, and each worker printed its own
+    traceback (L12 V-cli-8). A process started in this block inherits SIGINT blocked; here it
+    is only held back until the block ends. The parent alone decides what Ctrl-C means."""
+    if not hasattr(signal, "pthread_sigmask"):   # Windows: _init_worker ignores it instead
+        yield
+        return
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
 # ---- one plate (L12 SP-4) ------------------------------------------------------------- #
 # Top-level and fed plain values only, so a "spawn" worker process can import and run it; the
 # serial path calls the very same function.
@@ -404,6 +438,7 @@ def _measure_one(job):
     perimg = os.path.join(out_dir, name)
     out = {"name": name}
     try:
+        _stop_if_orphaned()
         _set_aside(perimg, name, path)
         # ---- detect -------------------------------------------------- #
         if mode == "precise":
@@ -438,6 +473,7 @@ def _measure_one(job):
         save_as = path
         if name != os.path.splitext(os.path.basename(path))[0]:
             save_as = os.path.join(folder, name + os.path.splitext(path)[1])
+        _stop_if_orphaned()
         plaque_gui.save_results(plaques, orig_bgr, save_as, perimg, ppm,
                                 lawn_gray, plate=plate, published=(mode == "published"),
                                 write_provenance=False,   # the batch writes its own below
@@ -446,6 +482,7 @@ def _measure_one(job):
 
         # ---- optional Fiji-calibrated cropped-plate TIFF ------------- #
         if crops:
+            _stop_if_orphaned()
             import plate_crop
             plate_crop.save_plate_crop(
                 orig_bgr, plate, ppm, os.path.join(perimg, name + "_plate.tif"))
@@ -524,6 +561,7 @@ def _measure_one(job):
         df.insert(0, "IMAGE", os.path.basename(path))
         out["df"] = df
         out["said"] = "%s: %d plaques" % (name, n_plaques)
+        _stop_if_orphaned()
         _drop_replaced(perimg, name, path)
 
     except Exception as exc:  # one bad image must not abort the whole batch
@@ -549,6 +587,7 @@ def _measure_one(job):
             "error": message,
         }
         out["said"] = message
+        _stop_if_orphaned()
         try:                                 # what this attempt half-wrote is not a result
             _set_aside(perimg, name, path)
         except OSError as exc2:
@@ -584,7 +623,12 @@ def pool_workers(workers, n_images, mode):
 
 def _init_worker(cv_threads, rc):
     """A worker starts fresh: give it this process's figure settings (the legend key is drawn
-    with matplotlib) and its share of the processors."""
+    with matplotlib) and its share of the processors. It ends when its parent does."""
+    import threading
+    global _in_pool_worker
+    _in_pool_worker = True
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
     import cv2
     import matplotlib
     cv2.setNumThreads(cv_threads)
@@ -628,7 +672,8 @@ def _measure_all(jobs, n, should_cancel, finished):
                         cancelled, todo = True, []
                         break
                     try:
-                        running[pool.submit(_measure_one, jobs[todo[0]])] = todo[0]
+                        with _children_deaf_to_ctrl_c():     # the first submit starts them
+                            running[pool.submit(_measure_one, jobs[todo[0]])] = todo[0]
                     except Exception as exc:
                         failure = exc
                         break
@@ -647,7 +692,7 @@ def _measure_all(jobs, n, should_cancel, finished):
             for future in running:
                 future.cancel()
             pool.shutdown(wait=True)
-    if failure is not None:
+    if failure is not None and not (should_cancel is not None and should_cancel()):
         print("  (could not measure plates in parallel: %s; going on one at a time)"
               % (str(failure) or type(failure).__name__))
     if not cancelled:                    # the serial path: workers = 1, or what a pool left
@@ -900,6 +945,33 @@ def _ensure_repo_on_path():
         sys.path.insert(0, root)
 
 
+@contextlib.contextmanager
+def _stop_signals():
+    """While the command runs, SIGINT (Ctrl-C) and SIGTERM ask it to stop, like the tab's
+    Cancel (L12 V-cli-2 / V-cli-8); a second one ends it at once (its workers follow). Yields
+    the list the signal numbers are put in. A signal that is already ignored stays ignored."""
+    got, old = [], {}
+
+    def stop(number, _frame):
+        if got:
+            os._exit(128 + number)
+        got.append(number)
+        os.write(2, b"Stopping: no new plate is started; plates being measured now finish "
+                    b"first (Ctrl-C again to stop at once).\n")
+
+    try:
+        for number in (signal.SIGINT, signal.SIGTERM):
+            if signal.getsignal(number) != signal.SIG_IGN:
+                try:
+                    old[number] = signal.signal(number, stop)
+                except ValueError:                  # not the main thread
+                    pass
+        yield got
+    finally:
+        for number, handler in old.items():
+            signal.signal(number, handler)
+
+
 def main(argv=None):
     import argparse
 
@@ -932,12 +1004,18 @@ def main(argv=None):
         return 1
 
     try:
-        res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
-                            out_dir=args.out, crops=args.crops, progress=lambda s: print(s),
-                            workers=args.workers)
+        with _stop_signals() as stopped:
+            res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
+                                out_dir=args.out, crops=args.crops, progress=lambda s: print(s),
+                                workers=args.workers, should_cancel=lambda: bool(stopped))
     except OutputFolderError as exc:
         print(exc, file=sys.stderr)
         return 1
+    if res["cancelled"]:
+        print("Stopped: %d of %d images measured; the combined tables were not written and the "
+              "run is marked incomplete." % (len(res["summary_df"]), res["n_images"]),
+              file=sys.stderr)
+        return 128 + stopped[0]
 
     # Print the per-plate summary as plain text.
     summary = res["summary_df"]
@@ -948,6 +1026,8 @@ def main(argv=None):
         print(res["skipped_note"])
     print("images: %d   errors: %d   out_dir: %s"
           % (res["n_images"], len(res["errors"]), res["out_dir"]))
+    if stopped:                               # every plate was already being measured
+        return 128 + stopped[0]
     return 1 if res["errors"] else 0          # L12 ROB-F15: a script must see a failure
 
 
