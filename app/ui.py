@@ -688,7 +688,7 @@ class MeasureTab(QWidget):
         self.fiji_btn.setToolTip("Pair your Fiji measurements to these plaques by location and "
                                  "show the per-plaque differences — the same plaque in both tools, "
                                  "regardless of numbering. (Export the Fiji bundle first if you "
-                                 "haven't: Export ▾ → Fiji registration bundle.)")
+                                 "haven't: More ▾ → Fiji registration bundle.)")
         self.fiji_btn.setAccessibleName("Compare against Fiji results")
         self.fiji_btn.clicked.connect(self._open_fiji_compare)
         caprow.addWidget(cap); caprow.addStretch()
@@ -3022,6 +3022,13 @@ class BatchTab(QWidget):
         # L12 UX-U8: stop between two plates; the event is all the worker thread ever sees
         self._stop = threading.Event()
         self._run_folder, self._n_run = "", 0
+        # L12 UX-U12: (folder, engine, split, plaque size, dish) of the results in the table
+        self._ran = self._running = None
+        self.old_label = QLabel(""); self.old_label.setObjectName("FlagLine")
+        self.old_label.setTextFormat(Qt.PlainText); self.old_label.setWordWrap(True)
+        self.old_label.setVisible(False)
+        self.folder.textChanged.connect(lambda _t: self._mark_old())
+        self.plate.valueChanged.connect(lambda _v: self._mark_old())
         self.cancel_btn = QPushButton("Cancel"); self.cancel_btn.setVisible(False)
         self.cancel_btn.setToolTip("Stop after the plate being measured now. The plates already "
                                    "measured keep their files.")
@@ -3036,6 +3043,7 @@ class BatchTab(QWidget):
         self.table, self.model, self.proxy = _summary_table(BATCH_COLUMNS)
         self.table.selectionModel().selectionChanged.connect(lambda *_: self._refresh_key())
         self._refresh_key()
+        self.scale_box.currentIndexChanged.connect(lambda _i: self._mark_old())
         self._sync_options()
 
         inputs = QGroupBox("Batch inputs")
@@ -3061,7 +3069,7 @@ class BatchTab(QWidget):
         cap = QLabel("Per-plate summary"); cap.setObjectName("SummaryHeading")
         keyrow = QHBoxLayout(); keyrow.addWidget(self.key_cap); keyrow.addWidget(self.key_text, 1)
         keyrow.addWidget(self.key_copy); keyrow.addWidget(self.key_btn)
-        cl.addWidget(cap); cl.addWidget(self.table); cl.addLayout(keyrow)
+        cl.addWidget(cap); cl.addWidget(self.old_label); cl.addWidget(self.table); cl.addLayout(keyrow)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12); lay.setSpacing(10)
         lay.addWidget(inputs); lay.addLayout(runrow); lay.addWidget(self.status); lay.addWidget(card, 1)
@@ -3114,6 +3122,23 @@ class BatchTab(QWidget):
         return (self._ws_choice and key in ("current", "sensitive"),
                 None if key == "precise" else self.scale_box.scale())
 
+    def _settings_now(self):
+        """What decides the numbers of a run, as the tab stands now."""
+        folder = self.folder.text().strip()
+        return (os.path.normpath(folder) if folder else "", self._mode_key(),
+                *self._applied_options(), round(self.plate.value(), 3))
+
+    def _mark_old(self):
+        """L12 UX-U12: say so when the table is not from the folder and settings above it."""
+        old = self._ran is not None and not self._busy and self._settings_now() != self._ran
+        if old:
+            folder, key, split, size, mm = self._ran
+            what = [next(l for l, k, _h in MODES if k == key).split(" (")[0],
+                    size.capitalize() if size else "", "split touching" if split else "", "dish %g mm" % mm]
+            self.old_label.setText("⚠ These results are from an earlier run: %s (%s). Press Run batch to "
+                                   "measure with the settings above." % (folder, ", ".join(w for w in what if w)))
+        self.old_label.setVisible(old)
+
     def _option_toggled(self, _checked=None):
         key = self._mode_key()
         if self.sender() is self.watershed and key in ("current", "sensitive"):
@@ -3128,6 +3153,7 @@ class BatchTab(QWidget):
         self.watershed.blockSignals(False)
         self.watershed.setEnabled(ws_applies and not self._busy)
         self.scale_box.set_engine(key, busy=self._busy)
+        self._mark_old()
         # say it in the label too: a disabled box alone is easy to miss
         self.watershed.setText("Split touching plaques" if ws_applies
                                else "Split touching plaques (not used by this engine)")
@@ -3168,7 +3194,12 @@ class BatchTab(QWidget):
             return
         self._stop.clear()
         self._run_folder, self._n_run = folder, len(batch_measure.find_images(folder))
-        self._all_df = None                    # the previous run's keys do not describe this one
+        # nothing of the previous run stays beside this one (its table, keys, output folder)
+        self._ran = None
+        self.model.set_dataframe(pd.DataFrame())
+        self.last_out = None; self.open_btn.setEnabled(False)
+        self._running = self._settings_now()
+        self._all_df = None
         self._run_precise = key == "precise"
         self._refresh_key()
         self._set_busy(True); self.window().statusBar().showMessage("Batch running…")
@@ -3218,6 +3249,7 @@ class BatchTab(QWidget):
         self._sync_options()                 # the two engine-dependent boxes
 
     def _done(self, res):
+        self._ran, self._running = self._running, None
         self._set_busy(False)
         df = res["summary_df"]
         if "error" in df.columns:
@@ -3329,7 +3361,7 @@ class ValidateTab(QWidget):
         self.pool = pool
 
         self.labels = QLineEdit()
-        self.labels.setPlaceholderText("Folder with labels_*.json (from Measure → Export → Ground-truth labels)…")
+        self.labels.setPlaceholderText("Folder with labels_*.json (from Measure → More ▾ → Ground-truth labels)…")
         browse = QPushButton("Browse…"); browse.clicked.connect(self._pick)
 
         self.mode_checks = {}
@@ -3354,7 +3386,7 @@ class ValidateTab(QWidget):
         self.progress = QProgressBar(); self.progress.setRange(0, 0); self.progress.setVisible(False)
         self.progress.setMaximumWidth(220)
         self.status = QLabel("First build ground truth: in Measure, correct a few plates by hand, then "
-                             "Export → Ground-truth labels. Point here at that folder and score the engines.")
+                             "More ▾ → Ground-truth labels. Point here at that folder and score the engines.")
         self.status.setTextFormat(Qt.PlainText)
         self.status.setObjectName("ModeHelp"); self.status.setWordWrap(True)
         self._res = None
@@ -3427,7 +3459,7 @@ class ValidateTab(QWidget):
             self.status.setText("No label files in %s: nothing was scored." % d)
             QMessageBox.warning(self, "No label files",
                                 "No plaque label files were found in this folder%s. Make them in "
-                                "Measure: correct a plate by hand, then Export → Ground-truth labels."
+                                "Measure: correct a plate by hand, then More ▾ → Ground-truth labels."
                                 % (" (%d other JSON file%s skipped)" % (len(skipped), "" if len(skipped) == 1 else "s")
                                    if skipped else ""))
             return
@@ -4024,7 +4056,8 @@ class MainWindow(QMainWindow):
         view.addAction(reset)
 
         m = self.menuBar().addMenu("&Help")
-        for label, doc in (("How-to, use cases & verification", "HOWTO_AND_VERIFICATION.html"),
+        for label, doc in (("Start here", "START_HERE.md"),
+                           ("How-to, use cases & verification", "HOWTO_AND_VERIFICATION.html"),
                            ("Understanding the agreement statistics", "STATS_EXPLAINED.html"),
                            ("Validate vs Fiji for a paper (calculator)", "FIJI_VALIDATION_PROTOCOL.html"),
                            ("Tool atlas (screenshots)", "TOOL_ATLAS.html"),

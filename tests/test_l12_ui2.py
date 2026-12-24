@@ -453,7 +453,7 @@ def test_u18_reset_waits_for_a_running_job(window, dialogs):
     window.reset_to_defaults()
     assert dialogs.seen == [] and "Wait until the running job" in window.statusBar().currentMessage()
     window.batch_tab._set_busy(False)
-    names = [a.text() for m in window.menuBar().actions() for a in m.menu().actions()]
+    names = [a.text() for m in window.menuBar().findChildren(appui.QMenu) for a in m.actions()]
     assert "Reset to defaults…" in names
 
 
@@ -503,3 +503,64 @@ def test_u4_what_left_the_toolbar_is_in_the_more_menu(window, qtbot, dialogs, ne
     qtbot.wait(100)
     assert all(b.isVisible() for b in ed._btns.values())
     assert ed.rm_btn.isVisible() and ed.undo_btn.isVisible() and ed.trace_tol.isVisible()
+
+
+# =========================================================================== UX-U12, Help, labels
+def test_u12_results_are_cleared_by_a_new_run_and_marked_when_the_settings_change(
+        window, qtbot, tmp_path, neutral_plate_tif, monkeypatch):
+    window.tabs.setCurrentIndex(1)
+    tab, folder = _tab(window, appui.BatchTab), tmp_path / "plates"
+    _copy(neutral_plate_tif, folder)
+    _run_batch(tab, qtbot, folder)
+    assert tab.model.rowCount() == 1 and not tab.old_label.isVisible()
+    tab.plate.setValue(85)
+    assert tab.old_label.isVisible() and tab.old_label.text() == (
+        "⚠ These results are from an earlier run: %s (Current, Standard, dish 100 mm). Press Run "
+        "batch to measure with the settings above." % folder)
+    tab.plate.setValue(100)
+    assert not tab.old_label.isVisible()                       # back to what the table was made with
+    for change, undo in ((lambda: tab.scale_box.set_scale("small"), lambda: tab.scale_box.set_scale("standard")),
+                         (lambda: tab.mode.setCurrentIndex(0), lambda: tab.mode.setCurrentIndex(1)),
+                         (lambda: tab.watershed.setChecked(True), lambda: tab.watershed.setChecked(False)),
+                         (lambda: tab.folder.setText(str(tmp_path)), lambda: tab.folder.setText(str(folder) + os.sep))):
+        change()
+        assert tab.old_label.isVisible()
+        undo()
+        assert not tab.old_label.isVisible()
+    # a new run: nothing of the old one is on screen while it works, or after it fails
+    monkeypatch.setattr(appui.messages, "show_error", lambda *a: None)
+    monkeypatch.setattr(engine_api, "detect_single", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(appui.batch_measure, "batch_measure", lambda *a, **k: 1 / 0)
+    tab._run()
+    assert tab.model.rowCount() == 0 and tab.last_out is None and not tab.open_btn.isEnabled()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert tab.status.text() == "The batch did not finish." and not tab.old_label.isVisible()
+
+
+def test_u12_the_folder_changed_during_the_run(window, qtbot, gated_batch, tmp_path):
+    tab, gate, _calls, folder = gated_batch
+    tab.folder.setText(str(tmp_path))
+    gate.set()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert tab.old_label.isVisible() and str(folder) in tab.old_label.text()
+
+
+def test_help_starts_with_start_here(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(appui, "_open_doc", lambda name, *a: opened.append(name))
+    menu = next(m for m in window.menuBar().findChildren(appui.QMenu) if m.title() == "&Help")
+    first = menu.actions()[0]
+    first.trigger()
+    assert first.text() == "Start here" and opened == ["START_HERE.md"]
+    assert os.path.exists(appui._resolve_doc("START_HERE.md")[0])
+
+
+def test_the_app_calls_the_editor_menu_by_its_label(window, qtbot, dialogs, neutral_plate_tif):
+    tab = _open(window, qtbot, dialogs, neutral_plate_tif)
+    label = next(b.text() for b in tab.editor.findChildren(appui.QPushButton) if b.menu() is tab.editor.more_menu)
+    assert label == "More ▾"
+    with open(appui.__file__, encoding="utf-8") as fh:
+        src = fh.read()
+    assert "Export ▾" not in src and "Export →" not in src
+    with open(os.path.join(ROOT, "docs", "USER_GUIDE.md"), encoding="utf-8") as fh:
+        assert "**More ▾**" in fh.read()
