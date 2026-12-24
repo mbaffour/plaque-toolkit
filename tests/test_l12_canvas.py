@@ -4,6 +4,7 @@ import csv
 import json
 import os
 import shutil
+import sys
 
 import numpy as np
 import pytest
@@ -131,8 +132,19 @@ def test_s1_bundled_labels_still_resolve_with_their_photo_beside_them(tmp_path, 
 
 
 # --------------------------------------------------------------------------- the editor
+def _plaque_stats_as_the_app_imports_it(monkeypatch):
+    """Some older test files put plaque_stats/ itself on sys.path, after which ``plaque_stats``
+    means the single module in it and the editor's legend key cannot be imported. The app never
+    does that, so these tests undo it for their own duration."""
+    inner = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plaque_stats")
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if os.path.abspath(p or ".") != inner])
+    if not hasattr(sys.modules.get("plaque_stats"), "__path__"):
+        monkeypatch.delitem(sys.modules, "plaque_stats", raising=False)
+
+
 @pytest.fixture
 def editor(qtbot, tmp_path, monkeypatch, neutral_plate_tif):
+    _plaque_stats_as_the_app_imports_it(monkeypatch)
     from app import engine_api
     from app.plaque_canvas import PlaqueCanvas
     photo_dir = tmp_path / "plates"
@@ -194,6 +206,7 @@ def test_f17_an_older_catalog_is_migrated_not_appended_under_the_wrong_header(
     assert (rows[0]["label_id"], rows[0]["image"], rows[0]["n_plaques"]) == ("x", "a.tif", "5")
     assert (rows[-1]["sample"], rows[-1]["replicate"], rows[-1]["image_stored"], rows[-1]["n_plaques"],
             rows[-1]["source"]) == ("P", "1", "", "1", "app")
+    assert rows[-1]["image"] == "P-1.tif"             # named even though no photo was handed over
 
 
 def test_f17_a_column_the_user_added_is_kept(training_dir):
@@ -216,6 +229,16 @@ def test_f17_a_corrupt_catalog_is_a_plain_message_and_nothing_is_written(trainin
             "somewhere else and export again" % (training_dir / "catalog.csv"))
     assert (training_dir / "catalog.csv").read_bytes() == junk
     assert sorted(os.listdir(training_dir)) == ["catalog.csv"]
+
+
+def test_f17_the_summary_command_prints_a_sentence_for_a_corrupt_catalog(training_dir):
+    import subprocess
+    import sys
+    training_dir.mkdir()
+    (training_dir / "catalog.csv").write_bytes(b"\xff\xfe")
+    r = subprocess.run([sys.executable, "-B", label_store.__file__], capture_output=True, text=True)
+    assert r.returncode == 1 and "Traceback" not in r.stderr
+    assert "is not a readable label catalog" in r.stderr
 
 
 @pytest.mark.parametrize("kind", ["a file", "read-only", "corrupt"])
@@ -253,7 +276,7 @@ def test_the_fiji_map_carries_the_key_when_the_switch_is_on(editor, tmp_path):
     for on in (False, True):
         editor.key_cb.setChecked(on)
         d = tmp_path / ("fiji_on" if on else "fiji_off")
-        assert editor.export_fiji_bundle(str(d)) == str(d)
+        assert editor.export_fiji_bundle(str(d)) == str(d), editor.said
         files[on] = (cv2.imread(str(d / "P_map.png")), cv2.imread(str(d / "P_map_legend_key.png")),
                      (d / "P_map_legend_text.txt").read_text())
     (off_map, off_key, off_text), (on_map, on_key, on_text) = files[False], files[True]

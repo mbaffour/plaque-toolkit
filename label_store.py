@@ -220,7 +220,9 @@ def file_into_store(meta, plaques, image_path=None, *, source="app", engine=None
     # "small" = the detector's small-scale pass (CT-R1 detection D1), not a hand edit
     n_manual = sum(1 for p in plaques if str(p.get("source", "auto")) not in ("auto", "small", "split", "standard-relaxed"))
     row = {"date": full_meta["date"], "label_id": label_id, "sample": sample, "replicate": rep or "",
-           "image": file_name(img), "image_stored": image_stored,
+           # the NAME is recorded even when there is no photo to copy (L12 SEC-S1)
+           "image": file_name(img or meta.get("image_path") or meta.get("image")),
+           "image_stored": image_stored,
            "label_json": os.path.relpath(label_json, root).replace("\\", "/"),
            "n_plaques": len(plaques), "n_manual": n_manual,
            "mm_per_px": meta.get("mm_per_px"), "source": source, "engine": engine or "",
@@ -263,6 +265,9 @@ def catalog_summary(root=None):
 
 if __name__ == "__main__":
     r = store_root()
-    n, tot, by = catalog_summary(r)
+    try:
+        n, tot, by = catalog_summary(r)
+    except (LabelStoreError, OSError) as e:                   # L12 ROB-F17: a sentence, not a trace
+        sys.exit(str(e))
     print("training-data store:", r)
     print("labelled plates: %d | plaques: %d | by sample: %s" % (n, tot, by))
