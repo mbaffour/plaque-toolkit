@@ -720,6 +720,15 @@ def test_n10_small_windows_keep_the_key_row_and_the_wheel_scrolls_the_page(windo
     assert page.verticalScrollBar().maximum() == 0 and bottom <= page.viewport().height()
     window.resize(900, 600); qtbot.wait(300)
     sb = page.verticalScrollBar()
+    assert ed.view.height() >= 170                  # the image is never squeezed below this
+    # Whether 900x600 already needs the page's scroll bar depends on the platform's widget
+    # heights (it does on macOS; on the Linux CI machines the folded page fits: run of
+    # 2026-12-24). The wheel rule is about a page that scrolls, so make one on any platform:
+    # a window shorter than the minimum height the tab publishes for this width.
+    if sb.maximum() == 0:
+        window.setMinimumSize(0, 0)
+        short = window.height() - (page.viewport().height() - tab.minimumHeight()) - 60
+        window.resize(900, short); qtbot.wait(300)
     assert sb.maximum() > 0 and ed.view.height() >= 170
     # wheel over the image scrolls the page (the image does not have the focus) ...
     window.activateWindow(); tab.open_btn.setFocus()
