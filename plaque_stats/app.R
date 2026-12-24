@@ -1308,7 +1308,8 @@ text_starter <- function(e, annotation = "", figure_note = "") {
   shape_word <- function(s) { w <- SHAPE_WORDS[as.character(s)]; if (is.na(w)) "markers" else unname(w) }
   desc <- vapply(seq_len(nrow(e)), function(i) {
     if (e$kind[i] == "patch")
-      return(paste0(words[i], ", filled violin", if (isTRUE(e$extra[i])) " and filled circles" else ""))
+      # the text starter names the mark the key draws, a rectangle (L12 stats3)
+      return(paste0(words[i], ", filled rectangles", if (isTRUE(e$extra[i])) " and filled circles" else ""))
     out <- paste0(words[i], ", filled ", shape_word(e$shape[i]))
     if (!is.na(e$edge[i]) && e$edge[i] != e$colour[i] && !grepl(colour_name(e$edge[i]), words[i], fixed = TRUE))
       out <- paste0(out, " with ", colour_name(e$edge[i]), " outline")

@@ -2660,7 +2660,8 @@ def violin_key(order, gcol, rcol, reps, neutral, have_rep, opts):
             if not neutral:
                 entries.append(_lk.entry(g, c, kind="patch", edge=_darken(c),
                                          alpha=min(1.0, 0.22 * afac), linewidth=0.9,
-                                         shape="violin", section="sample", extra_marker=em,
+                                         # the text starter names the mark the KEY draws, a rectangle
+                                         shape="rectangles", section="sample", extra_marker=em,
                                          hatch=REPEAT_HATCHES[cyc[g] % len(REPEAT_HATCHES)]))
             else:
                 entries.append(_lk.entry(g, c, kind="marker", marker=mk, edge="none", alpha=0.42,

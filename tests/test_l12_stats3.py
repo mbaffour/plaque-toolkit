@@ -143,3 +143,21 @@ def test_saving_at_another_dpi_than_fitted_for_still_holds_the_column(dpi, ext, 
     ps.save_figure_file(fig, p, dpi)
     with Image.open(p) as im:
         assert 0.94 * 85 <= im.size[0] / float(dpi) * 25.4 <= 85
+
+
+# ------------------------------------------------------------- item 2: text and key name the same mark
+def test_the_legend_text_of_a_violin_fill_names_the_rectangle_the_key_draws():
+    from matplotlib.patches import Rectangle
+    a = A.compute(*(lambda df: (df, _sel(df, violin_fill="group")))(_frame()))
+    fig = A.make_figure(a)
+    key = ps._lk.from_figure(fig)
+    text = ps._lk.text_starter(key)
+    assert text.count("filled rectangles") == 3 and "filled violin" not in text, text
+    handles = ps._lk.key_figure(key).legends[0].legend_handles
+    assert sum(isinstance(h, Rectangle) for h in handles) == 3           # one swatch per sample
+
+
+def test_the_r_app_says_the_same_mark():
+    with open(os.path.join(STATS, "app.R"), encoding="utf-8") as fh:
+        r = fh.read()
+    assert '", filled rectangles"' in r and '", filled violin"' not in r
