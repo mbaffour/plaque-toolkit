@@ -248,3 +248,41 @@ def test_no_dish_size_still_means_pixels_only(tmp_path):
     res = batch_measure.batch_measure(_folder(tmp_path, "a.tif"), plate_mm=None)
     assert res["errors"] == [] and res["summary_df"]["mm_per_px"].isna().all()
     assert res["all_df"]["DIAMETER_PXL"].notna().all()
+
+
+# =========================================================================== V-security-4: names
+@pytest.mark.parametrize("workers", [1, 3])
+def test_an_image_named_like_a_batch_file_gets_a_safe_folder_and_a_note(tmp_path, workers):
+    stems = ["per_plate.csv", "All_Plaques.csv", "run_metadata.json", "stale_per_plate.csv"]
+    folder = _folder(tmp_path, *[s + ".tif" for s in stems])
+    out = str(tmp_path / "o")
+    for _again in range(2):                                   # the second run failed too
+        res = batch_measure.batch_measure(folder, out_dir=out, workers=workers)
+        assert res["errors"] == [] and batch_measure.run_status(out) is True
+        assert res["output_names"] == {s + ".tif": s + "_tif" for s in stems}
+        for s in stems:
+            assert os.path.isfile(os.path.join(out, s + "_tif", "data-green-%s_tif.csv" % s))
+        notes = dict(zip(res["summary_df"]["image"], res["summary_df"]["notes"]))
+        assert notes["per_plate.csv.tif"].endswith(
+            "Its results are in the folder per_plate.csv_tif: Batch uses the name "
+            "per_plate.csv itself.")
+    assert sorted(f for f in os.listdir(out) if os.path.isfile(os.path.join(out, f))) == [
+        "all_plaques.csv", "per_plate.csv", "run_metadata.json"]
+
+
+def test_a_folder_left_under_a_table_name_does_not_break_the_next_run(tmp_path):
+    folder, out = _folder(tmp_path, "a.tif"), tmp_path / "o"
+    (out / "per_plate.csv").mkdir(parents=True)               # what the failed run left behind
+    res = batch_measure.batch_measure(folder, out_dir=str(out))
+    assert res["errors"] == [] and (out / "per_plate.csv").is_file()
+
+
+@needs_links
+def test_a_link_is_seen_under_the_files_of_an_image_named_stale(tmp_path):
+    folder, v = _folder(tmp_path, "stale_x.tif"), _victim(tmp_path, "file.txt")
+    out = os.path.join(folder, "out_batch")
+    os.makedirs(os.path.join(out, "stale_x"))
+    os.symlink(str(v / "file.txt"), os.path.join(out, "stale_x", "stale_x_plate.tif"))
+    with pytest.raises(batch_measure.OutputFolderError):
+        batch_measure.batch_measure(folder, crops=True)
+    assert (v / "file.txt").read_text() == "victim\n"

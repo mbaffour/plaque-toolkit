@@ -281,8 +281,8 @@ def check_links(out_dir, plates=()):
         except OSError:                          # not there (yet): nothing to follow
             there = list(ours)
         for f in there:
-            low = f.lower()
-            if (low[6:] if low.startswith("stale_") else low) in ours:
+            low = f.lower()                      # an image may itself be named stale_...
+            if low in ours or (low.startswith("stale_") and low[6:] in ours):
                 _refuse_link(os.path.join(perimg, f), out_dir)
 
 
@@ -358,15 +358,24 @@ def check_plate_mm(plate_mm):
                          % (plate_mm,))
 
 
+def reserved_name(name):
+    """True for a name Batch gives a file of its own in the output folder (L12 V-security-4:
+    the folder of the image per_plate.csv.tif stood where the table had to go)."""
+    own = COMBINED_FILES + ("run_metadata.json",)
+    return name.lower() in own + tuple("stale_" + f for f in own)
+
+
 def output_names(images):
     """{image path: name of its result folder and files}. The name is the file's stem; only
     images whose stems collide (a.tif, a.png, A.jpg: compared without case, as macOS and Windows
-    folders are) get the extension added, so none overwrites another (L12 ROB-F5)."""
+    folders are) get the extension added, so none overwrites another (L12 ROB-F5). The same for
+    a stem that is one of Batch's own file names (reserved_name)."""
     stems = {p: os.path.splitext(os.path.basename(p))[0] for p in images}
     count = {}
     for stem in stems.values():
         count[stem.lower()] = count.get(stem.lower(), 0) + 1
-    names = {p: stem for p, stem in stems.items() if count[stem.lower()] == 1}
+    names = {p: stem for p, stem in stems.items()
+             if count[stem.lower()] == 1 and not reserved_name(stem)}
     taken = {n.lower() for n in names.values()}
     for p, stem in stems.items():
         if p not in names:
@@ -872,6 +881,11 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     # rows are joined in find_images order, whatever order the plates finished in
     for i in sorted(results):
         result, image = results[i], os.path.basename(images[i])
+        stem = os.path.splitext(image)[0]
+        if reserved_name(stem):
+            note = ("Its results are in the folder %s: Batch uses the name %s itself."
+                    % (names[images[i]], stem))
+            result["row"]["notes"] = "  ".join(filter(None, [result["row"].get("notes"), note]))
         plate_rows.append(result["row"])
         if "det_info" in result:
             det_info[image] = result["det_info"]
@@ -934,7 +948,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
          "n_failed": len(errors), "skipped_files": skipped})
     for leftover in () if cancelled else COMBINED_FILES + ("run_metadata.json",):
         stale = os.path.join(out_dir, "stale_" + leftover)
-        if os.path.exists(stale):
+        if os.path.isfile(stale):   # (a folder an older version left under a table's name stays)
             os.remove(stale)
 
     return {
