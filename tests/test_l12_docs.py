@@ -1,6 +1,7 @@
 """L12 docs lane: packaging and doc-consistency checks."""
 import ast
 import glob
+import html
 import os
 import re
 import shutil
@@ -107,3 +108,46 @@ def test_d1_documented_source_installs_include_scipy():
     desktop = _toml("pyproject.toml")["project"]["optional-dependencies"]["desktop"]
     assert {d.split(">")[0] for d in desktop} == {"PySide6", "scipy"}
     assert "'desktop': [%s]" % ", ".join(repr(d) for d in desktop) in _read("setup.py")
+
+
+def _plain(rel):
+    text = html.unescape(_read(rel)) if rel.endswith(".html") else _read(rel)
+    return " ".join(re.sub(r"(?m)^\s*> ", " ", text).split())
+
+
+def test_d3_documented_auto_rule_matches_the_engine():
+    src = _read("plaque_stats/plaque_stats.py")
+    min_plates = re.search(r"use_param = True if min_n < (\d+) else bool\(all_normal\)", src).group(1)
+    alpha = re.search(r"sw_thr = ([\d.]+) / sw_m", src).group(1)
+    levene = re.search(r"lev_unequal = .*levene_p < ([\d.]+)", src).group(1)
+    rule = ("A rank-based test is chosen only when every sample has at least %s plates and "
+            "Shapiro–Wilk rejects normality (smallest p < %s / m, m = samples tested); Levene's test "
+            "at %s only chooses classic ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a "
+            "rank test." % (min_plates, alpha, levene))
+    for rel in ("docs/USER_GUIDE.md", "docs/METHODS_TEMPLATE.md", "docs/PUBLICATION.md",
+                "docs/PUBLISHING_CHECKLIST.md", "docs/VALIDATION_GUIDE.md", "docs/guide.html",
+                "plaque_stats/README.md"):
+        assert rule in _plain(rel), rel
+        assert not re.search(r"(Wilk (or|\+) Levene|Levene fails|either fails)", _plain(rel)), rel
+
+
+def test_d3_the_engine_follows_that_rule():
+    """8 plates, normal but very unequal spread -> parametric; 8 plates, skewed -> rank."""
+    sys.path.insert(0, os.path.join(ROOT, "plaque_stats"))
+    try:
+        import numpy as np
+        import pandas as pd
+        import plaque_stats as ps
+
+        def run(samples):
+            df = pd.DataFrame([{"group": g, "replicate": "%s%d" % (g, i), "value": float(v)}
+                               for g, vals in samples.items() for i, v in enumerate(vals)])
+            return ps.run_stats(df, list(samples), "auto", "auto")[0]
+
+        z = np.array([-1.5, -1.0, -0.6, -0.2, 0.2, 0.6, 1.0, 1.5])
+        spread = run({"a": 10 + 0.1 * z, "b": 12 + 3 * z, "c": 14 + 0.1 * z})
+        skewed = run({"a": [1, 1, 1, 1.1, 1.1, 1.2, 1.2, 30], "b": 2 + z, "c": 3 + z})
+    finally:
+        sys.path.remove(os.path.join(ROOT, "plaque_stats"))
+    assert (spread["parametric_used"], spread["test"]) == (True, "Welch ANOVA")
+    assert (skewed["parametric_used"], skewed["test"]) == (False, "Kruskal–Wallis")

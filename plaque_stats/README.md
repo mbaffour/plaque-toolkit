@@ -128,7 +128,7 @@ Common options (everything is also settable from a JSON `--config`):
 | `--value diameter_mm` | which measurement to analyse (WIDE) / which `metric` (LONG) |
 | `--replicate replicate` | the plate column (omit if you truly have no replicates) |
 | `--unit auto\|replicate\|plaque` | statistical unit (default `auto` → per‑plate when replicates exist) |
-| `--parametric auto\|parametric\|nonparametric` | force a test family (default `auto`: parametric on plate means whenever any group has < 8 replicates; normality + Levene decide only at ≥ 8 per group — see §4) |
+| `--parametric auto\|parametric\|nonparametric` | force a test family (default `auto`: parametric on plate means; rank tests only with ≥ 8 per group and rejected normality — see §4) |
 | `--subgroup col --control LEVEL` | second factor (e.g. host): each non‑control level is tested against `LEVEL` **within every group**; the p‑values are **Holm‑adjusted within each group** and the raw p is kept in the CSV as `p_raw` |
 | `--order T4,T7,lambda` | x‑axis order |
 | `--palette okabe\|set2\|tab10\|warm\|cool\|grays` or `"#hex,#hex,…"` | a named colour theme, or your own per‑sample colours |
@@ -262,8 +262,11 @@ with `--unit plaque` (the report will flag it).
 **How `auto` chooses.** With **fewer than 8 replicates (plates) in any group** — the usual case —
 `auto` is **always parametric on the plate means**: Shapiro–Wilk is unreliable at that *n* and the rank
 tests are underpowered (Mann–Whitney cannot reach p < 0.05 at 3 vs 3). Only when **every group has
-≥ 8 replicates** does it consult Shapiro–Wilk (per group) and switch to the non‑parametric family
-if normality fails. Unequal variances alone do not send normal data to a rank test: in the parametric
+≥ 8 replicates** does it consult Shapiro–Wilk (per group, Bonferroni‑corrected) and switch to the
+non‑parametric family if normality is rejected.
+A rank-based test is chosen only when every sample has at least 8 plates and Shapiro–Wilk rejects
+normality (smallest p < 0.05 / m, m = samples tested); Levene's test at 0.05 only chooses classic
+ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test. In the parametric
 >2‑group case, a failed Levene test switches ANOVA + Tukey to **Welch's ANOVA + Games–Howell**
 (`--equal-var no` forces that choice, `--equal-var yes` forces ANOVA + Tukey; Levene cannot detect
 unequal spread at 3 plates per sample, so choose it yourself when you expect it).

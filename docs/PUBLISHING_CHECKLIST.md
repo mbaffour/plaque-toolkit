@@ -31,7 +31,7 @@ locally, cite it. Roughly a day of work.
 
 ### 3. Statistics (the #1 reviewer trap)
 - [ ] **Plate = biological replicate, not the plaque.** Aggregate per-plaque values to **per-plate means/medians** first.
-- [ ] **≥ 3 plates per condition**; compare per-plate means with the bundled `plaque_stats` (its `auto` rule is a parametric test on plate means — Welch t / one-way ANOVA + Tukey, or Welch ANOVA + Games-Howell when Levene rejects equal variances — whenever any group has < 8 plates, and consults Shapiro–Wilk + Levene to switch to Mann–Whitney / Kruskal–Wallis + Dunn only at ≥ 8 plates per group; `--parametric nonparametric` forces the rank tests) or a mixed model with plate as a random effect.
+- [ ] **≥ 3 plates per condition**; compare per-plate means with the bundled `plaque_stats` (its default is a parametric test on plate means. A rank-based test is chosen only when every sample has at least 8 plates and Shapiro–Wilk rejects normality (smallest p < 0.05 / m, m = samples tested); Levene's test at 0.05 only chooses classic ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test. `--parametric nonparametric` forces the rank tests) or a mixed model with plate as a random effect.
 - [ ] Never treat individual plaques as independent *n* (pseudoreplication inflates significance).
 
 ### 4. Write it up

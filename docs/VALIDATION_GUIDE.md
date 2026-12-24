@@ -270,11 +270,12 @@ is pseudoreplication; it inflates *n* and fabricates significance.
 - [ ] Report **mean ± 95% CI across plates** (CI = mean ± t · SD/√n_plates). With ≥ 3 plates you
       have a CI; with 2 report both plates' values explicitly and call it preliminary.
 - [ ] When you later **compare conditions/phages**, use **per-plate means** — the bundled
-      `plaque_stats` defaults to a parametric test on plate means (Welch t / ANOVA + Tukey, or
-      Welch ANOVA + Games-Howell under unequal variances) when any group has < 8 plates and only
-      switches to Mann–Whitney / Kruskal–Wallis + Dunn at ≥ 8 plates per group if Shapiro–Wilk or
-      Levene fails (`--parametric` overrides) — or a mixed model with **plate as a random
-      effect**; never pooled plaque counts. (PUBLICATION.md §"Statistics"; `make_figure.py`
+      `plaque_stats` defaults to a parametric test on plate means.
+      A rank-based test is chosen only when every sample has at least 8 plates and Shapiro–Wilk rejects
+      normality (smallest p < 0.05 / m, m = samples tested); Levene's test at 0.05 only chooses classic
+      ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test.
+      (`--parametric` overrides.) A mixed model with **plate as a random
+      effect** is the other option; never pooled plaque counts. (PUBLICATION.md §"Statistics"; `make_figure.py`
       overlays per-plate medians, `plot_sensitive_violin.py` plots individual plaques and prints
       the plate count.)
 

@@ -157,14 +157,15 @@ Jaschke, 2021).
 > with **>= 3 plates per condition**. Conditions were compared using `[Welch's t-test for two
 > groups / one-way ANOVA with Tukey HSD for more than two — or Welch's ANOVA with Games-Howell
 > post-hoc where Levene's test rejected equal variances]` on the plate means `[or, with >= 8 plates
-> per group and a failed Shapiro-Wilk or Levene test: Mann-Whitney U / Kruskal-Wallis with Dunn
-> post-hoc]` `[or: a linear mixed model with plate as a random effect]`. `[STATE n plates per
-> condition, the exact test, and the software / package used.]`
+> per group and normality rejected by Shapiro-Wilk (p < 0.05 / number of groups tested):
+> Mann-Whitney U / Kruskal-Wallis with Dunn post-hoc]` `[or: a linear mixed model with plate as a
+> random effect]`. `[STATE n plates per condition, the exact test, and the software / package used.]`
 
-The bundled `plaque_stats` applies exactly that rule by default (`--parametric auto`): a parametric
-test on plate means whenever any group has fewer than 8 plates, switching to the rank tests only
-at >= 8 plates per group when Shapiro-Wilk or Levene fails. `--parametric parametric|nonparametric`
-overrides it; report whichever test was actually used (it is printed in the report).
+The bundled `plaque_stats` applies this rule by default (`--parametric auto`). A rank-based test is chosen only when every sample has at least 8 plates and Shapiro–Wilk rejects
+normality (smallest p < 0.05 / m, m = samples tested); Levene's test at 0.05 only chooses classic
+ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test.
+`--parametric parametric|nonparametric` overrides it; report whichever test was actually used (it is
+printed in the report).
 
 Treating individual plaques as independent replicates is pseudoreplication: it inflates *n* and
 manufactures significance. Aggregate to the plate first.

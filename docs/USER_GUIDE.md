@@ -527,11 +527,13 @@ can keep a slightly different surviving contour) — below imaging resolution. I
   `CLARITY` gives categorical clear/turbid.
 - **Statistics — avoid pseudoreplication.** The **plate is the biological replicate, not the
   plaque.** Use the `*_PLATE_MEAN` / `*_PLATE_SD` columns in `per_phage.csv`, with ≥3 plates per
-  phage; compare phages on the per‑plate means with the bundled `plaque_stats` (default `auto`: a
-  parametric test on plate means — Welch t, or one‑way ANOVA + Tukey / Welch ANOVA + Games‑Howell
-  under unequal variances — whenever any group has < 8 plates; at ≥ 8 plates per group it checks
-  Shapiro–Wilk + Levene and switches to Mann–Whitney / Kruskal–Wallis + Dunn if either fails;
-  `--parametric` overrides), or a mixed model with plate as a random effect.
+  phage; compare phages on the per‑plate means with the bundled `plaque_stats`. Its default (`auto`)
+  is a parametric test on plate means (Welch t for two samples, one‑way ANOVA for more).
+  A rank-based test is chosen only when every sample has at least 8 plates and Shapiro–Wilk rejects
+  normality (smallest p < 0.05 / m, m = samples tested); Levene's test at 0.05 only chooses classic
+  ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test.
+  The rank tests are Mann–Whitney (two samples) and Kruskal–Wallis + Dunn (more);
+  `--parametric` overrides. A mixed model with plate as a random effect is also defensible.
 - **State these caveats in Methods:** (1) plaque size is **convex‑hull area**, a slight *upper*
   bound that includes any halo (inherited from the published method); (2) image plates **straight‑on
   (orthographic)** — a tilted phone shot makes the dish elliptical and biases the mm scale (the size
