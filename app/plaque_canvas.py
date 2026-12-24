@@ -1977,8 +1977,8 @@ class PlaqueCanvas(QWidget):
     def release(self):
         """Another image has taken this editor's place: stop its work and destroy it.
 
-        Dropping the reference is not enough (memory lane, December 2026: each photo opened kept
-        30-40 MB for ever). The editor's own buttons, boxes and menu entries are connected to
+        Dropping the reference is not enough (L12 leak3: each photo opened kept its editor and its
+        pixels for ever). The editor's own buttons, boxes and menu entries are connected to
         lambdas and methods that hold the editor, and those references live inside Qt, where
         Python's collector cannot see them. They end only when the Qt objects are destroyed."""
         self._drop_area_job()

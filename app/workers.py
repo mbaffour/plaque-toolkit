@@ -32,7 +32,7 @@ class Worker(QRunnable):
         self._cancelled = False
 
     def cancel(self):
-        """Nobody wants the result any more: a job still waiting for its thread is skipped, one
+        """Nobody wants the result any more (L12 leak3): a job still waiting for its thread is skipped, one
         already running reports nothing when it ends (an engine cannot be stopped half way)."""
         self._cancelled = True
 

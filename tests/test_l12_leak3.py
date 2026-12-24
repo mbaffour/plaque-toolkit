@@ -91,9 +91,9 @@ def _gone(qtbot, *widgets):
 
 # =========================================================================== item 2: the editors
 # The whole journey in a program of its own, so that its memory is only its own.
-_TWELVE = r'''
+_JOURNEY = r'''
 import ctypes, gc, json, os, shutil, sys
-root, folder = sys.argv[1:]
+root, folder, count = sys.argv[1:]
 sys.path.insert(0, root)
 from PySide6.QtCore import QEventLoop, QPointF, QTimer, qInstallMessageHandler
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
@@ -137,7 +137,7 @@ def wait():
     spin(150)
 
 out = {"alive": [], "memory": []}
-for i in range(12):
+for i in range(int(count)):
     name = ("Plate_10.tif", "Plate_12.tif", "Plate_14.tif")[i % 3]
     path = os.path.join(folder, "%02d.tif" % i)
     shutil.copy(os.path.join(root, "Test_plates", "large", name), path)
@@ -169,21 +169,33 @@ os._exit(0)
 '''
 
 
-@pytest.mark.parametrize("repetition", [1, 2, 3])
-def test_twelve_photos_leave_one_editor_and_no_growing_memory(tmp_path, repetition):
+def _journey(tmp_path, count):
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PLAQUE_NO_SMALL_CHECK="1")
-    run = subprocess.run([sys.executable, "-c", _TWELVE, ROOT, str(tmp_path)], env=env, timeout=900,
+    run = subprocess.run([sys.executable, "-c", _JOURNEY, ROOT, str(tmp_path), str(count)], env=env, timeout=900,
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     assert run.returncode == 0, run.stderr[-3000:]
     assert "Traceback" not in run.stderr and "already deleted" not in run.stderr, run.stderr[-3000:]
-    out = json.loads([ln for ln in run.stdout.splitlines() if ln.startswith("RESULT ")][0][7:])
+    return json.loads([ln for ln in run.stdout.splitlines() if ln.startswith("RESULT ")][0][7:])
+
+
+@pytest.mark.parametrize("repetition", [1, 2, 3])
+def test_twelve_photos_leave_one_editor(tmp_path, repetition):
+    out = _journey(tmp_path, 12)
     assert max(out["alive"]) <= 2, out["alive"]           # the current one, one awaiting deletion
     assert out["said"] == []                              # nothing about destroyed objects, timers
     assert out["erased"] == [1, True, True] and out["area"] == [True, True] and out["undone"]
     assert out["saved"] == [True, True, False] and out["again"] == [True, True, True]
-    if None in out["memory"]:
+    if None not in out["memory"]:
+        assert out["memory"][11] - out["memory"][2] < 150, out["memory"]
+
+
+def test_memory_does_not_grow_with_the_number_of_photos(tmp_path):
+    """36 photos: the editors that stayed alive took 470 MB more; over 12 the growth can hide in
+    memory the engine had used and freed before."""
+    memory = _journey(tmp_path, 36)["memory"]
+    if None in memory:
         pytest.skip("the memory in use cannot be read here")
-    assert out["memory"][11] - out["memory"][2] < 150, out["memory"]
+    assert memory[35] - memory[2] < 150, memory
 
 
 def test_the_old_editor_is_destroyed_with_its_photo_and_edits(open_photo, qtbot, photos):

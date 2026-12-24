@@ -25,7 +25,7 @@ def install(app, ms=1000):
     if _timer is not None:
         return
     gc.disable()                       # process-wide: no thread collects by itself
-    # Not a child of the application: PySide starts a small clean-up timer whenever an object that
+    # L12 leak3: not a child of the application: PySide starts a small clean-up timer whenever an object that
     # calls Python goes away, and for a child of the application that is after Qt's event loop is
     # gone ("QObject::startTimer: Timers can only be used with threads started with QThread").
     _timer = QTimer()

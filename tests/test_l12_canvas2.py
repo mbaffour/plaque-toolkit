@@ -490,7 +490,7 @@ def test_detect_area_is_ignored_when_the_image_has_changed(tab, window, qtbot, m
     plaque_canvas._area_pool().waitForDone()
     qtbot.wait(100)
     assert new is not old and len(new.plaques) == n == rows and not new.dirty
-    assert len(kept) == n and calls == []
+    assert len(kept) == n and [p for p in old.plaques if p["source"] == "region"] == [] and calls == []
     assert new._btns["region"].isEnabled()
 
 

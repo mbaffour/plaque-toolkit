@@ -1417,7 +1417,7 @@ class MeasureTab(QWidget):
                            self._out_for(self.image_path),
                            on_change=self.refresh_table,
                            face=style.LIGHT["surface"])
-        # only now that the new editor exists: the tab never holds one that is being destroyed
+        # L12 leak3: only now that the new editor exists, so the tab never holds one that is being destroyed
         self.editor, self._fitted = new, None
         if old is not None:
             self._release_editor(old)
