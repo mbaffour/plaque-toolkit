@@ -1907,8 +1907,9 @@ class PlaqueCanvas(QWidget):
         csv_path = os.path.splitext(path)[0] + ".csv"
         pd.DataFrame(recs).to_csv(csv_path, index=False)
         # Also file a copy + metadata into the persistent training-data store, so labels accumulate
-        # into a dataset for retraining. Best-effort: never let it block or break the export.
-        store_note = ""
+        # into a dataset for retraining. It never blocks the export, but a failure is SAID (L12
+        # ROB-F17: it used to be swallowed, and the user believed the store was growing).
+        store_note, store_failed = "", ""
         try:
             import label_store
             try:
@@ -1919,9 +1920,19 @@ class PlaqueCanvas(QWidget):
                                         source="app-editor", app_version=_appver)
             store_note = "\n\nAlso filed into your training store (for retraining):\n%s" \
                 % label_store.store_root()
-        except Exception:                                           # noqa: BLE001
-            pass
-        self._update_hint("saved %d labels → %s" % (len(recs), os.path.basename(path)))
+        except Exception as e:                                      # noqa: BLE001
+            reason = str(e)
+            if isinstance(e, OSError) and e.strerror:
+                reason = ("%s: %s. Set PLAQUE_TRAINING_DIR to a folder you can write to"
+                          % (e.strerror, e.filename))
+            try:
+                where = " (%s)" % label_store.store_root()
+            except Exception:                                       # noqa: BLE001
+                where = ""
+            store_failed = "; NOT filed into the training store"
+            store_note = ("\n\nThe labels were saved, but NOT filed into your training store%s:\n%s."
+                          % (where, reason))
+        self._update_hint("saved %d labels → %s%s" % (len(recs), os.path.basename(path), store_failed))
         # L12 SEC-S1: Validate finds the photo by name next to the labels, nowhere else
         if not os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(path)), meta["image"])):
             store_note += ("\n\nTo score these labels on the Validate tab, keep a copy of %s in the "

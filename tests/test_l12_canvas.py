@@ -168,3 +168,79 @@ def test_s7_exported_labels_name_the_photo_without_its_folder(editor, tmp_path, 
     editor.export_groundtruth(str(beside))
     assert "keep a copy" not in editor.said[-1][1]
     assert V.score_label_file(str(beside), mode="current")["recall"] > 0.9
+
+
+# --------------------------------------------------------------------------- ROB-F17
+OLD = "date,label_id,sample,image,n_plaques\n2025-01-01,x,WT,a.tif,5\n"
+# what the old code appended under that header: 15 values, so n_plaques was read from the wrong one
+BROKEN = OLD + "2026-01-01,y,T1,,t.tif,,labels/y.json,1,0,0.07,app,,,,\n"
+
+
+def _rows(root):
+    with open(root / "catalog.csv", newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+@pytest.mark.parametrize("before,n_before,total_before", [(OLD, 1, 5), (BROKEN, 2, 6), (OLD.rstrip(), 1, 5)])
+def test_f17_an_older_catalog_is_migrated_not_appended_under_the_wrong_header(
+        training_dir, before, n_before, total_before):
+    training_dir.mkdir()
+    (training_dir / "catalog.csv").write_text(before, encoding="utf-8")
+    assert label_store.catalog_summary()[:2] == (n_before, total_before)
+    label_store.file_into_store({"image": "P-1.tif", "mm_per_px": 0.07}, [PLAQUE])
+    assert label_store.catalog_summary()[:2] == (n_before + 1, total_before + 1)
+    rows = _rows(training_dir)
+    assert list(rows[0]) == label_store.CATALOG_COLS
+    assert (rows[0]["label_id"], rows[0]["image"], rows[0]["n_plaques"]) == ("x", "a.tif", "5")
+    assert (rows[-1]["sample"], rows[-1]["replicate"], rows[-1]["image_stored"], rows[-1]["n_plaques"],
+            rows[-1]["source"]) == ("P", "1", "", "1", "app")
+
+
+def test_f17_a_column_the_user_added_is_kept(training_dir):
+    training_dir.mkdir()
+    (training_dir / "catalog.csv").write_text("label_id,n_plaques,mine\nx,5,keep\n", encoding="utf-8")
+    label_store.file_into_store({"image": "P.tif"}, [PLAQUE])
+    assert [r["mine"] for r in _rows(training_dir)] == ["keep", ""]
+
+
+@pytest.mark.parametrize("junk", [b"\xff\xfe garbage", b"a;b;c\n1;2;3\n"])
+def test_f17_a_corrupt_catalog_is_a_plain_message_and_nothing_is_written(training_dir, junk):
+    training_dir.mkdir()
+    (training_dir / "catalog.csv").write_bytes(junk)
+    for call in (label_store.catalog_summary,
+                 lambda: label_store.file_into_store({"image": "P.tif"}, [PLAQUE])):
+        with pytest.raises(label_store.LabelStoreError) as err:
+            call()
+        assert str(err.value) == (
+            "the training store's catalog.csv is not a readable label catalog (%s); move it "
+            "somewhere else and export again" % (training_dir / "catalog.csv"))
+    assert (training_dir / "catalog.csv").read_bytes() == junk
+    assert sorted(os.listdir(training_dir)) == ["catalog.csv"]
+
+
+@pytest.mark.parametrize("kind", ["a file", "read-only", "corrupt"])
+def test_f17_the_editor_says_when_the_labels_did_not_reach_the_store(editor, tmp_path, training_dir, kind):
+    if kind == "a file":
+        training_dir.write_text("x")
+        reason = "Not a directory"
+    elif kind == "read-only":
+        if not hasattr(os, "geteuid") or os.geteuid() == 0:
+            pytest.skip("needs a read-only folder")
+        training_dir.mkdir()
+        training_dir.chmod(0o500)
+        reason = "Permission denied"
+    else:
+        training_dir.mkdir()
+        (training_dir / "catalog.csv").write_bytes(b"\xff\xfe")
+        reason = "catalog.csv is not a readable label catalog"
+    lab = tmp_path / "plates" / "labels_P.json"
+    try:
+        editor.export_groundtruth(str(lab))
+    finally:
+        if kind == "read-only":
+            training_dir.chmod(0o700)
+    assert lab.exists()                                       # the export itself still happens
+    title, text = editor.said[-1]
+    assert "NOT filed into your training store (%s)" % training_dir in text and reason in text
+    assert "Also filed" not in text
+    assert "NOT filed into the training store" in editor.hint.text()
