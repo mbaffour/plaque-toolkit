@@ -2,6 +2,7 @@
 
 An editor used to stay alive for ever after the next photo was opened (12 photos: 12 editors).
 Real widgets on the offscreen platform; every modal dialog is replaced."""
+import gc
 import json
 import os
 import shutil
@@ -24,7 +25,7 @@ from PySide6.QtCore import QEventLoop, QPointF, QTimer             # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox   # noqa: E402
 
 from l12_small_standin import SmallPass, alive                     # noqa: E402
-from app import engine_api, plaque_canvas, small_check             # noqa: E402
+from app import engine_api, fiji_dialog, plaque_canvas, small_check   # noqa: E402
 from app import ui as appui                                        # noqa: E402
 from app.workers import Worker                                     # noqa: E402
 
@@ -311,3 +312,53 @@ def test_a_cancelled_worker_says_nothing():
             w.cancel()
         w.run()
     assert ran == [1, 1] and said == []
+
+
+# =========================================================================== item 3: the dialogs
+# These pin what already holds: PySide takes a dialog from its parent when exec() returns, so it goes
+# with its last reference. (The nine dialogs reported as left behind came from a script that had put
+# its own function in the place of QDialog.exec.)
+def _close_when_open(press=None):
+    """Closes the modal dialog that opens next, as a user would."""
+    def close():
+        d = QApplication.activeModalWidget()
+        if d is None:
+            QTimer.singleShot(20, close)
+        elif press is None:
+            d.accept()
+        else:
+            next(b for b in d.buttons() if press in b.text()).click()
+    QTimer.singleShot(20, close)
+
+
+def _alive(cls):
+    gc.collect()                                          # (this is the GUI thread)
+    return [o for o in gc.get_objects() if type(o) is cls and shiboken6.isValid(o)]
+
+
+def test_nine_fiji_comparisons_leave_no_dialog_behind(open_photo, qtbot, photos, monkeypatch):
+    tab = open_photo(photos[0])
+    before = len(_alive(fiji_dialog.PandasTableModel))
+    opened, real = [], fiji_dialog.FijiCompareDialog.showEvent
+    monkeypatch.setattr(fiji_dialog.FijiCompareDialog, "showEvent",
+                        lambda self, e: (opened.append(1), real(self, e))[1])
+    for _ in range(9):
+        _close_when_open()
+        tab.fiji_btn.click()
+    assert len(opened) == 9
+    qtbot.wait(50)
+    assert _alive(fiji_dialog.FijiCompareDialog) == []
+    assert len(_alive(fiji_dialog.PandasTableModel)) <= before + 1      # nor their tables
+
+
+def test_the_other_folder_question_and_help_pages_are_gone_once_closed(window, qtbot):
+    tab = window.measure_tab
+    for press, answer in (("Choose another folder", True), ("Cancel", False)) * 2:
+        _close_when_open(press)
+        assert appui._ask_other_folder(tab, "Results cannot be saved there.") is answer
+    for _ in range(3):
+        appui._open_doc("README.md", window)
+        appui._DOC_VIEWERS[-1].close()
+    qtbot.wait(50)
+    assert tab.findChildren(QMessageBox) == []
+    assert _alive(appui.DocViewer) == [] and appui._DOC_VIEWERS == []
