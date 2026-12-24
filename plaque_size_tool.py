@@ -1215,12 +1215,17 @@ def _process_one(image_path, plate_size, run_images, args):
             import plaque_qc
             if not len(green_df_copy) and not plaque_qc.exposure_cause(orig_image):
                 scale = "auto" if multiscale else "small" if small_plaques else "standard"
-                print("  " + plaque_qc.zero_plaque_sentence(scale, published=use_published))
+                flags_hint = {"standard": "-small" if use_published else "-small or --multiscale",
+                              "small": "drop -small" if use_published else "drop -small, or "
+                                       "--multiscale", "auto": "-small without --multiscale"}[scale]
+                print("  %s (command line: %s)" % (
+                    plaque_qc.zero_plaque_sentence(scale, published=use_published), flags_hint))
             if args.get('check_small') and not (small_plaques or multiscale or sensitive):
                 sentence = plaque_qc.small_check_sentence(
                     len(green_df_copy), small_pass_count(image_path), published=use_published)
                 if sentence:
-                    print("  WARNING: " + sentence)
+                    print("  WARNING: %s (command line: %s)" % (
+                        sentence, "-small" if use_published else "-small or --multiscale"))
         except Exception as exc:
             print("  (small-plaque check skipped: %s)" % exc)
 

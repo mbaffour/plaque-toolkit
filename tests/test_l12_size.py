@@ -170,6 +170,7 @@ def test_f3_app_result_carries_the_cause(tmp_path):
     assert d["n_plaques"] == 0 and d["dish_reason"] == q.EXPOSURE_BLACK
     assert d["plate_warnings"][0].startswith("The image is nearly black")
     assert d["dish_warnings"][0].startswith("The image is nearly black")
+    assert "pixels only" not in " ".join(d["dish_warnings"])      # the flag line says it once
     s = q.no_dish_sentence(d["dish_reason"])
     assert s.startswith("No dish found (the image is nearly black)") and "in the frame" not in s
 
@@ -246,6 +247,16 @@ def test_acc3_sentence_rule():
     assert q.small_check_sentence(0, 38, published=True).endswith("choose Small and detect again.")
     assert q.small_check_sentence(10, 20) and not q.small_check_sentence(10, 19)
     assert not q.small_check_sentence(2, 11)                 # fewer than 10 extra
+    # (Standard, Small) on the bundled plates, command line / app: which of them fire
+    counts = {"Plate_1": (33, 43), "Plate_2": (19, 46), "Plate_3": (51, 90), "Plate_4": (10, 18),
+              "Plate_5": (51, 81), "Plate_6": (48, 96), "Plate_7": (25, 27), "Plate_8": (19, 27),
+              "Plate_9": (15, 45), "Plate_10": (25, 31), "Plate_11": (0, 38),
+              "Plate_12": (12, 20), "Plate_13": (1, 37), "Plate_14": (17, 21),
+              "Plate_15": (16, 36), "Plate_16": (15, 46), "Plate_17": (5, 17), "sample": (16, 42)}
+    fire = {k for k, (n, m) in counts.items() if q.small_check_sentence(n, m)}
+    assert fire == {"Plate_2", "Plate_6", "Plate_9", "Plate_11", "Plate_13", "Plate_15",
+                    "Plate_16", "Plate_17", "sample"}
+    assert not q.small_check_sentence(48, 89) and not q.small_check_sentence(12, 19)
 
 
 @pytest.mark.parametrize("name,n,m", [("Plate_9", 15, 45), ("Plate_11", 0, 38),
@@ -263,6 +274,7 @@ def test_acc3_cli_check_small_and_zero_hint(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "No plaques found with Plaque size: Standard. If the plate has small plaques" in r.stdout
     assert "WARNING: Standard found 0; the Small pass finds 38." in r.stdout
+    assert r.stdout.count("(command line: -small or --multiscale)") == 2
     r = _cli(["-i", _plate("Plate_9"), "-p", "55", "-o", "p"], tmp_path)
     assert "Small pass finds" not in r.stdout and "No plaques found" not in r.stdout
 

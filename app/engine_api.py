@@ -99,7 +99,9 @@ def detect_single(path, plate_mm=None, small=False, watershed=False, published=F
     try:
         import plaque_qc
         image_warnings = plaque_qc.exposure_warning(orig_bgr)
-        dw = plaque_qc.dish_plausibility(plate, orig_bgr.shape, image=orig_bgr, scaled=embedded)
+        # scaled=True: the app says how sizes are scaled itself (no-dish sentence / embedded
+        # note), so the exposure warning does not repeat "pixels only"
+        dw = plaque_qc.dish_plausibility(plate, orig_bgr.shape, image=orig_bgr, scaled=True)
         if embedded:
             dw = [EMBEDDED_SCALE_NOTE if w == plaque_qc.NO_DISH_WARNING else w for w in dw]
             if plate is None and EMBEDDED_SCALE_NOTE not in dw:

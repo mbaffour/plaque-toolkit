@@ -571,8 +571,8 @@ def dish_plausibility(dish, image_shape, image=None, scaled=False):
     ``image_shape`` is (H, W[, C]).
 
     Give the 8-bit ``image`` to have a nearly black / white / flat picture named first (L12
-    ROB-F3); it then stands for the no-dish advice. ``scaled``: a scale is known without a
-    dish (embedded in the file), so do not say "pixels only"."""
+    ROB-F3); it then stands for the no-dish advice. ``scaled``: the caller says itself how the
+    sizes are scaled (the app), so do not add "pixels only" here."""
     H, W = int(image_shape[0]), int(image_shape[1])
     short = min(H, W)
     out = []
