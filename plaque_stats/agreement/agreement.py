@@ -86,25 +86,28 @@ AGREEMENT_VERSION = "1.1.0"   # the stand-alone agreement tool's own version (fr
 def version_label():
     """'Plaque Toolkit 1.3.0 (agreement.py)' when the toolkit's _version.py can be found (CT-R2
     web (f): the report said 'agreement.py v1.1.0' beside a 'Plaque Toolkit 1.3.0' statistics
-    report), else 'agreement.py v<AGREEMENT_VERSION>' for the stand-alone / frozen tool."""
-    try:
-        from _version import __version__ as v                 # repo root on sys.path
-        return "Plaque Toolkit %s (agreement.py)" % v
-    except Exception:                                         # noqa: BLE001
-        pass
+    report), else 'agreement.py v<AGREEMENT_VERSION>' for the stand-alone / frozen tool.
+
+    L12 SEC-S8: no code is run to learn a version. The file is only READ, one or two folders up
+    (the two places this module ships in a checkout), and only beside plaque_size_tool.py."""
     import os as _os
+    import sys as _sys
     d = _os.path.dirname(_os.path.abspath(__file__))
-    for _ in range(3):
+    for _ in range(2):
         d = _os.path.dirname(d)
         vp = _os.path.join(d, "_version.py")
         if _os.path.isfile(vp) and _os.path.isfile(_os.path.join(d, "plaque_size_tool.py")):
             try:
-                ns = {}
                 with open(vp, encoding="utf-8") as fh:
-                    exec(compile(fh.read(), vp, "exec"), ns)
-                return "Plaque Toolkit %s (agreement.py)" % ns["__version__"]
-            except Exception:                                 # noqa: BLE001
-                break
+                    m = re.search(r"""^__version__\s*=\s*["']([0-9A-Za-z.+-]+)["']""", fh.read(), re.M)
+            except (OSError, UnicodeError):
+                m = None
+            if m:
+                return "Plaque Toolkit %s (agreement.py)" % m.group(1)
+    # the frozen desktop app has no such file: its own bundled module, already imported
+    v = getattr(_sys.modules.get("_version"), "__version__", None) if getattr(_sys, "frozen", False) else None
+    if v:
+        return "Plaque Toolkit %s (agreement.py)" % v
     return "agreement.py v%s" % AGREEMENT_VERSION
 
 
