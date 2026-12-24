@@ -474,3 +474,38 @@ def test_f7_the_plate_on_screen_follows_the_box(window, qtbot, dialogs, tmp_path
     assert tab.plate.value() == 100 and tab.editor.ppm == pytest.approx(ppm)
     _type(tab.plate, "50,0")
     assert tab.editor.ppm == pytest.approx(ppm / 2)
+
+
+# =========================================================================== UX-U14, UX-U13, ACC-10
+def _qc(**kw):
+    import pandas as pd
+    base = dict(PLATE="A_1", PHAGE="A", DISH_FOUND=True, N_PLAQUES=12, ILLUM_CV=0.05,
+                ABSOLUTE_OD=True, POLARITY_OK=True)
+    return pd.DataFrame([dict(base, **kw), dict(base, PLATE="A_2", N_PLAQUES=80)])
+
+
+def test_u14_qc_passed_says_what_was_checked():
+    note = appui.compare_qc_note(_qc(), titer=True)
+    assert ("✓ QC passed on every photo: dish found, plaques found, even lighting, polarity (plaques "
+            "not darker than the lawn). The counts themselves are not judged.") in note
+    assert "Counts outside 30–300 make PFU/mL uncertain: A_1." in note
+    # only what was measured is claimed
+    note = appui.compare_qc_note(_qc(ILLUM_CV=None, ABSOLUTE_OD=False))
+    assert "even lighting" not in note and "only where the blank was applied" in note
+    assert "Counts outside" not in note                     # no titer, no PFU/mL to doubt
+    assert "QC passed" not in appui.compare_qc_note(_qc(DISH_FOUND=False), titer=True)
+
+
+def test_u13_the_save_button_names_its_files_and_the_other_buttons(window, qtbot, dialogs, tmp_path,
+                                                                   neutral_plate_tif):
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a"))
+    tip = tab.save_btn.toolTip()
+    out = tmp_path / "a" / "out"
+    tab.save_btn.click()
+    first = set(os.listdir(out))
+    tab.editor.export_all()
+    second = set(os.listdir(out)) - first
+    assert {"data-green-neutral_plate.csv", "out_neutral_plate.tif"} <= first
+    assert {"data_neutral_plate.csv", "figure_neutral_plate.png"} <= second
+    for name in ("data-green-<name>.csv", "out_<name>", "data_<name>.csv", "figure_<name>.png"):
+        assert name in tip

@@ -410,8 +410,14 @@ class MeasureTab(QWidget):
         self.save_btn.setIcon(_icon(QStyle.SP_DialogSaveButton))
         self.save_btn.clicked.connect(self.save)
         self.save_btn.setEnabled(False)
-        self.save_btn.setToolTip("Write the measurement table, overlay and turbidity to an 'out' "
-                                 "folder next to the image (Ctrl+S).")
+        # L12 UX-U13: the two save buttons write two different sets of files; say which
+        self.save_btn.setToolTip(
+            "Save the results to an 'out' folder next to the image (Ctrl+S), in the same layout as "
+            "Batch: data-green-<name>.csv (sizes, gray, turbidity, QC flag and its reason), "
+            "out_<name> (the annotated image) and its legend key.\n"
+            "“Export all” writes a second set there and opens the folder: data_<name>.csv (the table "
+            "on the right, with roundness and overlap) and figure_<name>.png.\n"
+            "Each replaces its own files from an earlier save.")
 
         params_box = QGroupBox("Parameters")
         # FlowLayout so the toolbar WRAPS onto more rows on narrow windows instead of overflowing
@@ -1862,7 +1868,20 @@ def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
         parts.append("Lawn-relative only (the blank could not be applied): polarity not assessed "
                      "for %s." % ", ".join(rel))
     if not (nod or bad or uneven or failed or zero):
-        parts.append("✓ QC passed (dish found%s)." % (", polarity" if len(rel) < n else ""))
+        # L12 UX-U14: say what was checked. "QC passed" stood beside a PFU/mL from plates with
+        # a handful of plaques, as if the counts had been judged too.
+        did = ["dish found", "plaques found"]
+        if all(v == v for v in cv):
+            did.append("even lighting")
+        if len(rel) < n:
+            did.append("polarity (plaques not darker than the lawn%s)"
+                       % ("; only where the blank was applied" if rel else ""))
+        parts.append("✓ QC passed on every photo: %s. The counts themselves are not judged."
+                     % ", ".join(did))
+    if titer:
+        off = [p for p, c in zip(plates, counts) if c and not 30 <= c <= 300]
+        if off:
+            parts.append("Counts outside 30–300 make PFU/mL uncertain: %s." % ", ".join(off))
     if not titer:
         parts.append("No titer: fill in both Titer boxes (dilution factor and plated volume) "
                      "to get PFU/mL.")

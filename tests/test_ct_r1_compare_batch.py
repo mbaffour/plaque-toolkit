@@ -653,7 +653,7 @@ def test_qc_note_reports_polarity_only_for_plates_measured_against_a_blank():
     note = appui.compare_qc_note(rel)
     assert "polarity fail" not in note
     assert "Lawn-relative only (no blank): polarity not assessed." in note
-    assert "✓ QC passed (dish found)." in note and "No titer" in note
+    assert "✓ QC passed on every photo: dish found, plaques found" in note and "No titer" in note
 
     absolute = pd.DataFrame([dict(base, PLATE="T4_1", ABSOLUTE_OD=True, POLARITY_OK=False),
                              dict(base, PLATE="T4_2", ABSOLUTE_OD=True, POLARITY_OK=True),
@@ -663,7 +663,8 @@ def test_qc_note_reports_polarity_only_for_plates_measured_against_a_blank():
     assert "0 plaques: T7_1." in note and "QC passed" not in note and "No titer" not in note
 
     ok = appui.compare_qc_note(absolute.iloc[1:2], titer=True)
-    assert ok == "1 plate analysed.  ✓ QC passed (dish found, polarity)."
+    assert ok.startswith("1 plate analysed.  ✓ QC passed on every photo: dish found, plaques found")
+    assert "polarity (plaques not darker than the lawn). The counts themselves are not judged." in ok
     failed = appui.compare_qc_note(pd.DataFrame(), failed=["bad_1"], titer=True)
     assert failed == "0 plates analysed.  ⚠ 1 image could not be read (see errors.csv): bad_1."
 
