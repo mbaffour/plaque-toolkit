@@ -128,3 +128,43 @@ def test_s1_bundled_labels_still_resolve_with_their_photo_beside_them(tmp_path, 
     (tmp_path / (stem + ".jpeg")).write_bytes(b"photo")
     meta = json.load(open(lab))["meta"]
     assert V._resolve_image_path(str(lab), meta) == str(tmp_path / (stem + ".jpeg"))
+
+
+# --------------------------------------------------------------------------- the editor
+@pytest.fixture
+def editor(qtbot, tmp_path, monkeypatch, neutral_plate_tif):
+    from app import engine_api
+    from app.plaque_canvas import PlaqueCanvas
+    photo_dir = tmp_path / "plates"
+    photo_dir.mkdir()
+    photo = str(shutil.copy(neutral_plate_tif, photo_dir / "P.tif"))
+    det = engine_api.detect_single(photo, plate_mm=90)
+    ed = PlaqueCanvas(det, photo, str(photo_dir / "out"))
+    qtbot.addWidget(ed)
+    ed.said = []
+    monkeypatch.setattr(ed, "_info", lambda title, text: ed.said.append((title, text)))
+    monkeypatch.setattr(ed, "_open_folder", lambda path: None)
+    monkeypatch.setattr(ed, "_ask_path", lambda *a: pytest.fail("a file dialog was opened"))
+    ed.resize(900, 700)
+    ed.show()
+    qtbot.waitExposed(ed)
+    return ed
+
+
+# --------------------------------------------------------------------------- SEC-S7
+def test_s7_exported_labels_name_the_photo_without_its_folder(editor, tmp_path, training_dir):
+    out = tmp_path / "plates" / "out"
+    out.mkdir()
+    editor.export_groundtruth(str(out / "labels_P.json"))
+    text = (out / "labels_P.json").read_text()
+    meta = json.loads(text)["meta"]
+    assert meta["image"] == meta["image_path"] == "P.tif"
+    assert str(tmp_path) not in text
+    assert _images(training_dir)                       # the store still gets its copy of the photo
+    assert ("To score these labels on the Validate tab, keep a copy of P.tif in the same folder as "
+            "the labels file.") in editor.said[-1][1]
+    # beside the photo nothing needs saying, and the labels score from there
+    beside = tmp_path / "plates" / "labels_P2.json"
+    editor.export_groundtruth(str(beside))
+    assert "keep a copy" not in editor.said[-1][1]
+    assert V.score_label_file(str(beside), mode="current")["recall"] > 0.9

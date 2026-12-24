@@ -120,7 +120,7 @@ def test_orient_keeps_image_labels_and_editor_consistent(window, qtbot, neutral_
     labels = work / "out" / "labels_P.json"       # beside the photo they name (L12 SEC-S1)
     tab.editor.export_groundtruth(str(labels))
     meta = json.load(open(labels))["meta"]
-    assert meta["image_path"] == os.path.abspath(tab._detect_src)
+    assert meta["image_path"] == os.path.basename(tab._detect_src)
     score = V.score_label_file(str(labels), mode="current")
     assert score["recall"] > 0.9 and score["precision"] > 0.9
 

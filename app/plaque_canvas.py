@@ -1895,7 +1895,8 @@ class PlaqueCanvas(QWidget):
                          "diam_mm": (round(float(dia_mm), 3) if self.ppm else None),
                          "source": p.get("source", "auto"), "kind": p["kind"]})
         meta = {"image": os.path.basename(self.image_path),
-                "image_path": os.path.abspath(self.image_path),
+                # L12 SEC-S7: the file NAME only, never the folder (it carries the user name)
+                "image_path": os.path.basename(self.image_path),
                 "mm_per_px": self.ppm, "n_plaques": len(recs),
                 "n_manual": sum(1 for r in recs if r["source"] not in pgui.DETECTOR_SOURCES),
                 "dish_diam_px": (self.plate or {}).get("diam_px"),
@@ -1921,6 +1922,10 @@ class PlaqueCanvas(QWidget):
         except Exception:                                           # noqa: BLE001
             pass
         self._update_hint("saved %d labels → %s" % (len(recs), os.path.basename(path)))
+        # L12 SEC-S1: Validate finds the photo by name next to the labels, nowhere else
+        if not os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(path)), meta["image"])):
+            store_note += ("\n\nTo score these labels on the Validate tab, keep a copy of %s in the "
+                           "same folder as the labels file." % meta["image"])
         self._info("Ground truth saved",
                    "Saved %d plaque labels (%d hand-edited):\n\n%s\n%s%s\n\n"
                    "Use these as the gold standard to score the engines (precision / recall) "
