@@ -1016,8 +1016,15 @@ class StudyTab(QWidget):
         self.jitter = QDoubleSpinBox(); self.jitter.setRange(0, 0.30); self.jitter.setValue(0.08); self.jitter.setSingleStep(0.01); self.jitter.setDecimals(2)
         self.alpha = QDoubleSpinBox(); self.alpha.setRange(0.05, 1.0); self.alpha.setValue(0.55); self.alpha.setSingleStep(0.05); self.alpha.setDecimals(2)
         self.alpha.setToolTip("Violin opacity: higher = more solid (0.55 is the default look).")
-        self.width_in = QDoubleSpinBox(); self.width_in.setRange(4, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
+        # L12 UXA-2: down to a journal's single column (3.34 in = 85 mm); the engine has no minimum
+        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.34, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
         self.height_in = QDoubleSpinBox(); self.height_in.setRange(3, 12); self.height_in.setValue(5.2); self.height_in.setSingleStep(0.2); self.height_in.setDecimals(1)
+        self.size_sel = QComboBox()
+        for lab, key in [("Custom", None), ("Single column (85 mm)", "single"),
+                         ("Double column (174 mm)", "double")]:
+            self.size_sel.addItem(lab, key)
+        self.size_sel.setToolTip("A journal's column width: sets width, height and point size. The figure "
+                                 "is drawn at its final size, so place it at 100 % (do not rescale it).")
         self.dpi_in = QSpinBox(); self.dpi_in.setRange(72, 600); self.dpi_in.setValue(300); self.dpi_in.setSingleStep(50)
         self.dpi_in.setToolTip("Resolution of every raster export (Save figure, legend key, ZIP), TIFF included.")
         self.seed_in = QSpinBox(); self.seed_in.setRange(0, 9999); self.seed_in.setValue(7)
@@ -1043,6 +1050,7 @@ class StudyTab(QWidget):
         add(2, 0, "Title", self.title_in); add(2, 1, "Y label", self.ylabel_in); add(2, 2, "X label", self.xlabel_in)
         # CT-R1 F13: "Transparency" 1.0 was opaque -- it is an opacity
         add(3, 0, "Point size", self.point_size); add(3, 1, "Jitter", self.jitter); add(3, 2, "Opacity", self.alpha)
+        add(4, 0, "Figure size", self.size_sel)
         add(4, 0, "Width (in)", self.width_in); add(4, 1, "Height (in)", self.height_in); add(4, 2, "Export DPI", self.dpi_in)
         add(5, 0, "Theme", self.theme_sel); add(5, 1, "Seed", self.seed_in)
         g.addWidget(_flow(pairs, hspace=16, vspace=4))
@@ -1052,6 +1060,9 @@ class StudyTab(QWidget):
         g.addWidget(_flow([self.show_points, self.show_n, self.show_value, self.logy_cb,
                            self.frame_cb], hspace=12))
 
+        self.size_sel.currentIndexChanged.connect(self._on_size_preset)
+        for sp in (self.width_in, self.height_in, self.point_size):
+            sp.valueChanged.connect(self._on_size_edited)
         # wire every cosmetic control to a live redraw
         self.center_sel.currentIndexChanged.connect(self._sync_controls)
         self.show_points.toggled.connect(self._sync_controls)
@@ -1068,6 +1079,27 @@ class StudyTab(QWidget):
             cb.toggled.connect(self._on_cosmetic)
         self._sync_controls()
         return box
+
+    # L12 UXA-2: (width in, height in, point size). Rounded down to the column (84.8 and 174.0 mm).
+    # The engine's text sizes are fixed points, so drawing AT the column width is what keeps them
+    # readable; the point size shrinks with the plot.
+    SIZE_PRESETS = {"single": (3.34, 3.0, 8.0), "double": (6.85, 4.5, 14.0)}
+
+    def _on_size_preset(self, *_):
+        preset = self.SIZE_PRESETS.get(self.size_sel.currentData())
+        if preset is None:                      # Custom: the numbers stay as they are
+            return
+        for sp, value in zip((self.width_in, self.height_in, self.point_size), preset):
+            sp.blockSignals(True)
+            sp.setValue(value)
+            sp.blockSignals(False)
+        self._on_cosmetic()                     # one redraw
+
+    def _on_size_edited(self, *_):
+        """A width, height or point size typed by hand is no longer the preset."""
+        self.size_sel.blockSignals(True)
+        self.size_sel.setCurrentIndex(0)
+        self.size_sel.blockSignals(False)
 
     def _table_view(self):
         tv = QTableView(); tv.setModel(PandasTableModel())

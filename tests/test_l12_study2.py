@@ -4,6 +4,7 @@ Real widgets of a real MainWindow, offscreen; only the modal dialogs are replace
 """
 import functools
 import os
+import re
 import sys
 import threading
 import time
@@ -199,3 +200,44 @@ def test_sp10_the_zip_draws_the_figure_once_and_reuses_the_screen_statistics(
     assert len(csvs) >= 4
     for n in csvs:
         assert cached.read(n) == fresh.read(n), n
+
+
+# --------------------------------------------------------------------------- UXA-2
+def _svg_text_pt(path):
+    svg = open(path, encoding="utf-8").read()
+    sizes = [float(x) for x in re.findall(r'font(?:-size)?:[^;"]*?([\d.]+)px', svg)]
+    assert len(sizes) == svg.count("<text") > 3            # every text element was read
+    width_pt = float(re.search(r'<svg[^>]*?width="([\d.]+)pt"', svg).group(1))
+    return min(sizes), width_pt / 72 * 25.4
+
+
+@pytest.mark.parametrize("preset,mm,height,point", [("single", 85, 3.0, 8.0), ("double", 174, 4.5, 14.0)])
+def test_uxa2_a_size_preset_exports_at_the_column_width_with_readable_text(
+        st, monkeypatch, tmp_path, preset, mm, height, point):
+    st.analyse_btn.click()
+    redraws = []
+    real = st._redraw
+    monkeypatch.setattr(st, "_redraw", lambda: (redraws.append(1), real()))
+    st.size_sel.setCurrentIndex(st.size_sel.findData(preset))
+    assert len(redraws) == 1
+    assert st.width_in.value() == pytest.approx(mm / 25.4, abs=0.01)
+    assert (st.height_in.value(), st.point_size.value()) == (height, point)
+    save_as(monkeypatch, tmp_path / "f.svg")
+    st.savefig_btn.click()
+    smallest, width_mm = _svg_text_pt(tmp_path / "f.svg")
+    assert mm - 0.5 < width_mm <= mm and smallest >= 6.0
+    save_as(monkeypatch, tmp_path / "k.svg")
+    st._save_key()
+    assert _svg_text_pt(tmp_path / "k.svg")[0] >= 6.0
+    assert "DejaVu Sans" in (tmp_path / "k.svg").read_text()      # the figure's font
+
+
+def test_uxa2_custom_is_the_default_and_a_typed_size_returns_to_it(st):
+    assert [st.size_sel.itemText(i) for i in range(st.size_sel.count())] == [
+        "Custom", "Single column (85 mm)", "Double column (174 mm)"]
+    assert st.size_sel.currentData() is None
+    assert (st.width_in.value(), st.height_in.value(), st.point_size.value()) == (8.0, 5.2, 16.0)
+    st.size_sel.setCurrentIndex(1)
+    st.width_in.setValue(5.0)
+    assert st.size_sel.currentData() is None and st.width_in.value() == 5.0
+    assert st.height_in.value() == 3.0
