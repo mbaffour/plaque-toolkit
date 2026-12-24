@@ -206,8 +206,10 @@ def test_f13_an_unwritable_output_folder_is_refused_before_measuring(tmp_path, m
 def test_f13_cancel_stops_between_images_and_marks_the_run_incomplete(tmp_path):
     folder, out = _folder(tmp_path, "p1.tif", "p2.tif", "p3.tif"), str(tmp_path / "o")
     done = []
+    # one at a time (L12 SP-4: with a pool, the plates already being measured are kept;
+    # the pool's cancel is in tests/test_l12_batch2.py)
     res = batch_measure.batch_measure(folder, out_dir=out, progress=done.append,
-                                      should_cancel=lambda: len(done) >= 1)
+                                      should_cancel=lambda: len(done) >= 1, workers=1)
     assert res["cancelled"] is True and res["n_images"] == 3
     assert list(res["summary_df"]["image"]) == ["p1.tif"]
     assert batch_measure.run_status(out) is False

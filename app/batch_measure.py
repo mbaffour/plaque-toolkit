@@ -305,9 +305,307 @@ def output_names(images):
     return names
 
 
+# ---- an image's own folder ------------------------------------------------------------ #
+def _own_files(perimg, name, path):
+    """The files in ``perimg`` that Batch (or its engine) names for this image and that exist
+    now; anything else in the folder is not ours to touch."""
+    if not os.path.isdir(perimg):
+        return []
+    stem = os.path.splitext(os.path.basename(path))[0]
+    ours = ["data-green-%s.csv" % name, "out_%s_legend_text.txt" % name,
+            "%s_plate.tif" % name, "%s_plate.fiji.txt" % name,
+            "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem]
+    ours += [pattern % (name, ext) for ext in IMAGE_EXTS
+             for pattern in ("out_%s%s", "out_%s_legend_key%s")]
+    ours = {f.lower() for f in ours}
+    return [f for f in os.listdir(perimg) if f.lower() in ours]
+
+
+def _set_aside(perimg, name, path):
+    """Rename an image's result files to stale_<file>, so that whatever is left under a result's
+    own name was written by this run (L12 batch2: a failed plate kept an earlier run's CSV)."""
+    for f in _own_files(perimg, name, path):
+        os.replace(os.path.join(perimg, f), os.path.join(perimg, "stale_" + f))
+
+
+def _drop_replaced(perimg, name, path):
+    """After a plate succeeded: remove each stale_ file that has been written afresh. One that
+    was not (a crop not asked for this time, the key of a plate now without plaques) stays,
+    under the stale_ name."""
+    for f in _own_files(perimg, name, path):
+        old = os.path.join(perimg, "stale_" + f)
+        if os.path.exists(old):
+            os.remove(old)
+
+
+# ---- one plate (L12 SP-4) ------------------------------------------------------------- #
+# Top-level and fed plain values only, so a "spawn" worker process can import and run it; the
+# serial path calls the very same function.
+def _measure_one(job):
+    """Measure one image and write its own folder. Returns plain data: name, row (per_plate.csv),
+    df (its plaques), det_info, key, said (the progress text) and, for a failure, error."""
+    import app.engine_api as engine_api
+    import plaque_gui
+
+    path, name = job["path"], job["name"]
+    folder, out_dir, mode = job["folder"], job["out_dir"], job["mode"]
+    plate_mm, mode_kwargs = job["plate_mm"], job["mode_kwargs"]
+    crops, key_on_figure = job["crops"], job["key_on_figure"]
+    perimg = os.path.join(out_dir, name)
+    out = {"name": name}
+    try:
+        _set_aside(perimg, name, path)
+        # ---- detect -------------------------------------------------- #
+        if mode == "precise":
+            det = engine_api.detect_precise(
+                path, plate_mm=plate_mm, out_dir=perimg)
+        else:
+            det = engine_api.detect_single(
+                path, plate_mm=plate_mm, **mode_kwargs)
+
+        # Number the plaques exactly as the Measure tab does (#1 = topmost), so a row of
+        # data-green-<name>.csv / all_plaques.csv and a number on the annotated image
+        # mean the same plaque as in Measure. The engine's own order ran bottom-up
+        # (CT-R1 F17). Only the ORDER changes; every measured value is the same.
+        plaques = engine_api.reading_order(det["plaques"])
+        orig_bgr = det["orig_bgr"]
+        ppm = det["pxl_per_mm"]
+        lawn_gray = det["lawn_gray"]
+        plate = det.get("plate")
+        # how the dish was found and what was dropped, for run_metadata.json (D2-D4)
+        info = out["det_info"] = {
+            k: det[k] for k in ("dish_source", "dish_reason", "n_outside_dish",
+                                "dish_warnings", "plate_warnings", "sources")
+            if det.get(k) is not None}
+
+        # ---- save annotated image + per-image CSV -------------------- #
+        # save_results creates ``perimg`` itself; it writes the overlay and
+        # the data-green-<name>.csv mirroring the single-image GUI output.
+        # CT-R2 N8 (the standing figure rule): every overlay ships its legend key + text,
+        # one per overlay because the outline classes present differ from plate to plate
+        # save_results names its files after the path's stem; it reads nothing from it
+        # here (write_provenance=False), so a clashing image is passed under its own name
+        save_as = path
+        if name != os.path.splitext(os.path.basename(path))[0]:
+            save_as = os.path.join(folder, name + os.path.splitext(path)[1])
+        plaque_gui.save_results(plaques, orig_bgr, save_as, perimg, ppm,
+                                lawn_gray, plate=plate, published=(mode == "published"),
+                                write_provenance=False,   # the batch writes its own below
+                                key=bool(key_on_figure), write_key=True,
+                                precise=(mode == "precise"))
+
+        # ---- optional Fiji-calibrated cropped-plate TIFF ------------- #
+        if crops:
+            import plate_crop
+            plate_crop.save_plate_crop(
+                orig_bgr, plate, ppm, os.path.join(perimg, name + "_plate.tif"))
+
+        # ---- measurement table (no file writes) ---------------------- #
+        df = engine_api.measure_table(plaques, orig_bgr, ppm, lawn_gray,
+                                      published=(mode == "published"), plate=plate)
+        if det.get("sources") is not None:
+            # CT-R2 N9: the same SOURCE words as the Measure tab's flag line
+            info["sources"] = plaque_gui.source_counts_now(
+                [dict(p, qc_flag=f) for p, f in zip(plaques, df["QC_FLAG"])])
+
+        # diameter summary stats over this plate's plaques
+        # sizes from size_ok rows only: CORE? / NO_SIZE plaques count but their diameter is
+        # another edge definition / not reliable (CT-R1 detection D10a)
+        import plaque_qc
+        sized = (df[[plaque_qc.size_ok(f) for f in df["QC_FLAG"]]]
+                 if len(df) and "QC_FLAG" in df.columns else df)
+        n_sized = int(len(sized))
+        # coordinator C: every plaque is in exactly one of n_sized / n_core / n_no_size
+        # (engine_api.size_counts: the one count, Measure's run_metadata.json uses it too)
+        n_no_size = (engine_api.size_counts(df["QC_FLAG"])["n_no_size"]
+                     if "QC_FLAG" in df.columns else 0)
+        if len(sized) and ppm:
+            diam = sized["DIAMETER_MM"].astype(float)
+            median_diam = _safe_float(diam.median())
+            mean_diam = _safe_float(diam.mean())
+        else:
+            median_diam = mean_diam = None
+
+        # dish ellipticity -> tilt flag (calibration scales off the dish, so
+        # an axis ratio > 1.03 means mm values may be biased).
+        axis_ratio = None
+        if plate:
+            axis_ratio = _safe_float(plate.get("axis_ratio"))
+        tilt_flag = bool(axis_ratio is not None and axis_ratio > 1.03)
+
+        n_plaques = len(plaques)                 # what the CSV actually holds
+        problem = None
+        if not ppm:
+            # coordinator B: no dish = no millimetres. The CSV used to say 0.0 mm.
+            problem = (_qc.no_dish_sentence(det.get("dish_reason")) if not plate else
+                       "Dish size is 0: sizes in px only (type the dish diameter)")
+        row = {
+            "image": os.path.basename(path),
+            "n_plaques": n_plaques,
+            "n_sized": n_sized,
+            "mm_per_px": _safe_float(ppm),
+            "median_diam_mm": median_diam,
+            "mean_diam_mm": mean_diam,
+            "axis_ratio": axis_ratio,
+            "tilt_flag": tilt_flag,
+        }
+        row.update(qc_flag_counts(df))           # n_edge / n_overlap / n_merged
+        row["n_no_size"] = n_no_size
+        if problem:
+            row["error"] = problem
+        # CT-R2: the plate's size warnings (engine_api.plate_warnings, at detection)
+        notes = list(det.get("plate_warnings") or [])
+        if notes:
+            row["notes"] = "  ".join(notes)
+        out["row"] = row
+
+        # the legend key of this annotated image, from the same plaques, flags and builder
+        # as the files save_results wrote beside it (L12: one key implementation)
+        try:
+            key = plaque_gui.plate_key([dict(p, qc_flag=f)
+                                        for p, f in zip(plaques, df["QC_FLAG"])],
+                                       mode == "precise")
+        except Exception:                        # a key must never fail a plate
+            key = None
+        out["key"] = key
+
+        # add the IMAGE column and stash for the combined all_plaques.csv
+        df = df.copy()
+        df.insert(0, "IMAGE", os.path.basename(path))
+        out["df"] = df
+        out["said"] = "%s: %d plaques" % (name, n_plaques)
+        _drop_replaced(perimg, name, path)
+
+    except Exception as exc:  # one bad image must not abort the whole batch
+        message = friendly_error(exc, path)
+        out["error"] = {"image": os.path.basename(path), "error": message,
+                        "reason": error_reason(exc, path)}
+        # record an error row in the per-plate table so it's visible in the CSV
+        out["row"] = {
+            "image": os.path.basename(path),
+            "n_plaques": None,
+            "n_sized": None,
+            "mm_per_px": None,
+            "median_diam_mm": None,
+            "mean_diam_mm": None,
+            "axis_ratio": None,
+            "tilt_flag": None,           # unknown for a plate that was not measured
+            "n_edge": None,
+            "n_overlap": None,
+            "n_merged": None,
+            "n_split": None,
+            "n_core": None,
+            "n_no_size": None,
+            "error": message,
+        }
+        out["said"] = message
+        try:                                 # what this attempt half-wrote is not a result
+            _set_aside(perimg, name, path)
+        except OSError as exc2:
+            print("  (could not mark the old files of %s: %s)" % (name, exc2))
+    return out
+
+
+# ---- several plates at once (L12 SP-4) -------------------------------------------------- #
+MAX_WORKERS = 4          # each holds its own image and libraries (several hundred MB)
+
+
+def pool_workers(workers, n_images, mode):
+    """How many processes measure the plates; 1 = in this process, one after another.
+    ``workers`` None = min(4, processors - 1); never more than there are images."""
+    import multiprocessing as mp
+    # Precise: the deep model stays in one process. Frozen app: a new process would start the
+    # app again unless the entry script calls multiprocessing.freeze_support(). A daemon
+    # process may not have children. A main script that is not a file (``python - < x.py``)
+    # cannot be re-imported by a spawned process.
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    if (mode == "precise" or getattr(sys, "frozen", False) or mp.current_process().daemon
+            or (main_file and not os.path.exists(main_file))):
+        return 1
+    if workers is None:
+        workers = min(MAX_WORKERS, (os.cpu_count() or 2) - 1)
+    return max(1, min(int(workers), n_images))
+
+
+def _init_worker(cv_threads, rc):
+    """A worker starts fresh: give it this process's figure settings (the legend key is drawn
+    with matplotlib) and its share of the processors."""
+    import cv2
+    import matplotlib
+    cv2.setNumThreads(cv_threads)
+    for key, value in rc.items():
+        try:
+            matplotlib.rcParams[key] = value
+        except Exception:                            # pragma: no cover
+            pass
+
+
+def _new_pool(n):
+    """``n`` spawned processes (the macOS / Windows way; never "fork" from a threaded app)."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    import matplotlib
+    rc = {k: dict.__getitem__(matplotlib.rcParams, k) for k in list(matplotlib.rcParams)
+          if not k.startswith(("backend", "interactive"))}
+    return ProcessPoolExecutor(n, mp_context=mp.get_context("spawn"), initializer=_init_worker,
+                               initargs=(max(1, (os.cpu_count() or 1) // n), rc))
+
+
+def _measure_all(jobs, n, should_cancel, finished):
+    """Run every job, calling finished(index, result) in the order they complete. Returns True
+    when should_cancel stopped the run before every job had been started."""
+    from concurrent.futures import FIRST_COMPLETED, wait
+    todo = list(range(len(jobs)))        # not started, in find_images order
+    running = {}                         # future -> index
+    pool, failure = None, None
+    cancelled = False
+    if n > 1:
+        try:
+            pool = _new_pool(n)
+        except Exception as exc:
+            failure = exc
+    if pool is not None:
+        try:
+            while (todo or running) and failure is None:
+                # at most n submitted, so a cancel leaves nothing queued behind it
+                while todo and len(running) < n:
+                    if should_cancel is not None and should_cancel():
+                        cancelled, todo = True, []
+                        break
+                    try:
+                        running[pool.submit(_measure_one, jobs[todo[0]])] = todo[0]
+                    except Exception as exc:
+                        failure = exc
+                        break
+                    todo.pop(0)
+                if failure is not None or not running:
+                    break
+                done, _ = wait(running, return_when=FIRST_COMPLETED)
+                for future in sorted(done, key=running.get):
+                    try:
+                        result = future.result()
+                    except Exception as exc:     # the pool broke: a plate's own error is data
+                        failure = exc
+                        continue
+                    finished(running.pop(future), result)
+        finally:                                 # no process writes on after we return
+            for future in running:
+                future.cancel()
+            pool.shutdown(wait=True)
+    if failure is not None:
+        print("  (could not measure plates in parallel: %s; going on one at a time)"
+              % (str(failure) or type(failure).__name__))
+    if not cancelled:                    # the serial path: workers = 1, or what a pool left
+        for i in sorted(todo + list(running.values())):
+            if should_cancel is not None and should_cancel():
+                return True
+            finished(i, _measure_one(jobs[i]))
+    return cancelled
+
+
 def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=False,
                   out_dir=None, progress=None, crops=False, scale=None, key_on_figure=False,
-                  should_cancel=None):
+                  should_cancel=None, workers=None):
     """Measure every image in ``folder`` and write combined CSVs.
 
     Parameters
@@ -341,21 +639,37 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         The stand-alone key (in the overlay's format, + PNG) and the legend text are written
         beside every annotated image either way (CT-R2 N8).
     should_cancel : callable() -> bool or None
-        Asked before each image. True stops the run: ``cancelled`` is True, the returned tables
+        Asked before each image is started. True stops the run (plates already being measured are
+        finished and kept): ``cancelled`` is True, the returned tables
         hold the plates measured so far, no per_plate.csv / all_plaques.csv is written and the
         run stays marked incomplete.
+
+    workers : int or None
+        Processes that measure plates side by side (L12 SP-4). None = min(4, processors - 1),
+        never more than the images; 1 = one after another in this process. Precise, a frozen
+        app and a pool that cannot start use 1. The tables are the same either way.
 
     Returns
     -------
     dict with keys: summary_df, all_df, out_dir, n_images, errors, output_names, skipped, skipped_note, cancelled, plaque_size (the plaque size
-    that ran; None for Precise).
+    that ran; None for Precise), keys ({image file name: legend key of its annotated image};
+    also in all_df.attrs["keys"]).
     """
     # Imported here (not at module top) so importing this module stays cheap and
     # never drags in cv2 / the engine just to call find_images.
     import pandas as pd
 
+    import multiprocessing
+
     import app.engine_api as engine_api
     import plaque_gui
+
+    # A spawned worker re-imports the main script. A script that calls this with no
+    # ``if __name__ == "__main__":`` guard would run the whole batch again inside each worker,
+    # over the same folder: stop there, and the parent falls back to one plate at a time.
+    if getattr(multiprocessing.current_process(), "_inheriting", False):
+        raise RuntimeError('batch_measure called while a worker process was starting: put the '
+                           'call under  if __name__ == "__main__":')
 
     mode = (mode or "current").lower()
     if mode not in ("published", "current", "sensitive", "precise"):
@@ -404,6 +718,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     all_frames = []     # list of per-image plaque DataFrames -> all_plaques.csv
     errors = []         # list of {"image", "error"} for failures
     det_info = {}       # image -> dish provenance (CT-R1 detection D2-D4)
+    keys = {}           # image -> legend key of its annotated image (none without plaques)
 
     # ---- mark the folder "not finished" before anything is measured (L12 ROB-F9) ------- #
     import uuid
@@ -425,150 +740,30 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         if os.path.exists(old):
             os.replace(old, os.path.join(out_dir, "stale_run_metadata.json"))
 
-    cancelled = False
-    for i, path in enumerate(images, start=1):
-        if should_cancel is not None and should_cancel():
-            cancelled = True
-            break
-        name = names[path]
-        perimg = os.path.join(out_dir, name)
-        try:
-            # ---- detect -------------------------------------------------- #
-            if mode == "precise":
-                det = engine_api.detect_precise(
-                    path, plate_mm=plate_mm, out_dir=perimg)
-            else:
-                det = engine_api.detect_single(
-                    path, plate_mm=plate_mm, **mode_kwargs)
+    jobs = [{"path": path, "name": names[path], "folder": folder, "out_dir": out_dir,
+             "mode": mode, "plate_mm": plate_mm, "mode_kwargs": mode_kwargs, "crops": bool(crops),
+             "key_on_figure": bool(key_on_figure)} for path in images]
+    results = {}                         # index in find_images order -> _measure_one's result
 
-            # Number the plaques exactly as the Measure tab does (#1 = topmost), so a row of
-            # data-green-<name>.csv / all_plaques.csv and a number on the annotated image
-            # mean the same plaque as in Measure. The engine's own order ran bottom-up
-            # (CT-R1 F17). Only the ORDER changes; every measured value is the same.
-            plaques = engine_api.reading_order(det["plaques"])
-            orig_bgr = det["orig_bgr"]
-            ppm = det["pxl_per_mm"]
-            lawn_gray = det["lawn_gray"]
-            plate = det.get("plate")
-            # how the dish was found and what was dropped, for run_metadata.json (D2-D4)
-            det_info[os.path.basename(path)] = {
-                k: det[k] for k in ("dish_source", "dish_reason", "n_outside_dish",
-                                    "dish_warnings", "plate_warnings", "sources")
-                if det.get(k) is not None}
+    def finished(i, result):
+        results[i] = result
+        if progress:                     # "k/N": plates finished, in the order they finish
+            progress("%d/%d %s" % (len(results), N, result["said"]))
 
-            # ---- save annotated image + per-image CSV -------------------- #
-            # save_results creates ``perimg`` itself; it writes the overlay and
-            # the data-green-<name>.csv mirroring the single-image GUI output.
-            # CT-R2 N8 (the standing figure rule): every overlay ships its legend key + text,
-            # one per overlay because the outline classes present differ from plate to plate
-            # save_results names its files after the path's stem; it reads nothing from it
-            # here (write_provenance=False), so a clashing image is passed under its own name
-            save_as = path
-            if name != os.path.splitext(os.path.basename(path))[0]:
-                save_as = os.path.join(folder, name + os.path.splitext(path)[1])
-            plaque_gui.save_results(plaques, orig_bgr, save_as, perimg, ppm,
-                                    lawn_gray, plate=plate, published=(mode == "published"),
-                                    write_provenance=False,   # the batch writes its own below
-                                    key=bool(key_on_figure), write_key=True,
-                                    precise=(mode == "precise"))
+    cancelled = _measure_all(jobs, pool_workers(workers, N, mode), should_cancel, finished)
 
-            # ---- optional Fiji-calibrated cropped-plate TIFF ------------- #
-            if crops:
-                import plate_crop
-                plate_crop.save_plate_crop(
-                    orig_bgr, plate, ppm, os.path.join(perimg, name + "_plate.tif"))
-
-            # ---- measurement table (no file writes) ---------------------- #
-            df = engine_api.measure_table(plaques, orig_bgr, ppm, lawn_gray,
-                                          published=(mode == "published"), plate=plate)
-            if det.get("sources") is not None:
-                # CT-R2 N9: the same SOURCE words as the Measure tab's flag line
-                det_info[os.path.basename(path)]["sources"] = plaque_gui.source_counts_now(
-                    [dict(p, qc_flag=f) for p, f in zip(plaques, df["QC_FLAG"])])
-
-            # diameter summary stats over this plate's plaques
-            # sizes from size_ok rows only: CORE? / NO_SIZE plaques count but their diameter is
-            # another edge definition / not reliable (CT-R1 detection D10a)
-            import plaque_qc
-            sized = (df[[plaque_qc.size_ok(f) for f in df["QC_FLAG"]]]
-                     if len(df) and "QC_FLAG" in df.columns else df)
-            n_sized = int(len(sized))
-            # coordinator C: every plaque is in exactly one of n_sized / n_core / n_no_size
-            # (engine_api.size_counts: the one count, Measure's run_metadata.json uses it too)
-            n_no_size = (engine_api.size_counts(df["QC_FLAG"])["n_no_size"]
-                         if "QC_FLAG" in df.columns else 0)
-            if len(sized) and ppm:
-                diam = sized["DIAMETER_MM"].astype(float)
-                median_diam = _safe_float(diam.median())
-                mean_diam = _safe_float(diam.mean())
-            else:
-                median_diam = mean_diam = None
-
-            # dish ellipticity -> tilt flag (calibration scales off the dish, so
-            # an axis ratio > 1.03 means mm values may be biased).
-            axis_ratio = None
-            if plate:
-                axis_ratio = _safe_float(plate.get("axis_ratio"))
-            tilt_flag = bool(axis_ratio is not None and axis_ratio > 1.03)
-
-            n_plaques = len(plaques)                 # what the CSV actually holds
-            problem = None
-            if not ppm:
-                # coordinator B: no dish = no millimetres. The CSV used to say 0.0 mm.
-                problem = (_qc.no_dish_sentence(det.get("dish_reason")) if not plate else
-                           "Dish size is 0: sizes in px only (type the dish diameter)")
-            row = {
-                "image": os.path.basename(path),
-                "n_plaques": n_plaques,
-                "n_sized": n_sized,
-                "mm_per_px": _safe_float(ppm),
-                "median_diam_mm": median_diam,
-                "mean_diam_mm": mean_diam,
-                "axis_ratio": axis_ratio,
-                "tilt_flag": tilt_flag,
-            }
-            row.update(qc_flag_counts(df))           # n_edge / n_overlap / n_merged
-            row["n_no_size"] = n_no_size
-            if problem:
-                row["error"] = problem
-            # CT-R2: the plate's size warnings (engine_api.plate_warnings, at detection)
-            notes = list(det.get("plate_warnings") or [])
-            if notes:
-                row["notes"] = "  ".join(notes)
-            plate_rows.append(row)
-
-            # add the IMAGE column and stash for the combined all_plaques.csv
-            df = df.copy()
-            df.insert(0, "IMAGE", os.path.basename(path))
-            all_frames.append(df)
-
-            if progress:
-                progress("%d/%d %s: %d plaques" % (i, N, name, n_plaques))
-
-        except Exception as exc:  # one bad image must not abort the whole batch
-            message = friendly_error(exc, path)
-            errors.append({"image": os.path.basename(path), "error": message,
-                           "reason": error_reason(exc, path)})
-            # record an error row in the per-plate table so it's visible in the CSV
-            plate_rows.append({
-                "image": os.path.basename(path),
-                "n_plaques": None,
-                "n_sized": None,
-                "mm_per_px": None,
-                "median_diam_mm": None,
-                "mean_diam_mm": None,
-                "axis_ratio": None,
-                "tilt_flag": None,           # unknown for a plate that was not measured
-                "n_edge": None,
-                "n_overlap": None,
-                "n_merged": None,
-                "n_split": None,
-                "n_core": None,
-                "n_no_size": None,
-                "error": message,
-            })
-            if progress:
-                progress("%d/%d %s" % (i, N, message))
+    # rows are joined in find_images order, whatever order the plates finished in
+    for i in sorted(results):
+        result, image = results[i], os.path.basename(images[i])
+        plate_rows.append(result["row"])
+        if "det_info" in result:
+            det_info[image] = result["det_info"]
+        if "error" in result:
+            errors.append(result["error"])
+            continue
+        all_frames.append(result["df"])
+        if result.get("key"):
+            keys[image] = result["key"]
 
     # ---- assemble + write the combined CSVs ------------------------------ #
     plate_cols = ["image", "n_plaques", "n_sized", "mm_per_px", "median_diam_mm",
@@ -604,6 +799,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
         _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
 
+    all_df.attrs["keys"] = keys     # travels with the table the Batch tab keeps (batch_key)
+
     by_file = {os.path.basename(p): n for p, n in names.items()}
     # Provenance sibling: which engine, settings and toolkit version made these
     # CSVs (PT-9). Purely additive -- no measurement column changes. Written LAST: its
@@ -627,6 +824,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         "summary_df": summary_df,
         "all_df": all_df,
         "out_dir": out_dir,
+        "keys": keys,                   # image file name -> its legend key (plaque_gui.plate_key)
         "n_images": N,
         "skipped": skipped,             # [{"file", "reason"}]: pictures not measured
         "skipped_note": skipped_note(skipped),
@@ -664,6 +862,9 @@ def main(argv=None):
                     help="output directory (default <folder>/out_batch)")
     ap.add_argument("--crops", action="store_true",
                     help="also write a Fiji-calibrated cropped-plate TIFF per image")
+    ap.add_argument("--workers", type=int, default=None,
+                    help="plates measured side by side (default min(4, processors - 1); "
+                         "1 = one at a time)")
     args = ap.parse_args(argv)
 
     if not find_images(args.folder):
@@ -677,7 +878,8 @@ def main(argv=None):
 
     try:
         res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
-                            out_dir=args.out, crops=args.crops, progress=lambda s: print(s))
+                            out_dir=args.out, crops=args.crops, progress=lambda s: print(s),
+                            workers=args.workers)
     except OutputFolderError as exc:
         print(exc, file=sys.stderr)
         return 1
