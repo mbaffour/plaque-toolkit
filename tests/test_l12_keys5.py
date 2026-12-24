@@ -195,3 +195,17 @@ def test_make_figure_says_so_when_the_key_helper_is_missing(tmp_path):
               str(tmp_path / "fig")], tmp_path)
     assert r.returncode == 0, r.stderr
     assert "legend key was skipped" in r.stdout and (tmp_path / "fig.png").exists()
+
+
+# =========================================================================== supervisor (advisor review)
+def test_precise_measurement_survives_an_error_while_listing_the_circles(tmp_path, monkeypatch, capsys):
+    """The list of circles for the key is worked out outside write_overlay_key's own guard; an
+    error there must not fail a Precise run whose CSV and summary are already written."""
+    from precise import combine
+
+    def boom(*a, **k):
+        raise ValueError("shapes differ")
+    monkeypatch.setattr(combine, "overlay_classes", boom)
+    _combine(tmp_path, monkeypatch)
+    assert os.path.exists(str(tmp_path / "precise_p.csv")) and os.path.exists(str(tmp_path / "summary_p.json"))
+    assert "NOTE: no legend key was written" in capsys.readouterr().out

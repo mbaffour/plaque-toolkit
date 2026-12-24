@@ -61,10 +61,10 @@ def test_crash_the_collector_runs_on_the_gui_thread_only(qtbot):
         t.start(); t.join()
         after = gc.get_count()
         assert seen == []                                       # nothing collected on the worker
-        # nearly all of them: the pair the thread made last can stay referenced a little longer
-        # (Python 3.12 on CI never reached exactly 4000)
+        # (on CI with Python 3.12 none was collected: the counter the timer followed had dropped;
+        # see the next test. The message below is what found it.)
         try:
-            qtbot.waitUntil(lambda: len(seen) >= 3990, timeout=20000)
+            qtbot.waitUntil(lambda: len(seen) == 4000, timeout=20000)
         except Exception:
             alive = [o for o in gc.get_objects() if type(o) is Tracked]
             per_gen = [sum(type(o) is Tracked for o in gc.get_objects(generation=g)) for g in (0, 1, 2)]
@@ -208,6 +208,11 @@ def test_v_analysis_5_python_key_keeps_every_section_under_its_heading(n_samples
     assert height <= lk.KEY_ROWS_PER_COLUMN + 1
     # an explicit column count is the caller's: plain rows
     assert lk.arranged(lk.make_key(entries, fontsize=8, ncol=2))[0] == plain
+    # the drawn key holds exactly these rows in these columns (a matplotlib that dropped the
+    # empty rows would shift every entry after them)
+    legend = lk.key_figure(key).legends[0]
+    assert [t.get_text() for t in legend.get_texts()] == [r["label"] for r in rws]
+    assert legend._ncols == ncol
     lk.save_key(key, str(tmp_path / "k.png"), dpi=80)
     assert (tmp_path / "k.png").stat().st_size > 500
 

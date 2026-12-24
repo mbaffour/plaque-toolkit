@@ -10,6 +10,7 @@ Beside <mode>_diameter_violin.png it writes <mode>_diameter_violin_legend_key.pn
 import argparse, os, glob
 import numpy as np
 import pandas as pd
+from summarize_plates import _safe_cell     # the one spreadsheet-formula guard
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -85,7 +86,13 @@ def main():
                          "measure_samples.py writes: <root>/<SAMPLE>/<photo>/<photo>_%s.csv)"
                          % (a.mode, a.metric, root, a.mode))
     # save the pooled long-format data too
-    pd.DataFrame(pooled_rows).to_csv(os.path.join(root, "%s_%s_pooled.csv" % (a.mode, a.metric)), index=False)
+    # (names a spreadsheet would run as a formula get the toolkit's leading apostrophe, as in
+    # SUMMARY.csv; a file without such names is byte-identical to before)
+    pooled = pd.DataFrame(pooled_rows)
+    for c in ("sample", "plate"):
+        if c in pooled:
+            pooled[c] = pooled[c].map(_safe_cell)
+    pooled.to_csv(os.path.join(root, "%s_%s_pooled.csv" % (a.mode, a.metric)), index=False)
 
     fig, ax = plt.subplots(figsize=(11, 6.2))
     pos = np.arange(1, len(data) + 1)

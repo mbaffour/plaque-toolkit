@@ -51,7 +51,8 @@ def step():
     gc.disable()                       # in case something switched it back on
     counts, limits = gc.get_count(), gc.get_threshold()
     for gen in (2, 1, 0):
-        if counts[gen] > limits[gen]:
+        # a threshold of 0 means "not used" (the oldest generation on Python 3.14)
+        if limits[gen] > 0 and counts[gen] > limits[gen]:
             gc.collect(gen)
             _quiet = 0
             return gen

@@ -375,6 +375,24 @@ One drawn value does: the R app's bar and whisker under "per plaque" (next secti
   can declare gigabytes.
 * Windows launchers quote dropped file names. **Not verified on Windows.**
 * Source installs include SciPy (Analyze and Fiji agreement need it).
+* **Still open from the security review and its verification** (none is known to be exploited;
+  each needs a file or folder an attacker has already placed on this computer, or is a
+  packaging hygiene point):
+  - the macOS release build installs the latest PyInstaller / PySide6 / torch / ultralytics
+    instead of pinned versions, and the web app's Dockerfile clones `main`; the declared
+    floors (Pillow >= 9, OpenCV >= 4.6, torch >= 2.0) admit versions with known
+    vulnerabilities (from the reviewer's memory; to be checked with `pip-audit`);
+  - `run_metadata.json` and `run_config_*.json` record full local paths (your user name
+    travels with a shared results folder);
+  - the Windows web-app launchers `taskkill /F` whatever listens on port 8000 / 8010, not only
+    an old instance of the app;
+  - the detector's model file is checked against its pinned SHA-256 and then opened again by
+    path (a swap in between is not detected);
+  - symbolic links: the Fiji bundle export, the size tool's `-debug` pictures and
+    `--upstream-exact` temporary file still write through a link; hard links and a link
+    planted while a run is in progress are not detected anywhere;
+  - the agreement tools' readers do not take the formula apostrophe off a name;
+  - `ULTRALYTICS_SAFE_LOAD` handling for third-party weights is left as it was (owner's call).
 
 ### Documentation
 
@@ -435,6 +453,9 @@ One drawn value does: the R app's bar and whisker under "per plaque" (next secti
   switch (it would have to be passed through `precise/run_precise.py` and `pipeline.py`), and
   its key was checked with made-up detections only: no real Precise run was possible on the
   machine used (no torch).
+* A name that is only a signed number (`-5`) is no longer written with the formula apostrophe
+  (a spreadsheet reads it as a number, not a formula; this made every writer agree). If such
+  names should still be marked, that is the owner's call.
 * `README.md` calls Precise in-house and not validated; `docs/VALIDATION_RESULTS.md` says it is
   "validated here, on these plates". Which sentence stands is the owner's call.
 * With fonts wider than macOS's (seen on the Linux test machines) the editor's toolbar needs

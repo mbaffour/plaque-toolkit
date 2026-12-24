@@ -262,3 +262,14 @@ def test_violin_legend_text_names_the_dark_blues_as_blues(tmp_path):
     run("plot_sensitive_violin.py", "--root", str(tmp_path))
     text = (tmp_path / "sensitive_diameter_violin_legend_text.txt").read_text(encoding="utf-8")
     assert "median of the sample (dark navy, solid line); single plaque (navy, filled circles)" in text
+
+
+def test_violin_pooled_csv_marks_formula_like_names(tmp_path):
+    for s in ("WT", "+S"):
+        d = tmp_path / s / "p1"
+        os.makedirs(str(d))
+        pd.DataFrame({"DIAMETER_MM": np.linspace(0.5, 2.0, 30)}).to_csv(str(d / "p1_sensitive.csv"),
+                                                                       index=False)
+    run("plot_sensitive_violin.py", "--root", str(tmp_path))
+    pooled = pd.read_csv(str(tmp_path / "sensitive_DIAMETER_MM_pooled.csv"), dtype=str)
+    assert set(pooled["sample"]) == {"WT", "'+S"}

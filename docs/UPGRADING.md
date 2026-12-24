@@ -5,7 +5,11 @@ For people who used the toolkit before the December 2026 changes. The full list 
 
 ## Will my numbers change?
 
-No measured value changes in this round: no diameter, area, count, turbidity, titer or statistic.
+No measured value changes in this round: no diameter, area, count, turbidity, titer, test result or
+table. One drawn value does: in the **R app**, with Statistical unit "per plaque", the bar, whisker
+and value label on the figure used to be the plate means while the test and the sentence used the
+plaques. The figure now shows what the sentence says (and what Python draws). **Redraw R figures made
+with "per plaque"**; "per plate" and "auto" figures are unchanged.
 The size command line's `data-green-*.csv` files (default and `--published`) and the turbidity tool's
 `plaques_all.csv` and `per_phage.csv` are byte-identical to v1.1.0 on the bundled plates. Earlier
 rounds of changes are listed separately in the CHANGELOG, some with their own "Numbers that change".
@@ -39,6 +43,12 @@ Some runs that used to report success now report failure. The full table is in t
 - `measure_samples.py` writes `<picture>_legend_key.*` and `<picture>_legend_text.txt` beside each of
   its pictures, and `plot_sensitive_violin.py` beside its figure. The pictures are unchanged unless you
   pass `--key-on-figure`; in the CSVs only the marked names in `SUMMARY.csv` differ (below).
+- `make_figure.py` always writes `<out>_legend_key.*` and `<out>_legend_text.txt` (`--legend-key` is
+  still accepted). A save from the `plaque_gui.py` click editor writes `out_<name>_legend_key.*` and
+  the legend text; the Precise engine writes `precise_overlay_<name>_legend_key.jpg` (+ `.png`) and
+  `precise_overlay_<name>_legend_text.txt` beside its overlay. A folder you process again gains these
+  files; the pictures and tables themselves are unchanged.
+- `plot_sensitive_violin.py` marks formula-like sample names in its pooled CSV as `SUMMARY.csv` does.
 - Batch renames the previous combined tables to `stale_*` until a run completes. When a plate is
   measured again, its earlier per-image files are renamed `stale_<file>` first and removed once the new
   ones are written.
@@ -50,6 +60,9 @@ Some runs that used to report success now report failure. The full table is in t
   The same holds for the Analyze tab's saved study and tables, the Batch tables and the label store's
   catalog. The desktop readers (**Load study…**, **Add CSV(s)**, **Import & assign**, the label store)
   remove the apostrophe again; other programs (R, pandas, a spreadsheet opening the CSV) show it.
+  A name that already starts with an apostrophe and then one of those characters (`'+a.tif`) is
+  written with one more (`''+a.tif`), so it is not confused with `+a.tif`; a name that is only a signed
+  number (`-5`) is written as it is.
 - The compiled Excel workbook has new `N_PLATES_SIZED_<mode>` columns after `N_PLATES`, so later
   columns have moved right.
 - Exported label files store the photo's file name, not its full path. Keep each photo with its labels:

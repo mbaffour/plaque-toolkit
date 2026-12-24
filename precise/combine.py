@@ -565,7 +565,13 @@ def combine_detections(pst, ps_all, out_dir, tag, blob_enabled=True, bgr=None,
     sum_path = os.path.join(out_dir, "summary_%s.json" % tag)
     with open(sum_path, "w") as f:
         json.dump(summary, f, indent=2)
-    write_overlay_key(overlay_classes(ov, bgr, final, had_plate), ov_path)     # L12 keys5
+    try:                                        # L12 keys5; a key never stops a measurement
+        spec = overlay_classes(ov, bgr, final, had_plate)
+    except Exception as e:                      # noqa: BLE001
+        print("NOTE: no legend key was written for %s (%s: %s); the measurements are not "
+              "affected." % (ov_path, type(e).__name__, e))
+    else:
+        write_overlay_key(spec, ov_path)
     return summary
 
 
