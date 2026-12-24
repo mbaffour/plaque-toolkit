@@ -356,9 +356,12 @@ def _fill(st, spec, n=25, seed=0):
 
 def _sections(text):
     lines = text.split("\n")
-    at = [lines.index(h) for h in ("Result", "Why this test", "Check", "Sentence")]
-    assert at == sorted(at) and at[0] == 0
-    return [[x for x in lines[a + 1:b] if x] for a, b in zip(at, at[1:] + [len(lines)])]
+    names = ("Result", "Why this test", "Check", "Sentence")
+    at = sorted((lines.index(h), h) for h in names if h in lines)
+    assert [h for _, h in at] == [h for h in names if h in lines] and lines[0] == "Result"
+    got = {h: [x for x in lines[a + 1:b] if x]
+           for (a, h), (b, _) in zip(at, at[1:] + [(len(lines), "")])}
+    return [got.get(h, []) for h in names]
 
 
 def test_uxa14_spread_note_beside_the_chips_and_report_headings(st, dialogs):
@@ -372,8 +375,10 @@ def test_uxa14_spread_note_beside_the_chips_and_report_headings(st, dialogs):
     result, why, check, sentence = _sections(st.report.toPlainText())
     pairs = [r for r in omni["pairwise"] if r["p_adj"] < 0.05]
     assert len(pairs) == 3
-    assert result == ["%s, %s" % (omni["test"], ps.p_text(omni["p"]))] + [
-        "%s vs %s %s (Tukey HSD)" % (r["group_a"], r["group_b"], ps.p_text(r["p_adj"])) for r in pairs]
+    # the example's three pairs, as the engine's own paste sentence gives them
+    assert result == ["one-way ANOVA, p < 0.001", "Pairwise (Tukey HSD):", "  T4 vs T7 p < 0.001",
+                      "  T4 vs lambda p = 0.001", "  T7 vs lambda p < 0.001"]
+    assert all(line.strip() in sentence[0] for line in result[2:])
     assert why[0].startswith("Test choice: one-way ANOVA, followed by Tukey HSD.") and len(why) == 1
     assert check[0] == st._words("Sensitivity: " + ps.sensitivity_text(omni))
     assert st._words("Note: " + note) in check
@@ -443,3 +448,29 @@ def test_uxa18_the_figure_canvas_is_named_with_the_result_sentence(st, dialogs):
     st.center_sel.setCurrentIndex(st.center_sel.findData("median"))   # a new canvas, a new name
     assert "median" in st.canvas.accessibleName()
     assert st.canvas.accessibleName() == _sections(st.report.toPlainText())[3][0]
+
+
+def test_uxa14_no_test_and_no_difference_states_add_no_wording(st, dialogs):
+    """2 / 1 / 1 plates (no omnibus possible), a rank test with no differing pair, and a grouped
+    study where nothing differs: the Report states no verdict of its own and nests no brackets."""
+    _fill(st, [("a", "", [1.0, 1.1], 0.05), ("b", "", [1.3], 0.05), ("c", "", [1.6], 0.05)])
+    st.analyse_btn.click()
+    omni = st._last[1]["omni"]
+    result = _sections(st.report.toPlainText())[0]
+    assert result == [omni["test"]] and omni["test"].startswith("n/a (") and "p = n/a" not in result[0]
+
+    st._samples, st._plates = [], []
+    _fill(st, [("a", "", [1.0, 1.1, 0.9], 0.05), ("b", "", [1.02, 1.12, 0.92], 0.05),
+               ("c", "", [1.04, 0.94, 1.14], 0.05)])
+    st.param_sel.setCurrentIndex(st.param_sel.findData("nonparametric"))
+    st.analyse_btn.click()
+    result = _sections(st.report.toPlainText())[0]
+    assert len(result) == 1 and result[0].startswith("Kruskal\u2013Wallis, p = ")
+
+    st.param_sel.setCurrentIndex(st.param_sel.findData("auto"))
+    st._samples, st._plates = [], []
+    _fill(st, [("WT", "ctrl", [1.0, 1.1, 0.9], 0.05), ("WT", "treat", [1.02, 1.12, 0.92], 0.05)])
+    st.control_sel.setCurrentText("ctrl")
+    st.analyse_btn.click()
+    p = ST._engine().p_text(st._last[1]["comparisons"]["p"].iloc[0])
+    assert _sections(st.report.toPlainText())[0] == ["WT: treat vs ctrl, Holm-adjusted " + p]

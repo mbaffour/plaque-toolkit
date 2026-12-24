@@ -2298,6 +2298,8 @@ class StudyTab(QWidget):
         if acc:
             lines += [""] + acc
         if sentence:
+            if "Check" in lines and lines[-1] == "Check":    # nothing to check: no empty heading
+                del lines[-2:]
             lines += ["", "Sentence"] + list(sentence)
         self.report.setPlainText(self._words("\n".join(lines)))
 
@@ -2337,20 +2339,22 @@ class StudyTab(QWidget):
         except (Exception, SystemExit):                            # noqa: BLE001
             centers = None
         L = ["Result"]
+        p = omni.get("p")
         if pl.get("one_plate"):
             L.append("Test: none (1 plate per sample)")
+        elif p is None or p != p:          # no p: the engine's test entry says why, once
+            L.append(str(omni.get("test")))
         else:
-            L.append("%s, %s" % (omni.get("test"), ps.p_text(omni.get("p"))))
+            L.append("%s, %s" % (omni.get("test"), ps.p_text(p)))
         if len(pl["order"]) > 2 and not pl.get("one_plate"):
             post = omni.get("posthoc") or ""
             if post == "Dunnett" and omni.get("control"):
                 post = "Dunnett, each sample vs %s" % omni["control"]
-            tested = [r for r in omni.get("pairwise") or [] if r["p_adj"] == r["p_adj"]]
-            differ = [r for r in tested if r["p_adj"] < 0.05]
-            L += ["%s vs %s %s (%s)" % (r["group_a"], r["group_b"], ps.p_text(r["p_adj"]), post)
-                  for r in differ]
-            if tested and not differ:
-                L.append("no pair has adjusted p < 0.05 (%d pairs tested)." % len(tested))
+            differ = [r for r in omni.get("pairwise") or [] if r["p_adj"] < 0.05]
+            if differ:                     # headed as the engine's sentence heads its pairs
+                L.append("Pairwise (%s):" % post if post else "Pairwise:")
+                L += ["  %s vs %s %s" % (r["group_a"], r["group_b"], ps.p_text(r["p_adj"]))
+                      for r in differ]
         L += ["", "Why this test"]
         if pl.get("one_plate"):                          # CT-R3 F9: no test, said once
             L.append("Test choice: none. %s" % (omni.get("choice_note") or ""))
@@ -2386,14 +2390,13 @@ class StudyTab(QWidget):
         ps = _engine()
         comp, unit, control = pl["comparisons"], pl["unit"], pl["control"]
         L = ["Result"]
-        differ = [r for _, r in comp.iterrows() if r["p"] == r["p"] and r["p"] < 0.05]
+        rows = [r for _, r in comp.iterrows()]
+        # the differing comparisons; when none differs, every one with its p (no verdict of our own)
+        differ = [r for r in rows if r["p"] < 0.05] or rows
         L += ["%s: %s vs %s, %s %s" % (
             r["group"], r["subgroup"], control,
             "Dunnett-adjusted" if str(r.get("test", "")) == "Dunnett" else "Holm-adjusted",
             ps.p_text(r["p"])) for r in differ]
-        tested = int(comp["p"].notna().sum()) if len(comp) else 0
-        if not differ:
-            L.append("no comparison has adjusted p < 0.05 (%d tested)." % tested)
         L += ["", "Why this test",
               "p-values are Holm-adjusted within each sample (raw p in the p_raw column); each "
               "2nd-factor value is compared with the control '%s' by a %s on the %s."
@@ -2407,8 +2410,6 @@ class StudyTab(QWidget):
         ft = self._figure_text()
         if ft:
             sentence += ["", "Figure: " + ft]
-        if L[-1] == "Check":
-            L.append("No warnings or notes.")
         return L, sentence
 
     # ---- display copies of the result tables (the raw numbers stay in self._last for the CSVs)
