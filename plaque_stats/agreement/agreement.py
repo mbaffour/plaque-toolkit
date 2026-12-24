@@ -632,7 +632,8 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
                                                         "approximate " if n < SMALL_N else "")
         out += " " + loa
     if _finite(s.get("slope")):
-        out += ", and a regression slope of %s (1.0 = no proportional bias)" % _plain(s["slope"], 2)
+        # L12 UXA-19: three decimals, as on the chip, Panel A and the tables (was 0.98 here)
+        out += ", and a regression slope of %s (1.0 = no proportional bias)" % _plain(s["slope"])
     out += "."
     if not negligible:
         out += prediction_clause(s.get("bias", nan), s.get("sd", nan), n, unit)

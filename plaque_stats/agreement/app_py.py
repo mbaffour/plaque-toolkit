@@ -244,7 +244,8 @@ def quantity_text(name, convert, unit):
         u = DIAM_UNIT
     elif kind == "area" and u == DIAM_UNIT:
         u = AREA_UNIT
-    return "%s (%s)" % ({"diam": "diameter", "area": "area"}.get(kind, "measurement"), u)
+    # L12 UXA-19: a column whose name says neither is called by its name, not "measurement"
+    return "%s (%s)" % ({"diam": "diameter", "area": "area"}.get(kind, name), u)
 
 
 def compared_text(tool, manual, convert, unit):
