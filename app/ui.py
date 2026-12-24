@@ -4321,6 +4321,7 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("&Help")
         for label, doc in (("Start here", "START_HERE.md"),
+                           ("What changed for my results", "UPGRADING.md"),
                            ("How-to, use cases & verification", "HOWTO_AND_VERIFICATION.html"),
                            ("Understanding the agreement statistics", "STATS_EXPLAINED.html"),
                            ("Validate vs Fiji for a paper (calculator)", "FIJI_VALIDATION_PROTOCOL.html"),

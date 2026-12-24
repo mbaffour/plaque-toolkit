@@ -605,3 +605,15 @@ def test_v8_compare_with_an_unwritable_folder_and_another_one_accepted(window, q
     assert os.listdir(folder) == ["T4_1.tif"]
     assert tab.plate_model.rowCount() == 1 and all(os.path.dirname(f["png"]) == str(mine) for f in tab._figures)
     assert tab._figures and tab.open_btn.isEnabled() and not tab.old_label.isVisible() and dialogs.seen == []
+
+
+# =========================================================================== task item 7
+def test_help_has_what_changed_for_my_results_next_to_start_here(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(appui, "_open_doc", lambda doc, parent=None: opened.append(doc))
+    from PySide6.QtWidgets import QMenu
+    menu = next(m for m in window.menuBar().findChildren(QMenu) if m.title() == "&Help")
+    first, second = menu.actions()[:2]
+    assert (first.text(), second.text()) == ("Start here", "What changed for my results")
+    second.trigger()
+    assert opened == ["UPGRADING.md"] and os.path.isfile(appui._resolve_doc("UPGRADING.md")[0])
