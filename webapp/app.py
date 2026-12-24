@@ -10,6 +10,7 @@
 # Run locally:   shiny run --launch-browser webapp/app.py      (from the repo root, plaqueapp env)
 # -----------------------------------------------------------------------------------------------
 import atexit
+import importlib.util
 import os
 import sys
 import shutil
@@ -26,10 +27,14 @@ ROOT = os.path.dirname(HERE)                       # repo root — where precise
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
+import cv2
+import numpy as np
 import pandas as pd
 from shiny import App, ui, render, reactive, req
 
 # ------------------------------------------------------------------ engine ----
+FIGURE_NAME = "plaque_annotated.jpg"
+
 # L12 SEC-S9: every temp folder of the app is under one root, removed when the server exits.
 _TMP_ROOT = tempfile.mkdtemp(prefix="plaque_web_")
 atexit.register(shutil.rmtree, _TMP_ROOT, ignore_errors=True)
@@ -51,14 +56,77 @@ class _SessionFiles:
             self.out_dir = None
 
 
+_ENGINE = None
+
+
+def _engine():
+    """app/engine_api.py, loaded by file path: `shiny run webapp/app.py` imports THIS file as the
+    module `app`, which hides the repo's `app` package."""
+    global _ENGINE
+    if _ENGINE is None:
+        spec = importlib.util.spec_from_file_location("plaque_engine_api",
+                                                      os.path.join(ROOT, "app", "engine_api.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ENGINE = mod
+    return _ENGINE
+
+
+def _read_bgr(path):
+    """The pixels Precise measured on (the same read as precise/pipeline.py)."""
+    bgr = cv2.imread(path)
+    if bgr is None:
+        from PIL import Image
+        bgr = cv2.cvtColor(np.array(Image.open(path).convert("RGB")), cv2.COLOR_RGB2BGR)
+    return bgr
+
+
+def _plate_figure(bgr, df, mm_per_px, plate, out_dir):
+    """L12 legend-key rule: the annotated plate as the desktop app draws a Precise result, its
+    legend key, and the key files beside it. Plaque #n is row n of the CSV.
+    Returns (figure_path, key); key is None when nothing was outlined."""
+    eng = _engine()
+    pgui = eng.pgui
+    plaques = eng._precise_plaques_from_df(df, mm_per_px)
+    figure = pgui.annotate_plaques(bgr, plaques, mm_per_px, plate=plate, precise=True)
+    tagged = [dict(p) for p in plaques]              # the key reads the flags the figure drew
+    pgui.tag_qc(tagged, bgr, mm_per_px, plate=plate)
+    key = pgui.plate_key(tagged, precise=True)
+    path = pgui.write_figure(figure, os.path.join(out_dir, FIGURE_NAME))
+    pgui.write_key_files_for(key, path)
+    return path, key
+
+
+def _figure_to_show(path, key, place_key):
+    """The annotated plate, or (switch on) the same picture with the key placed beside it."""
+    if not (place_key and key):
+        return path
+    pgui = _engine().pgui
+    placed, _rect = pgui.place_key(_read_bgr(path), key)
+    return pgui.write_figure(placed, os.path.splitext(path)[0] + "_with_key.jpg")
+
+
+def _key_text(key):
+    if not key:
+        return ""
+    from plaque_stats import legend_key
+    return legend_key.text_starter(key)
+
+
 def _run_precise(image_path, plate_mm, clf, out_dir):
-    """Call the repo's in-process Precise pipeline. Returns (summary, df, overlay_path)."""
+    """Call the repo's in-process Precise pipeline. Returns (summary, df, figure_path)."""
     import precise.pipeline as pipe
     summary = pipe.run_inprocess(image_path, plate_mm=float(plate_mm), out_dir=out_dir,
                                  clf=bool(clf))
-    csv, overlay = summary.get("csv"), summary.get("overlay")
+    csv = summary.get("csv")
     df = pd.read_csv(csv) if csv and os.path.exists(csv) else pd.DataFrame()
-    return summary, df, overlay
+    # AFTER the measurement, so it cannot change a number: the dish, the way the desktop app
+    # gets it for a Precise run
+    base = _engine().detect_single(image_path, plate_mm=float(plate_mm), small=True, legacy=True)
+    figure, key = _plate_figure(_read_bgr(image_path), df, summary.get("mm_per_px"),
+                                base.get("plate"), out_dir)
+    summary["web_key"] = key
+    return summary, df, figure
 
 
 def _measure_upload(files, src, name, plate_mm, clf):
@@ -119,8 +187,10 @@ app_ui = ui.page_sidebar(
     ui.navset_tab(
         ui.nav_panel("Result",
                      ui.output_ui("summary_box"),
+                     ui.input_switch("place_key", "Place key on figure", False),
                      ui.output_image("overlay", height="auto"),
-                     ui.download_button("dl_overlay", "Download annotated image")),
+                     ui.download_button("dl_overlay", "Download annotated image"),
+                     ui.output_ui("key_box")),
         ui.nav_panel("Measurements",
                      ui.output_data_frame("table"),
                      ui.download_button("dl_csv", "Download CSV")),
@@ -183,13 +253,48 @@ def server(input, output, session):
             % (n, s.get("median_diam_mm", float("nan")), s.get("mean_diam_mm", float("nan")),
                s.get("mm_per_px", float("nan")), s.get("density_regime", "?")))
 
-    @render.image
-    def overlay():
+    def _figure():
+        """The figure of the CURRENT result, with the key on it when the switch is on."""
         r = result.get()
         req(r is not None)
-        _, _, path = r
+        s, _, path = r
         req(path and os.path.exists(path))
+        return _figure_to_show(path, s.get("web_key"), input.place_key())
+
+    @render.image
+    def overlay():
+        path = _figure()
         return {"src": path, "width": "100%", "style": "max-width:900px;border-radius:8px"}
+
+    @render.ui
+    def key_box():
+        r = result.get()
+        req(r is not None)
+        key = r[0].get("web_key")
+        if not key:
+            return ui.p("No plaques are outlined on this image, so there is no legend key.",
+                        style="margin-top:1em")
+        return ui.div(
+            ui.h5("Legend key", style="margin-top:1em"),
+            ui.output_image("key_image", height="auto"),
+            ui.div(ui.download_button("dl_key", "Download key (JPG)"),
+                   ui.download_button("dl_key_png", "Download key (PNG)"),
+                   style="display:flex;gap:.5em;flex-wrap:wrap;margin:.5em 0"),
+            ui.tags.label("Legend text starter (copy and edit)", **{"for": "key_text"}),
+            ui.tags.textarea(_key_text(key), id="key_text", readonly="readonly", rows="4",
+                             class_="form-control", style="max-width:900px"),
+            ui.p("Plaque numbers follow the row order of the CSV.", style="color:#667"))
+
+    def _key_file(ext):
+        r = result.get()
+        req(r is not None and r[0].get("web_key"))
+        path = "%s_legend_key.%s" % (os.path.splitext(r[2])[0], ext)
+        req(os.path.exists(path))
+        return path
+
+    @render.image
+    def key_image():
+        return {"src": _key_file("png"), "alt": "Legend key", "style": "max-width:min(100%,320px)"}
 
     @render.data_frame
     def table():
@@ -205,12 +310,19 @@ def server(input, output, session):
         _, df, _ = r
         yield df.to_csv(index=False)
 
-    @render.download(filename="plaque_annotated.jpg")
+    @render.download(filename=FIGURE_NAME)
     def dl_overlay():
-        r = result.get(); req(r is not None)
-        _, _, path = r
-        req(path and os.path.exists(path))
-        with open(path, "rb") as fh:
+        with open(_figure(), "rb") as fh:
+            yield fh.read()
+
+    @render.download(filename="plaque_annotated_legend_key.jpg")
+    def dl_key():
+        with open(_key_file("jpg"), "rb") as fh:
+            yield fh.read()
+
+    @render.download(filename="plaque_annotated_legend_key.png")
+    def dl_key_png():
+        with open(_key_file("png"), "rb") as fh:
             yield fh.read()
 
 

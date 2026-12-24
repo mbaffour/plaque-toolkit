@@ -1,0 +1,149 @@
+"""L12 webapp: the photo web app (webapp/app.py). No torch: the Precise CSV is synthetic."""
+import importlib.util
+import os
+import subprocess
+import sys
+import types
+
+import cv2
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SAMPLE = os.path.join(ROOT, "Test_plates", "large", "Plate_2.tif")
+pytest.importorskip("shiny")
+
+
+@pytest.fixture(scope="module")
+def web():
+    spec = importlib.util.spec_from_file_location("l12_webapp_under_test",
+                                                  os.path.join(ROOT, "webapp", "app.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _plate(h=900, w=900):
+    """A plain grey 'plate': no colour of a plaque class is in it."""
+    return np.full((h, w, 3), 90, np.uint8)
+
+
+def _df(rows):
+    cols = ["X", "Y", "DIAMETER_MM", "SOURCE", "DIAMETER_PXL"]
+    return pd.DataFrame([[x, y, 0.0, s, d] for x, y, d, s in rows], columns=cols)
+
+
+BOTH = [(200, 200, 60, "plaqseg"), (600, 250, 60, "pst")]
+
+
+def _has_colour(img_bgr, rgb):
+    return bool(np.all(img_bgr == np.array(rgb[::-1], np.uint8), axis=-1).any())
+
+
+def _figure(web, out, rows, monkeypatch):
+    """_plate_figure plus the exact (un-JPEGed) array it wrote."""
+    pgui = web._engine().pgui
+    written = []
+    real = pgui.write_figure
+    os.makedirs(str(out), exist_ok=True)
+    with monkeypatch.context() as m:
+        m.setattr(pgui, "write_figure", lambda img, p: written.append(img) or real(img, p))
+        path, key = web._plate_figure(_plate(), _df(rows), None, None, str(out))
+    return path, key, written[0]
+
+
+def test_key_lists_exactly_the_classes_drawn(web, tmp_path, monkeypatch):
+    pgui = web._engine().pgui
+    _p, key, img = _figure(web, tmp_path / "two", BOTH, monkeypatch)
+    assert [e["label"] for e in key["entries"]] == ["auto-detected", "classic detector only"]
+    for cls, (_n, rgb, _s) in pgui.PLAQUE_CLASSES.items():
+        assert _has_colour(img, rgb) == (cls in ("auto", "region")), cls
+    assert [e["colour"] for e in key["entries"]] == [
+        "#%02X%02X%02X" % pgui.PLAQUE_CLASSES[c][1] for c in ("auto", "region")]
+    assert [e["linestyle"] for e in key["entries"]] == ["-", "-"]
+    # the next result has one class: its key, text and files follow it
+    path, one, img = _figure(web, tmp_path / "one", BOTH[:1], monkeypatch)
+    assert [e["label"] for e in one["entries"]] == ["auto-detected"]
+    assert not _has_colour(img, pgui.PLAQUE_CLASSES["region"][1])
+    with open(os.path.splitext(path)[0] + "_legend_text.txt", encoding="utf-8") as fh:
+        assert "classic" not in fh.read()
+
+
+def test_overlapping_plaques_are_keyed_dashed(web, tmp_path, monkeypatch):
+    _p, key, _img = _figure(web, tmp_path, [(300, 300, 80, "plaqseg"), (340, 300, 80, "plaqseg")],
+                            monkeypatch)
+    assert [(e["label"], e["linestyle"]) for e in key["entries"]] == [("overlapping", "--")]
+
+
+def test_embedded_key_is_the_standalone_key_and_text_names_its_colours(web, tmp_path, monkeypatch):
+    from plaque_stats import legend_key
+    pgui = web._engine().pgui
+    path, key, img = _figure(web, tmp_path, BOTH, monkeypatch)
+    base = os.path.splitext(path)[0]
+    for name in ("_legend_key.jpg", "_legend_key.png", "_legend_text.txt"):
+        assert os.path.getsize(base + name) > 0, name
+    # the embedded picture is the stand-alone drawing, placed beside the unchanged figure
+    placed, (x, y, w, h) = pgui.place_key(img, key)
+    assert np.array_equal(placed[y:y + h, x:x + w], pgui.key_image_for(img.shape, key))
+    assert np.array_equal(placed[:img.shape[0], :img.shape[1]], img)
+    # ... and the downloadable PNG is that same drawing at its own resolution
+    alone = cv2.imread(base + "_legend_key.png")
+    assert np.array_equal(alone, pgui.key_image(key, 300 * key["fontsize"] / 72.0))
+    text = web._key_text(key)
+    with open(base + "_legend_text.txt", encoding="utf-8") as fh:
+        assert fh.read() == text + "\n"
+    for e in key["entries"]:
+        assert "%s (%s, solid line)" % (e["label"], legend_key.colour_name(e["colour"])) in text
+
+
+def test_switch_off_serves_the_figure_and_on_serves_it_with_the_key(web, tmp_path, monkeypatch):
+    path, key, img = _figure(web, tmp_path, BOTH, monkeypatch)
+    assert web._figure_to_show(path, key, False) == path
+    with_key = cv2.imread(web._figure_to_show(path, key, True))
+    assert with_key.shape == web._engine().pgui.place_key(img, key)[0].shape
+    assert with_key.shape != img.shape
+
+
+def test_no_plaques_means_no_key_and_no_key_files(web, tmp_path):
+    path, key = web._plate_figure(_plate(), _df([]), None, None, str(tmp_path))
+    assert key is None and web._key_text(key) == ""
+    assert os.listdir(str(tmp_path)) == [web.FIGURE_NAME]
+    assert web._figure_to_show(path, key, True) == path
+
+
+def fake_pipeline(monkeypatch, csv, **summary):
+    """Stand in for precise.pipeline (it needs torch). Returns the list of calls made."""
+    calls = []
+
+    def run_inprocess(image_path, **kw):
+        calls.append(sorted(kw))
+        return dict({"csv": csv, "overlay": None, "mm_per_px": None, "n_final": 1}, **summary)
+
+    import precise
+    fake = types.ModuleType("precise.pipeline")
+    fake.run_inprocess = run_inprocess
+    monkeypatch.setitem(sys.modules, "precise.pipeline", fake)
+    monkeypatch.setattr(precise, "pipeline", fake, raising=False)
+    return calls
+
+
+def test_run_precise_returns_the_keyed_figure_and_leaves_the_measurement(web, tmp_path, monkeypatch):
+    csv = str(tmp_path / "precise.csv")
+    _df([(900, 900, 40, "plaqseg")]).to_csv(csv, index=False)
+    calls = fake_pipeline(monkeypatch, csv)
+    summary, df, figure = web._run_precise(SAMPLE, 100, True, str(tmp_path))
+    assert calls == [["clf", "out_dir", "plate_mm"]]          # engine call unchanged
+    pd.testing.assert_frame_equal(df, pd.read_csv(csv))
+    assert os.path.basename(figure) == web.FIGURE_NAME
+    assert [e["label"] for e in summary["web_key"]["entries"]] == ["auto-detected"]
+
+
+def test_engine_loads_when_the_app_file_is_the_module_app():
+    """`shiny run webapp/app.py` names the file `app`, hiding the repo's app/ package."""
+    code = ("import sys; sys.path.insert(0, 'webapp'); import app; "
+            "assert app.__file__.endswith('app.py'); print(app._engine().detect_single.__name__)")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, timeout=120,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    assert r.stdout.strip() == "detect_single", r.stderr
