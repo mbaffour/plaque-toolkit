@@ -6,11 +6,13 @@
 #
 # Run:   shiny run --reload plaque_stats/agreement/app_py.py     (or double-click the .bat)
 # ---------------------------------------------------------------------------------------------
+import atexit
 import base64
 import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -947,4 +949,24 @@ def server(input, output, session):
         yield zip_bytes(raw.get(), _in("tool"), _in("manual"), _opts(), name, data)
 
 
-app = App(app_ui, server, static_assets={"/guide": HERE})   # serves GUIDE.html + its assets at /guide/
+def _guide_static():
+    """The folder served at /guide/: a private one holding only the guide. Serving the app's own
+    folder published its code and any results/ written there (L12 SEC V-security-2). The guide's
+    picture is put inside the served copy, so it needs no second file."""
+    d = tempfile.mkdtemp(prefix="plaque_agreement_guide_")
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    src = os.path.join(HERE, "GUIDE.html")
+    if os.path.isfile(src):
+        with open(src, encoding="utf-8") as fh:
+            page = fh.read()
+        pic = os.path.join(HERE, "example_output.png")
+        if os.path.isfile(pic):
+            with open(pic, "rb") as fh:
+                data = base64.b64encode(fh.read()).decode("ascii")
+            page = page.replace('src="example_output.png"', 'src="data:image/png;base64,%s"' % data)
+        with open(os.path.join(d, "GUIDE.html"), "w", encoding="utf-8") as fh:
+            fh.write(page)
+    return d
+
+
+app = App(app_ui, server, static_assets={"/guide": _guide_static()})

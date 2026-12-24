@@ -377,3 +377,68 @@ def test_v3_desktop_tab_drops_and_counts(tab):
     assert "2 pairs dropped: a value missing" in tab.report.toPlainText()
     _paste(tab, ["1.1", "abc", "2.2"], GOOD_F[:3])
     assert 'Line 2 ("abc") is not a number' in tab.err.text()
+
+
+# =========================================================================== 4. V-security-2
+def _serve(tmp_path):
+    """The web app on one of this lane's ports; (port, stop)."""
+    import socket
+    import subprocess
+    import time
+    import urllib.request
+    for port in range(9420, 9440):
+        with socket.socket() as so:
+            if so.connect_ex(("127.0.0.1", port)):
+                break
+    else:
+        pytest.skip("no free port in 9420-9439")
+    log = open(str(tmp_path / "server.log"), "w")
+    proc = subprocess.Popen([sys.executable, "-B", "-m", "shiny", "run", "--port", str(port),
+                             os.path.join(AG_DIR, "app_py.py")], stdout=log, stderr=log, cwd=str(tmp_path))
+
+    def stop():
+        proc.terminate()
+        proc.wait(timeout=20)
+        log.close()
+    for _ in range(300):
+        try:
+            urllib.request.urlopen("http://127.0.0.1:%d/" % port, timeout=2).read()
+            return port, stop
+        except Exception:                                     # noqa: BLE001
+            time.sleep(0.2)
+    stop()
+    raise RuntimeError("the server did not start")
+
+
+def _status(port, path):
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:%d%s" % (port, path), timeout=10) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, b""
+
+
+def test_sec2_only_the_guide_is_served(tmp_path):
+    results = os.path.join(AG_DIR, "results")
+    made = not os.path.isdir(results)
+    os.makedirs(results, exist_ok=True)
+    mine = os.path.join(results, "_l12_agree3_probe.csv")
+    open(mine, "w").write("private\n")
+    try:
+        port, stop = _serve(tmp_path)
+        try:
+            status, body = _status(port, "/guide/GUIDE.html")
+            assert status == 200 and b'src="data:image/png;base64,' in body
+            assert b'src="example_output.png"' not in body          # the picture travels inside it
+            for path in ("/guide/app_py.py", "/guide/agreement.py", "/guide/results/_l12_agree3_probe.csv",
+                         "/guide/example_agreement.csv", "/guide/README.md", "/guide/"):
+                assert _status(port, path)[0] == 404, path
+        finally:
+            stop()
+    finally:
+        os.remove(mine)
+        if made:
+            os.rmdir(results)
+    assert B._guide_static() != AG_DIR and os.listdir(B._guide_static()) == ["GUIDE.html"]
