@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from PySide6.QtCore import Qt                                      # noqa: E402
+from PySide6.QtCore import QLocale, Qt                                      # noqa: E402
 from PySide6.QtTest import QTest                                   # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox   # noqa: E402
 
@@ -414,3 +414,63 @@ def test_s14_file_names_are_never_rich_text(window, qtbot, dialogs, tmp_path, ne
     assert "&lt;b&gt;x&lt;b&gt;.tif has unsaved edits" in dialogs.of("question")[0][2]
     for lab in (_tab(window, appui.BatchTab).status, _tab(window, appui.CompareTab).qc):
         assert lab.textFormat() == Qt.PlainText
+
+
+# =========================================================================== ROB-F7
+def _type(box, text, enter=True):
+    edit = box.lineEdit()
+    edit.selectAll()
+    QTest.keyClicks(edit, text)
+    if enter:
+        QTest.keyClick(edit, Qt.Key_Return)
+
+
+@pytest.mark.parametrize("cls", [appui.MeasureTab, appui.BatchTab, appui.CompareTab])
+def test_f7_dish_box_never_drops_what_was_typed(window, qtbot, cls):
+    box = _tab(window, cls).plate
+    assert box.value() == 100 and box.hint.isHidden()              # default unchanged
+    for typed, value in (("85", 85.0), ("92,5", 92.5), ("92.5", 92.5), ("0", 0.0), ("90 mm", 90.0)):
+        _type(box, typed)
+        assert box.value() == value, typed
+        assert box.hint.isHidden(), typed
+    # a decimal comma is a decimal comma (was 95 mm), and an unusual size is only questioned
+    _type(box, "9,5")
+    assert box.value() == 9.5
+    assert box.hint.text() == "A dish of 9.5 mm is unusual (most are 30 to 200 mm): check the number."
+    assert not box.hint.isHidden()
+    _type(box, "90")
+    assert box.value() == 90 and box.hint.isHidden()
+    # too large: the whole entry is refused and said so (was 90 and 123 mm)
+    for typed in ("9000", "12345"):
+        _type(box, typed, enter=False)
+        assert box.value() == 90 and box.lineEdit().text().startswith(typed)   # nothing half-applied
+        QTest.keyClick(box.lineEdit(), Qt.Key_Return)
+        assert box.value() == 90 and box.text().startswith("90")
+        assert box.hint.text() == ("%s mm is more than 500 mm, so it was not used: the dish size is "
+                                   "still 90 mm." % typed)
+    box.setValue(100)
+    assert box.hint.isHidden()
+    _type(box, "85.256")
+    want = 85.3 if box.decimals() == 1 else 85.26
+    assert box.value() == want and box.hint.text() == "85.256 mm was rounded to %g mm." % want
+    # a computer set to a decimal comma: both marks still work
+    box.setLocale(QLocale(QLocale.German))
+    for typed, value in (("9.5", 9.5), ("92,5", 92.5)):
+        _type(box, typed)
+        assert box.value() == value and box.text().startswith(str(value).replace(".", ","))
+    # the arrows, and an emptied box, behave as before
+    box.stepUp()
+    assert box.value() == 93.5
+    _type(box, "")
+    QTest.keyClick(box.lineEdit(), Qt.Key_Backspace)
+    QTest.keyClick(box.lineEdit(), Qt.Key_Return)
+    assert box.value() == 93.5
+
+
+def test_f7_the_plate_on_screen_follows_the_box(window, qtbot, dialogs, tmp_path, neutral_plate_tif):
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a"))
+    ppm = tab.editor.ppm
+    _type(tab.plate, "9000")
+    assert tab.plate.value() == 100 and tab.editor.ppm == pytest.approx(ppm)
+    _type(tab.plate, "50,0")
+    assert tab.editor.ppm == pytest.approx(ppm / 2)

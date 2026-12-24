@@ -1,8 +1,12 @@
 """Small shared Qt widgets."""
+import math
+import re
+
 import pandas as pd
-from PySide6.QtCore import QAbstractTableModel, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QKeySequence, QBrush, QColor
-from PySide6.QtWidgets import (QTableView, QMenu, QApplication, QStyledItemDelegate, QStyle)
+from PySide6.QtCore import QAbstractTableModel, QSortFilterProxyModel, Qt, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QBrush, QColor, QValidator
+from PySide6.QtWidgets import (QTableView, QMenu, QApplication, QStyledItemDelegate, QStyle,
+                               QDoubleSpinBox, QLabel)
 
 # Hover help for the per-plaque result columns (shown on the table headers).
 COLUMN_TOOLTIPS = {
@@ -66,7 +70,6 @@ def _display(val, col):
     """CT-R1 DA-F11: what a cell SHOWS (the model keeps the raw value for sorting and copy):
     floats to 4 significant digits without scientific notation or lost integer digits,
     integers as integers, NaN/None blank, p-value columns '< 0.001' below 0.001."""
-    import math
     import numbers
     if val is None:
         return ""
@@ -299,3 +302,98 @@ class CopyableTableView(QTableView):
         a_pick = m.addAction("Select all")
         a_pick.triggered.connect(self.selectAll)
         m.exec(self.viewport().mapToGlobal(pos))
+
+
+class DishSpinBox(QDoubleSpinBox):
+    """The Dish size box of the Measure, Batch and Compare tabs (L12 ROB-F7). Qt's own box dropped
+    the characters it did not like: "9,5" became 95 mm and "9000" became 90 mm, without a word.
+    Here a decimal comma and a decimal point both work, a number above the maximum is refused as a
+    whole (the size stays what it was), and `hint` -- a label the tab places near the box -- says
+    so, or that the size is outside the usual range. It only warns; it never blocks a value."""
+
+    USUAL_MM = (30.0, 200.0)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.hint = QLabel("")
+        self.hint.setObjectName("FlagLine"); self.hint.setTextFormat(Qt.PlainText)
+        self.hint.setVisible(False)
+        self._settled = 0.0                  # the value before the entry being typed
+        self._refused = ""
+        self._entry = None                   # the number as typed, to tell when it was rounded
+        self._timer = QTimer(self); self._timer.setSingleShot(True); self._timer.setInterval(700)
+        self._timer.timeout.connect(self._show_hint)     # not on the "8" of "85"
+        self.lineEdit().textEdited.connect(self._typed)
+        self.editingFinished.connect(self._settle)
+
+    def _number(self, text):
+        """The typed number, or None when it is not (yet) one."""
+        t = text.strip()
+        if self.suffix() and t.endswith(self.suffix().strip()):
+            t = t[:-len(self.suffix().strip())].strip()
+        t = t.replace(",", ".")
+        return float(t) if re.fullmatch(r"\d+\.?\d*|\.\d+", t) else None
+
+    # -- what Qt asks while typing ------------------------------------------ #
+    def validate(self, text, pos):
+        v = self._number(text)
+        if v is not None:
+            ok = self.minimum() <= v <= self.maximum()
+            return (QValidator.Acceptable if ok else QValidator.Intermediate, text, pos)
+        rest = text.replace(self.suffix().strip(), "") if self.suffix() else text
+        return (QValidator.Intermediate if rest.strip() in ("", ".", ",") else QValidator.Invalid,
+                text, pos)
+
+    def valueFromText(self, text):
+        v = self._number(text)
+        if v is None:
+            return self._settled
+        k = 10 ** self.decimals()                 # the value used IS the number shown afterwards
+        return math.floor(v * k + 0.5) / k
+
+    def fixup(self, _text):
+        return self.textFromValue(self._settled) + self.suffix()
+
+    # -- the value and its hint --------------------------------------------- #
+    def _typed(self, text):
+        v = self._entry = self._number(text)
+        self._refused = ""
+        if v is not None and v > self.maximum():
+            # the digits typed before this one had already been applied ("900" of "9000" is over
+            # the maximum, "90" was not): put the size back now, leaving the typed text alone
+            self._refused = "%g" % v
+            if self.value() != self._settled:
+                edit, pos = self.lineEdit(), self.lineEdit().cursorPosition()
+                super().setValue(self._settled)
+                edit.setText(text); edit.setCursorPosition(pos)
+            self._show_hint()
+        else:
+            self._timer.start()
+
+    def _settle(self):
+        self._settled = self.value()
+        self._timer.stop()
+        self._show_hint()
+
+    def setValue(self, value):
+        super().setValue(value)
+        self._refused, self._entry = "", None
+        self._settle()
+
+    def stepBy(self, steps):
+        super().stepBy(steps)
+        self._refused, self._entry = "", None
+        self._settle()
+
+    def _show_hint(self):
+        v, (lo, hi) = self.value(), self.USUAL_MM
+        text = ""
+        if self._refused:
+            text = "%s mm is more than %g mm, so it was not used: the dish size is still %g mm." % (
+                self._refused, self.maximum(), self._settled)
+        elif v and not lo <= v <= hi:                     # 0 = pixels only, a real choice
+            text = "A dish of %g mm is unusual (most are %g to %g mm): check the number." % (v, lo, hi)
+        elif self._entry is not None and abs(self._entry - v) > 1e-9:
+            text = "%s mm was rounded to %g mm." % (("%.6f" % self._entry).rstrip("0"), v)
+        self.hint.setText(text)
+        self.hint.setVisible(bool(text))

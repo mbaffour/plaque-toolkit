@@ -25,7 +25,7 @@ from app import (__version__, engine_api, style, batch_key, batch_measure, messa
                  validate)
 from app.study_tab import StudyTab
 from app.workers import Worker
-from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView
+from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView, DishSpinBox
 from app.plaque_canvas import PlaqueCanvas
 
 IMG_FILTER = "Images (*.tif *.tiff *.jpg *.jpeg *.png *.heic *.heif)"
@@ -318,7 +318,7 @@ class MeasureTab(QWidget):
         self._busy_msgs = []; self._busy_i = 0
 
         # ---- parameters row ------------------------------------------------ #
-        self.plate = QDoubleSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
+        self.plate = DishSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
         self.plate.setSuffix(" mm"); self.plate.setDecimals(1)
         self.plate.setToolTip("Diameter of the Petri dish, in millimetres. Used to convert "
                               "pixels to mm via the detected dish. Set to 0 to report pixels only.\n"
@@ -467,6 +467,7 @@ class MeasureTab(QWidget):
         self.stale_label.setStyleSheet(f"font-weight:700; color:{style.LIGHT['warn']};")
         strip = QHBoxLayout(); strip.setContentsMargins(2, 0, 2, 0)
         strip.addWidget(self.mode_help, 1)
+        strip.addWidget(self.plate.hint)           # L12 ROB-F7: refused or unusual Dish entry
         strip.addWidget(self.stale_label)
         strip.addWidget(self.busy_label); strip.addWidget(self.progress)
 
@@ -1905,7 +1906,7 @@ class CompareTab(QWidget):
                                   tip="An even-illumination reference image to correct uneven "
                                       "lighting across the plate.")
 
-        self.plate = QDoubleSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
+        self.plate = DishSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
         self.plate.setSuffix(" mm")
         # CT-R2 N1: the same "Plaque size" box as Measure and Batch (it replaces the "Small
         # plaques" box, whose unticked default was Standard: up to 38x fewer plaques than
@@ -1934,6 +1935,8 @@ class CompareTab(QWidget):
         opts.addWidget(QLabel("Core fraction"), 1, 2); opts.addWidget(self.core, 1, 3)
         opts.addWidget(QLabel("Titer"), 2, 0)
         opts.addWidget(self.dilution, 2, 1); opts.addWidget(self.volume, 2, 2)
+        self.plate.hint.setWordWrap(True)
+        opts.addWidget(self.plate.hint, 3, 0, 1, 4)
 
         self.run_btn = QPushButton(" Run comparison"); self.run_btn.setObjectName("Primary")
         self.run_btn.setIcon(_icon(QStyle.SP_MediaPlay))
@@ -2672,7 +2675,7 @@ class BatchTab(QWidget):
         self.folder.setToolTip("Folder with one plate photo per file. Tip: drag a folder onto this tab to set it.")
         browse = QPushButton("Browse…"); browse.clicked.connect(self._pick)
         browse.setToolTip("Choose the folder of plate images.")
-        self.plate = QDoubleSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
+        self.plate = DishSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
         self.plate.setSuffix(" mm")
         self.plate.setToolTip("Dish diameter (mm) applied to every plate. Use the agar diameter (~85 mm), "
                               "not the lid. 0 = report pixels only.")
@@ -2746,7 +2749,9 @@ class BatchTab(QWidget):
         inputs = QGroupBox("Batch inputs")
         gl = QGridLayout(inputs); gl.setHorizontalSpacing(10); gl.setVerticalSpacing(8)
         gl.addWidget(QLabel("Folder"), 0, 0); gl.addWidget(self.folder, 0, 1); gl.addWidget(browse, 0, 2)
-        gl.addWidget(QLabel("Dish"), 1, 0); gl.addWidget(self.plate, 1, 1)
+        gl.addWidget(QLabel("Dish"), 1, 0)
+        dish = QHBoxLayout(); dish.addWidget(self.plate, 1); dish.addWidget(self.plate.hint)
+        gl.addLayout(dish, 1, 1)
         opt = QHBoxLayout(); opt.addWidget(QLabel("Engine")); opt.addWidget(self.mode)
         opt.addWidget(self.watershed); opt.addStretch()
         gl.addLayout(opt, 2, 1)
