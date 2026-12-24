@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
                                QPushButton, QFileDialog, QMessageBox)
 
-from app import fiji_match
+from app import fiji_match, messages
 from app.agreement import _signed as _sg          # '+0.000', never '-0.000' (CT-R3 F7)
 from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView
 
@@ -56,6 +56,7 @@ class FijiCompareDialog(QDialog):
         # CT-R3 F9: a failed second file must be said: the previous result stays on screen
         self.fail_note = QLabel(""); self.fail_note.setWordWrap(True); self.fail_note.setVisible(False)
         self.fail_note.setStyleSheet("color:#b91c1c;font-weight:600")
+        self.fail_note.setTextFormat(Qt.PlainText)      # it names a file (L12 SEC-S14)
         lay.addWidget(self.fail_note)
         self.summary = QLabel(""); self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.RichText)
@@ -86,14 +87,28 @@ class FijiCompareDialog(QDialog):
         try:
             fiji_df = fiji_match.load_fiji_results(path)
         except Exception as e:
-            self._failed(path, str(e))
-            QMessageBox.warning(self, "Couldn't read that CSV", str(e))
+            # fiji_match's own sentences are written for the user; anything else (a damaged file,
+            # a spreadsheet) gets a sentence here and its text behind "Show Details…" (L12)
+            if type(e) is ValueError:
+                text, details = str(e), ""
+            else:
+                text = ("it is not a readable Results table. In Fiji, choose File › Save As in the "
+                        "Results window, save it as .csv and choose that file.")
+                details = messages.exception_text(e)
+            self._failed(path, text)
+            if details:
+                text = "Could not use %s: %s" % (os.path.basename(path), text)
+            messages.show_error(self, "Couldn't read that table", text, details)
             return
         try:
             res = fiji_match.match(self.app_df, fiji_df, align=self.align.currentData())
         except Exception as e:
-            self._failed(path, str(e))
-            QMessageBox.critical(self, "Match failed", str(e))
+            text = ("its rows could not be paired with the app's plaques because of an unexpected "
+                    "error. Check that it is the Results table of this plate, or try the other choice "
+                    "for how you opened it in Fiji.")
+            self._failed(path, text)
+            messages.show_error(self, "Match failed", "Could not use %s: %s" % (os.path.basename(path), text),
+                                messages.exception_text(e))
             return
         self.fail_note.setVisible(False); self.fail_note.clear()
         self.result = res
@@ -165,5 +180,9 @@ class FijiCompareDialog(QDialog):
         path, _ = QFileDialog.getSaveFileName(self, "Save paired CSV", "app_vs_fiji.csv", "CSV (*.csv)")
         if not path:
             return
-        self.result["paired"].to_csv(path, index=False)
-        QMessageBox.information(self, "Saved", f"Paired comparison saved to:\n{path}")
+        try:
+            self.result["paired"].to_csv(path, index=False)
+        except Exception as e:                          # noqa: BLE001
+            messages.show_error(self, "Not saved", *messages.save_error(e, "the paired table", path))
+            return
+        QMessageBox.information(self, "Saved", messages.plain(f"Paired comparison saved to:\n{path}"))

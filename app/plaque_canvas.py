@@ -165,7 +165,7 @@ class _Toolbar(QWidget):
 
 import plaque_gui as pgui
 import scalebar as sbmod
-from app import engine_api
+from app import engine_api, messages
 
 TOOL_SELECT = "select"
 TOOL_ADD = "add"
@@ -1868,17 +1868,28 @@ class PlaqueCanvas(QWidget):
 
     # ---- exports ----------------------------------------------------------- #
     def _ask_path(self, title, default_name, flt):
-        os.makedirs(self.out_dir, exist_ok=True)
-        path, _ = QFileDialog.getSaveFileName(self, title, os.path.join(self.out_dir, default_name), flt)
+        try:
+            os.makedirs(self.out_dir, exist_ok=True)
+            start = os.path.join(self.out_dir, default_name)
+        except OSError:                 # a read-only photo folder: the user can still pick another
+            start = default_name
+        path, _ = QFileDialog.getSaveFileName(self, title, start, flt)
         return path or None
 
     def _info(self, title, text):
         try:
             inst = QApplication.instance()
             if inst is not None and inst.platformName() != "offscreen":
-                QMessageBox.information(self, title, text)
+                QMessageBox.information(self, title, messages.plain(text))
         except Exception:
             pass
+
+    def _not_saved(self, exc, what, path):
+        """A file that could not be written: one sentence here and in a box, whose "Show Details…"
+        has the technical text (L12)."""
+        self._update_hint("could not save %s as %s: %s" % (what, os.path.basename(path),
+                                                           messages.save_cause(exc)[0]))
+        messages.show_error(self, "Not saved", *messages.save_error(exc, what, path))
 
     def _open_folder(self, path):
         """Reveal the output folder in the OS file manager (skipped when headless)."""
@@ -1908,8 +1919,7 @@ class PlaqueCanvas(QWidget):
         try:
             out = writer(path)
         except Exception as e:                          # noqa: BLE001
-            self._update_hint("could not save the %s: %s" % (what, e))
-            self._info("Not saved", "The %s could not be saved to:\n\n%s\n\n%s" % (what, path, e))
+            self._not_saved(e, "the " + what, path)
             return None
         if os.path.abspath(out) != os.path.abspath(path):
             self._update_hint("'%s' is not a format this can write, so the %s was saved as %s"
@@ -1964,7 +1974,7 @@ class PlaqueCanvas(QWidget):
         try:
             df.to_csv(path, index=False)
         except Exception as e:                          # noqa: BLE001
-            self._update_hint("could not save the table: %s" % e)
+            self._not_saved(e, "the table", path)
             return None
         self._update_hint("saved %d rows → %s" % (len(df), os.path.basename(path)))
         self._info("CSV saved", "Saved %d plaque rows to:\n\n%s" % (len(df), path))
@@ -2005,7 +2015,7 @@ class PlaqueCanvas(QWidget):
             from plaque_stats import legend_key
             legend_key.save_key(key, path)
         except Exception as e:                          # noqa: BLE001
-            self._update_hint("could not save the legend key: %s" % e)
+            self._not_saved(e, "the legend key", path)
             return None
         self._update_hint("saved the legend key → %s" % os.path.basename(path))
         return path
@@ -2052,7 +2062,11 @@ class PlaqueCanvas(QWidget):
                                   f"{name}_plate.tif", "TIFF image (*.tif *.tiff)")
             if not path:
                 return None
-        info = plate_crop.save_plate_crop(self.orig_bgr, self.plate, self.ppm, path)
+        try:
+            info = plate_crop.save_plate_crop(self.orig_bgr, self.plate, self.ppm, path)
+        except Exception as e:                          # noqa: BLE001
+            self._not_saved(e, "the cropped plate", path)
+            return None
         w, h = info["crop_px"]
         if info["mm_per_px"]:
             cal = ("Calibrated: 1 px = %.5f mm (%.2f px/mm).\nFiji opens it already in mm — "
@@ -2077,9 +2091,8 @@ class PlaqueCanvas(QWidget):
             info = fiji_export.save_bundle(self._plaques, self.orig_bgr, self.plate, self.ppm,
                                            self.lawn_gray, dest, name, published=self._pub(),
                                            key_on_figure=bool(self.key_on_figure))
-        except Exception as e:
-            self._update_hint("the Fiji bundle could not be written: %s" % e)
-            self._info("Fiji bundle failed", str(e))
+        except Exception as e:                          # noqa: BLE001
+            self._not_saved(e, "the Fiji bundle", dest)
             return None
         cal = "" if info["calibrated"] else (
             "\n\nNote: no dish was detected, so the crop is NOT calibrated — set the scale in "
@@ -2118,10 +2131,14 @@ class PlaqueCanvas(QWidget):
                 "dish_diam_px": (self.plate or {}).get("diam_px"),
                 "dish_center_px": (self.plate or {}).get("center"),
                 "schema": "plaque-groundtruth-v1"}
-        with open(path, "w") as fh:
-            json.dump({"meta": meta, "plaques": recs}, fh, indent=2)
         csv_path = os.path.splitext(path)[0] + ".csv"
-        pd.DataFrame(recs).to_csv(csv_path, index=False)
+        try:
+            with open(path, "w") as fh:
+                json.dump({"meta": meta, "plaques": recs}, fh, indent=2)
+            pd.DataFrame(recs).to_csv(csv_path, index=False)
+        except Exception as e:                          # noqa: BLE001
+            self._not_saved(e, "the labels", path)
+            return None
         # Also file a copy + metadata into the persistent training-data store, so labels accumulate
         # into a dataset for retraining. It never blocks the export, but a failure is SAID (L12
         # ROB-F17: it used to be swallowed, and the user believed the store was growing).

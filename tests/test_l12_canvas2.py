@@ -54,7 +54,7 @@ def boxes(monkeypatch, tmp_path):
             lambda *a, _n=name, **k: seen.append((_n, a[1], a[2])) or QMessageBox.Ok))
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Discard))
     monkeypatch.setattr(QMessageBox, "open", lambda self: seen.append(
-        ("details", self.windowTitle(), self.text(), self.detailedText())))
+        ("details", self.text(), self.detailedText())))       # (macOS shows no title on a box)
     return seen
 
 
@@ -280,3 +280,107 @@ def test_u4_the_editor_builds_its_more_menu_with_or_without_the_adapter_in_ui(
     assert len(ed.selected) == len(ed.plaques) > 0
     acts["Deselect all"].trigger()
     assert not ed.selected
+
+
+# =========================================================================== plain messages
+def _boom(exc):
+    def raiser(*a, **k):
+        raise exc
+    return raiser
+
+
+SAVES = {   # what fails, how it is saved, its words
+    "figure": (("plaque_gui.write_figure",), lambda ed, p: ed.export_figure(p), "the annotated figure"),
+    "side by side": (("plaque_gui.write_figure",), lambda ed, p: ed.export_comparison(p), "the side-by-side figure"),
+    "input": (("plaque_gui.write_figure",), lambda ed, p: ed.export_input(p), "the input image"),
+    "table": (("pandas.DataFrame.to_csv",), lambda ed, p: ed.export_csv(p), "the table"),
+    "key": (("plaque_stats.legend_key.save_key",), lambda ed, p: ed.export_legend_key(p), "the legend key"),
+    "crop": (("plate_crop.save_plate_crop",), lambda ed, p: ed.export_plate_crop(p), "the cropped plate"),
+    "bundle": (("app.fiji_export.save_bundle",), lambda ed, p: ed.export_fiji_bundle(p), "the Fiji bundle"),
+    "labels": (("pandas.DataFrame.to_csv",), lambda ed, p: ed.export_groundtruth(p), "the labels"),
+}
+
+
+@pytest.mark.parametrize("exc,why,do", [
+    (PermissionError(13, "Permission denied", "/secret/x"),
+     "the app may not write there, or the file is open in another program",
+     "Close that program or choose another folder, then save it again."),
+    (OSError(28, "No space left on device"), "there is no room left there (disk full)",
+     "Free some space or choose another folder, then save it again."),
+    (ZeroDivisionError("float division by zero"), "an unexpected error",
+     "Try another folder or format; if it happens again, report it with the details below.")])
+@pytest.mark.parametrize("what", list(SAVES))
+def test_a_failed_save_is_one_sentence_with_the_technical_text_behind_details(
+        tab, boxes, tmp_path, monkeypatch, what, exc, why, do):
+    import plate_crop                                              # noqa: F401 -- patched by name
+    import plaque_stats.legend_key                                 # noqa: F401
+    targets, save, words = SAVES[what]
+    for t in targets:
+        monkeypatch.setattr(t, _boom(exc))
+    assert save(tab.editor, str(tmp_path / "x.png")) is None
+    (kind, text, details), = boxes
+    assert kind == "details"
+    assert text == "Could not save %s as x.png: %s. %s" % (words, why, do)
+    assert str(exc) in details and "Traceback" in details
+    assert tab.editor.hint.text().startswith("could not save %s as x.png: %s" % (words, why))
+    assert "Errno" not in tab.editor.hint.text()
+
+
+def test_the_save_dialog_still_opens_when_the_photo_folder_is_read_only(tab, monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: asked.append(a[2]) or ("", "")))
+    monkeypatch.setattr(plaque_canvas.os, "makedirs", _boom(PermissionError(13, "Permission denied")))
+    assert tab.editor.export_figure() is None and asked == ["figure_P.png"]
+
+
+@pytest.fixture
+def fiji(qtbot, monkeypatch):
+    import pandas as pd
+    from app import fiji_dialog
+    df = pd.DataFrame({"INDEX": [1, 2, 3], "X": [1.0, 5.0, 9.0], "Y": [1.0, 6.0, 2.0], "DIAMETER": [1.0, 1.2, 0.9]})
+    dlg = fiji_dialog.FijiCompareDialog(df)
+    qtbot.addWidget(dlg)
+
+    def choose(path, content):
+        path.write_bytes(content)
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (str(path), "")))
+        dlg._choose()
+    dlg.choose = choose
+    return dlg
+
+
+GOOD = b" ,Area,X,Y\n1,0.785,1,1\n2,1.13,5,6\n3,0.636,9,2\n"
+
+
+@pytest.mark.parametrize("content", [b"", bytes(range(256)) * 20])
+def test_a_file_that_is_no_fiji_table_is_said_in_plain_words(fiji, boxes, tmp_path, content):
+    fiji.choose(tmp_path / "<b>x.csv", content)
+    text = ("Could not use <b>x.csv: it is not a readable Results table. In Fiji, choose File › Save As "
+            "in the Results window, save it as .csv and choose that file.")
+    (kind, said, details), = boxes
+    assert (kind, said) == ("details", text) and "Traceback" in details
+    assert fiji.fail_note.text() == text and fiji.fail_note.textFormat() == Qt.PlainText
+
+
+def test_fiji_messages_written_for_the_user_are_shown_as_they_are(fiji, boxes, tmp_path):
+    fiji.choose(tmp_path / "x.csv", b"X,Y,Area\n")
+    assert boxes == [("critical", "Couldn't read that table", "No usable rows (X/Y) found in the Fiji table.")]
+
+
+def test_fiji_a_failed_match_and_a_failed_save_are_plain(fiji, boxes, tmp_path, monkeypatch):
+    from app import fiji_match
+    with monkeypatch.context() as m:
+        m.setattr(fiji_match, "match", _boom(IndexError("index 3 is out of bounds")))
+        fiji.choose(tmp_path / "x.csv", GOOD)
+    kind, said, details = boxes.pop()
+    assert kind == "details" and "out of bounds" in details
+    assert said.startswith("Could not use x.csv: its rows could not be paired") and "out of bounds" not in said
+    fiji.choose(tmp_path / "x.csv", GOOD)
+    assert fiji.save_btn.isEnabled() and not boxes
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(tmp_path / "gone" / "p.csv"), "")))
+    fiji._save()                                             # it used to raise with nothing said
+    kind, said, details = boxes.pop()
+    assert kind == "details" and "Traceback" in details
+    assert said.startswith("Could not save the paired table as p.csv: ") and not boxes
