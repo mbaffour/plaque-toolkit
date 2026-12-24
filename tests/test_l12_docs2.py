@@ -184,3 +184,17 @@ def test_upgrading_page_is_linked_and_matches_the_changelog():
     assert "No measured value changes" in page and "No measured value changes" in _read("CHANGELOG.md")
     assert "Re-run it" in page and not re.search(r"\b(SEC|UX|UXA|ROB|SCI|ACC|DOC|SP)-", page)
     assert "N_PLATES_SIZED_" in _read("compile_excel.py")
+
+
+def test_screenshots_can_be_regenerated():
+    """Every picture in docs/atlas_img is written by docs/make_screenshots.py, at full width."""
+    import struct
+    script = _read("docs/make_screenshots.py")
+    for path in glob.glob(os.path.join(ROOT, "docs", "atlas_img", "*.png")):
+        name = os.path.basename(path)
+        assert '"%s"' % name in script, name
+        with open(path, "rb") as fh:
+            width = struct.unpack(">I", fh.read(24)[16:20])[0]
+        assert width == {"editor.png": 1013, "results_table.png": 640,
+                         "summary_card.png": 673}.get(name, 1750), name
+    assert "settings=" not in script                 # nobody's remembered settings are read
