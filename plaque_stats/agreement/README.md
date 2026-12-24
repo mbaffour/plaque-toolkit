@@ -32,6 +32,8 @@ Columns are **auto‑detected** (names containing *tool/toolkit/auto/precise* vs
 *manual/fiji/imagej/hand/reference*) or given with `--tool` / `--manual`.
 
 ## Run it
+- **In the browser** (`app_py.py`): upload a file (up to 20 MB), or paste two columns into the text
+  box (tool, then reference, one plaque per line) and click **Use pasted values**.
 - **Double‑click** [`Run Agreement (tool vs manual).bat`](Run%20Agreement%20(tool%20vs%20manual).bat)
   — drop your CSV on it, or run it to use the bundled example.
 - **Command line:**

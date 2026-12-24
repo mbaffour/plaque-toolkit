@@ -122,3 +122,56 @@ def test_flags_of_a_one_tool_document_belong_to_that_tool():
                          ("### `heic_to_tiff.py`", "heic_to_tiff.py")):
         section = re.split(r"\n##", guide.split(head, 1)[1])[0]
         assert sorted(_quoted_flags(section) - _flags(source)) == [], head
+
+
+# ---- what a user needs to know (item 2): quoted words and numbers come from the code ---------- #
+def test_new_behaviour_is_documented_with_the_codes_own_words():
+    guide = _plain("docs/USER_GUIDE.md")
+    qc, ui, study = _read("plaque_qc.py"), _read("app/ui.py"), _read("app/study_tab.py")
+    ratio, extra = re.search(r"SMALL_CHECK_RATIO, SMALL_CHECK_MIN_EXTRA = ([\d.]+), (\d+)", qc).groups()
+    assert float(ratio) == 2 and "at least twice as many plaques, and %s or more extra" % extra in guide
+    assert "more is not always better" in qc and "more is not always better" in guide
+    for words, src in (("Cancel", ui), ("Reset to defaults", ui), ("Using your settings from last time", ui),
+                       ("Choose another folder", ui), ("Single column (85 mm)", study),
+                       ("Double column (174 mm)", study), ("Per plaque", study), ("Try the example", study),
+                       ("stale_", _read("app/batch_measure.py"))):
+        assert words in src and words in guide, words
+    assert "p-values that are too small" in guide and "--workers 1" in guide
+    lo, hi = re.search(r"USUAL_MM = \(([\d.]+), ([\d.]+)\)", _read("app/widgets.py")).groups()
+    assert "outside %d to %d mm" % (float(lo), float(hi)) in guide
+    web = _read("webapp/app.py")
+    assert "30 MB or 60 megapixels" in guide
+    assert "MAX_UPLOAD_MB = 30\n" in web and "MAX_MEGAPIXELS = 60\n" in web
+    for rel in ("plaque_stats/app_py.py", "plaque_stats/agreement/app_py.py"):
+        assert re.search(r"(?m)^MAX_UPLOAD_MB = 20\b", _read(rel))
+    assert "over 20 MB" in guide
+
+
+def test_exit_code_table_matches_the_programs():
+    """Runs the cheap cases; the table in the guide must give the same codes."""
+    import subprocess
+    import sys
+    import tempfile
+    guide = _read("docs/USER_GUIDE.md").split("## 6b. Exit codes", 1)[1].split("\n## ", 1)[0]
+    with tempfile.TemporaryDirectory() as tmp:
+        def code(script, *args):
+            return subprocess.run([sys.executable, "-B", os.path.join(ROOT, script)] + list(args), cwd=tmp,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        assert code("plaque_size_tool.py") == 2
+        assert code("plaque_size_tool.py", "-d", "missing") == 1
+        assert code("plaque_turbidity.py") == 2
+        assert code("plaque_turbidity.py", "-d", tmp) == 1
+        assert code("summarize_plates.py", "-o", "missing") == 1
+        with open(os.path.join(tmp, "x.tif"), "w") as fh:
+            fh.write("junk")
+        assert code("plaque_turbidity.py", "-d", tmp, "-o", "out") == 0
+        assert os.path.isfile(os.path.join(tmp, "out", "errors.csv"))
+    assert "some images failed | **0**" in guide and "| 2 |" in guide and "| 1 |" in guide
+
+
+def test_weights_advice_matches_the_check():
+    src = _read("precise/weights_check.py")
+    assert "it is not the file shipped with the toolkit" in src and "PLAQSEG_WEIGHTS" in src
+    for rel in ("docs/USER_GUIDE.md", "docs/TRAINING_AND_MODELS.md"):
+        assert "PLAQSEG_WEIGHTS" in _read(rel), rel
+    assert "MANIFEST" in _read("docs/TRAINING_AND_MODELS.md")

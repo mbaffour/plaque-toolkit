@@ -94,6 +94,8 @@ For each run (both tools produce the same things):
 (default `png,svg,pdf`). SVG and PDF keep text as real, editable text**, so in **Inkscape / Illustrator**
 you can select and change any colour, label, number or font. (Add `tiff` for a 300‑dpi LZW raster.)
 - **`omnibus_test_<metric>.csv`** — the overall test.
+- In the CSVs, a name that starts with `=`, `+`, `-` or `@` is written with a leading apostrophe
+  (`+phage` becomes `'+phage`), so a spreadsheet does not run it as a formula. Numbers are unchanged.
 - **`<figure>_legend_key.<fmt>`, `<figure>_legend_text.txt`** — the legend key and legend text.
 - **Statistics** — an omnibus test + pairwise post‑hoc (see §4), with effect sizes.
 - **`report.md`** — a plain‑language summary **and a paste‑ready Methods/Results sentence**.
@@ -187,7 +189,7 @@ default the figure is unchanged from 1.2.0 (byte-identical SVG). See the toolkit
 A **web app (HTML in your browser)** that **imports `plaque_stats.py` directly** — the same
 `plot_violin` / `group_summary` / `run_stats` functions the CLI uses — so the figure and every
 statistic are **identical** (no re‑implementation). Same controls as the R app, plus the descriptive
-+ pairwise tables and PNG/SVG/PDF downloads.
++ pairwise tables and PNG/SVG/PDF downloads. It reads uploaded files up to 20 MB.
 
 ```bash
 pip install shiny openpyxl                 # once (plus the requirements above)
