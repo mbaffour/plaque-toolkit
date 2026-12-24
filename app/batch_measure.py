@@ -305,6 +305,39 @@ def output_names(images):
     return names
 
 
+# ---- an image's own folder ------------------------------------------------------------ #
+def _own_files(perimg, name, path):
+    """The files in ``perimg`` that Batch (or its engine) names for this image and that exist
+    now; anything else in the folder is not ours to touch."""
+    if not os.path.isdir(perimg):
+        return []
+    stem = os.path.splitext(os.path.basename(path))[0]
+    ours = ["data-green-%s.csv" % name, "out_%s_legend_text.txt" % name,
+            "%s_plate.tif" % name, "%s_plate.fiji.txt" % name,
+            "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem]
+    ours += [pattern % (name, ext) for ext in IMAGE_EXTS
+             for pattern in ("out_%s%s", "out_%s_legend_key%s")]
+    ours = {f.lower() for f in ours}
+    return [f for f in os.listdir(perimg) if f.lower() in ours]
+
+
+def _set_aside(perimg, name, path):
+    """Rename an image's result files to stale_<file>, so that whatever is left under a result's
+    own name was written by this run (L12 batch2: a failed plate kept an earlier run's CSV)."""
+    for f in _own_files(perimg, name, path):
+        os.replace(os.path.join(perimg, f), os.path.join(perimg, "stale_" + f))
+
+
+def _drop_replaced(perimg, name, path):
+    """After a plate succeeded: remove each stale_ file that has been written afresh. One that
+    was not (a crop not asked for this time, the key of a plate now without plaques) stays,
+    under the stale_ name."""
+    for f in _own_files(perimg, name, path):
+        old = os.path.join(perimg, "stale_" + f)
+        if os.path.exists(old):
+            os.remove(old)
+
+
 # ---- one plate (L12 SP-4) ------------------------------------------------------------- #
 # Top-level and fed plain values only, so a "spawn" worker process can import and run it; the
 # serial path calls the very same function.
@@ -321,6 +354,7 @@ def _measure_one(job):
     perimg = os.path.join(out_dir, name)
     out = {"name": name}
     try:
+        _set_aside(perimg, name, path)
         # ---- detect -------------------------------------------------- #
         if mode == "precise":
             det = engine_api.detect_precise(
@@ -440,6 +474,7 @@ def _measure_one(job):
         df.insert(0, "IMAGE", os.path.basename(path))
         out["df"] = df
         out["said"] = "%s: %d plaques" % (name, n_plaques)
+        _drop_replaced(perimg, name, path)
 
     except Exception as exc:  # one bad image must not abort the whole batch
         message = friendly_error(exc, path)
@@ -464,6 +499,10 @@ def _measure_one(job):
             "error": message,
         }
         out["said"] = message
+        try:                                 # what this attempt half-wrote is not a result
+            _set_aside(perimg, name, path)
+        except OSError as exc2:
+            print("  (could not mark the old files of %s: %s)" % (name, exc2))
     return out
 
 

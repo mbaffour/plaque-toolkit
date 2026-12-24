@@ -241,3 +241,36 @@ def test_an_unguarded_script_still_gets_one_correct_run(tmp_path):
     with open(os.path.join(out, "run_metadata.json")) as fh:
         meta = json.load(fh)
     assert meta["complete"] is True and not meta["previous_runs"]        # one run only
+
+
+# =========================================================================== item 3: stale files
+def test_a_failed_plate_leaves_no_file_that_looks_current(tmp_path):
+    import summarize_plates
+    folder, out = _folder(tmp_path, a__tif=SMALL, b__tif=SMALL), str(tmp_path / "o")
+    batch_measure.batch_measure(folder, out_dir=out, crops=True, workers=1)
+    good = sorted(os.listdir(os.path.join(out, "a")))
+    assert "data-green-a.csv" in good and "out_a.tif" in good and "a_plate.tif" in good
+    open(os.path.join(out, "a", "my notes.txt"), "w").write("mine")
+    with open(os.path.join(folder, "a.tif"), "w") as fh:
+        fh.write("x")
+    res = batch_measure.batch_measure(folder, out_dir=out, crops=True, workers=1)
+    assert [e["image"] for e in res["errors"]] == ["a.tif"]
+    # every file Batch named is set aside; a file it did not write is left alone
+    assert sorted(os.listdir(os.path.join(out, "a"))) == sorted(
+        ["stale_" + n for n in good] + ["my notes.txt"])
+    assert [plate for plate, _csv in summarize_plates._find_csvs(out, recursive=True)] == ["b"]
+    shutil.copy(SMALL, os.path.join(folder, "a.tif"))        # repaired: nothing stale stays
+    batch_measure.batch_measure(folder, out_dir=out, crops=True, workers=1)
+    assert sorted(os.listdir(os.path.join(out, "a"))) == sorted(good + ["my notes.txt"])
+
+
+def test_a_plate_that_now_has_no_plaques_keeps_no_earlier_legend_key(tmp_path):
+    folder, out = _folder(tmp_path, a__png=SMALL), str(tmp_path / "o")
+    batch_measure.batch_measure(folder, out_dir=out)
+    assert os.path.isfile(os.path.join(out, "a", "out_a_legend_key.png"))
+    shutil.copy(_blank(tmp_path), os.path.join(folder, "a.png"))
+    res = batch_measure.batch_measure(folder, out_dir=out)
+    assert res["errors"] == [] and res["keys"] == {}
+    assert sorted(os.listdir(os.path.join(out, "a"))) == [
+        "data-green-a.csv", "out_a.png",
+        "stale_out_a_legend_key.png", "stale_out_a_legend_text.txt"]
