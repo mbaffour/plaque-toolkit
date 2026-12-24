@@ -564,6 +564,7 @@ def test_save_paired_csv_adds_csv_only_when_needed_and_rounds(agreement_tab, tmp
 
 # =========================================================================== 6. DA-F22 Validate
 import json as _json   # noqa: E402
+import shutil          # noqa: E402
 
 PLAQUES = [(380, 380), (520, 400), (430, 540), (560, 550), (350, 500)]
 
@@ -572,6 +573,7 @@ def _label_folder(tmp_path, img):
     """A label folder: one good label file, one with a plaque lacking coordinates, one whose
     image is missing, and a non-label JSON (run_metadata)."""
     d = tmp_path / "labels"; d.mkdir()
+    img = shutil.copy(img, str(d))        # the photo sits beside its labels (L12 SEC-S1)
     mmpp = 90.0 / 760.0
     recs = [{"index": i + 1, "x_px": float(x), "y_px": float(y), "r_px": 26.0,
              "area_px": math.pi * 26 ** 2, "diam_mm": round(52 * mmpp, 3), "source": "auto",

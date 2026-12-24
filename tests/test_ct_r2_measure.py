@@ -386,7 +386,7 @@ def test_one_default_plaque_size_for_every_tab_and_table(qtbot, monkeypatch, neu
     r = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current", out_dir=str(tmp_path / "o"))
     assert seen[-1] == "small"
     assert json.load(open(os.path.join(r["out_dir"], "run_metadata.json")))["settings"]["plaque_size"] == "small"
-    lab = tmp_path / "labels_neutral_plate.json"
+    lab = folder / "labels_neutral_plate.json"
     lab.write_text(json.dumps({"meta": {"image_path": str(folder / "neutral_plate.tif")},
                                "plaques": [{"x_px": 380, "y_px": 380, "r_px": 26}]}))
     seen.clear()

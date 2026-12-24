@@ -154,7 +154,7 @@ def test_changing_the_constant_changes_every_tab_table_and_text(qtbot, dialogs, 
     assert seen[-1] == chosen
     assert json.load(open(os.path.join(r["out_dir"], "run_metadata.json")))["settings"]["plaque_size"] == chosen
     assert r["plaque_size"] == chosen
-    lab = tmp_path / "labels_neutral_plate.json"
+    lab = folder / "labels_neutral_plate.json"
     lab.write_text(json.dumps({"meta": {"image_path": str(folder / "neutral_plate.tif")},
                                "plaques": [{"x_px": 380, "y_px": 380, "r_px": 26}]}))
     seen.clear()

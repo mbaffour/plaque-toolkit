@@ -26,11 +26,55 @@ import json
 import os
 import re
 import shutil
+import sys
 
 SCHEMA = "plaque-groundtruth-v1"
 CATALOG_COLS = ["date", "label_id", "sample", "replicate", "image", "image_stored", "label_json",
                 "n_plaques", "n_manual", "mm_per_px", "source", "engine", "app_version",
                 "image_sha1", "notes"]
+
+
+# L12 SEC-S1: what a label file may name as its photo (the app's formats)
+IMAGE_EXTS = (".tif", ".tiff", ".jpg", ".jpeg", ".png", ".heic", ".heif", ".bmp")
+
+
+def file_name(path):
+    """The last part of a path written on any system ('C:\\a\\b.tif' and '/a/b.tif' -> 'b.tif');
+    "" when there is none."""
+    name = re.split(r"[/\\]", str(path or ""))[-1]
+    return "" if name in (".", "..") else name
+
+
+def _inside(path, folder):
+    real, base = os.path.realpath(path), os.path.realpath(folder)
+    return real.startswith(os.path.join(base, ""))
+
+
+def find_image(label_json_path, meta, search_dir=None):
+    """(photo path or None, refused name or None) for a label file.
+
+    L12 SEC-S1: a label file is data from anywhere, so the paths written in it are never followed.
+    Only the file NAME is used, and only for an image file that really lies in the label file's
+    own folder or in ``search_dir`` (the folder the user chose). The second value names a file
+    that exists where the label file points but outside those folders, so callers can say so."""
+    dirs = [os.path.dirname(os.path.abspath(label_json_path))]
+    if search_dir and os.path.isdir(search_dir):
+        dirs.append(os.path.abspath(search_dir))
+    name, recorded = file_name(meta.get("image")), str(meta.get("image_path") or "")
+    stem = os.path.splitext(name)[0]
+    names = [name] + [stem + ext for ext in IMAGE_EXTS if stem] + [file_name(recorded)]
+    for base in dirs:
+        for n in names:
+            if os.path.splitext(n)[1].lower() not in IMAGE_EXTS:
+                continue
+            cand = os.path.join(base, n)
+            if os.path.isfile(cand) and _inside(cand, base):
+                return cand, None
+    # a network path (UNC) is not even looked at: on Windows that alone contacts the server
+    if (os.path.isabs(recorded) and not recorded.startswith(("//", "\\\\"))
+            and os.path.isfile(recorded)):
+        return None, file_name(recorded)
+    return None, None
 
 
 def store_root():
@@ -80,8 +124,10 @@ def file_into_store(meta, plaques, image_path=None, *, source="app", engine=None
     os.makedirs(labels_dir, exist_ok=True)
     os.makedirs(imgs_dir, exist_ok=True)
 
-    img = image_path or meta.get("image_path") or meta.get("image")
-    stem = os.path.splitext(os.path.basename(meta.get("image") or img or "label"))[0]
+    # L12 SEC-S1: only the image the CALLER hands over is opened, never a path written in meta
+    img = image_path
+    name = file_name(meta.get("image") or img or meta.get("image_path")) or "label"
+    stem = os.path.splitext(name)[0]
     sample, rep = parse_sample_replicate(stem)
     now = _now()
     # stem + timestamp + a short digest of the labels themselves: two exports within one
@@ -105,8 +151,9 @@ def file_into_store(meta, plaques, image_path=None, *, source="app", engine=None
     full_meta = dict(meta)
     # The store is meant to be shared/retrained from: keep the image's name and digest,
     # not the absolute path (which carries the user's home folder / user name).
-    if full_meta.get("image_path"):
-        full_meta["image_path"] = os.path.basename(str(full_meta["image_path"]))
+    for k in ("image", "image_path"):
+        if full_meta.get(k):
+            full_meta[k] = file_name(full_meta[k])
     full_meta.update(schema=SCHEMA, label_id=label_id,
                      date=now.isoformat(timespec="seconds"),
                      sample=sample, replicate=rep, source=source, engine=engine,
@@ -128,7 +175,7 @@ def file_into_store(meta, plaques, image_path=None, *, source="app", engine=None
     # "small" = the detector's small-scale pass (CT-R1 detection D1), not a hand edit
     n_manual = sum(1 for p in plaques if str(p.get("source", "auto")) not in ("auto", "small", "split", "standard-relaxed"))
     row = {"date": full_meta["date"], "label_id": label_id, "sample": sample, "replicate": rep or "",
-           "image": os.path.basename(img) if img else "", "image_stored": image_stored,
+           "image": file_name(img), "image_stored": image_stored,
            "label_json": os.path.relpath(label_json, root).replace("\\", "/"),
            "n_plaques": len(plaques), "n_manual": n_manual,
            "mm_per_px": meta.get("mm_per_px"), "source": source, "engine": engine or "",
@@ -149,10 +196,10 @@ def ingest_label_file(path, *, source="import", notes="", copy_image=True, root=
         d = json.load(f)
     meta = d.get("meta", {})
     plaques = d.get("plaques", d.get("records", []))
-    img = meta.get("image_path")
-    if not (img and os.path.exists(img)):                                # try next to the json
-        cand = os.path.join(os.path.dirname(path), meta.get("image", ""))
-        img = cand if os.path.exists(cand) else None
+    img, refused = find_image(path, meta)                                # L12 SEC-S1
+    if refused:
+        print("%s: %s is outside the label file's folder, so it was not copied; the labels were "
+              "filed without the photo" % (os.path.basename(path), refused), file=sys.stderr)
     return file_into_store(meta, plaques, img, source=source, engine=meta.get("engine"),
                            app_version=meta.get("app_version"), notes=notes,
                            copy_image=copy_image, root=root)
