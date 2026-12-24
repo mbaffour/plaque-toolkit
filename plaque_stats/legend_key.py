@@ -88,6 +88,9 @@ SHIPPED_COLOUR_WORDS = {
     "#0072B2": "blue", "#E69F00": "orange", "#009E73": "bluish green", "#CC79A7": "reddish purple",
     "#56B4E9": "sky blue", "#D55E00": "vermillion", "#F0E442": "yellow", "#999999": "grey",
     "#000000": "black",
+    # the command-line overlay's plaque outline (plaque_size_tool.PLAQUE_BGR): pure green, which the
+    # nearest-name search would call "yellow-green" (L12 ROB-F18)
+    "#00FF00": "green",
     # plate palette (plaque_stats.REP_PALETTE)
     "#4C6E9C": "steel blue", "#E0A458": "light orange", "#6AAA64": "green", "#B65C5C": "muted red",
     "#8A78B0": "purple", "#4FA3A5": "teal", "#C77CB5": "pink", "#9A8C6B": "olive brown",
