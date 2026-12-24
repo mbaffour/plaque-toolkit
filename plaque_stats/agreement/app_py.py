@@ -363,34 +363,15 @@ def compute(df, tool, manual, convert=False):
     return s
 
 
-def icc_na_reason(s):
-    """CT-R2 N9: why the ICC interval is not available (never a bare 'n/a')."""
-    n, icc = s["n"], s.get("icc")
-    if n < ag.ICC_CI_MIN_N:
-        return "needs %d pairs" % ag.ICC_CI_MIN_N
-    if not ag._finite(icc):
-        return "the ICC itself could not be computed"
-    if icc >= 1.0:
-        return "agreement is perfect, so the interval has no width"
-    try:
-        if ag._icc_ms(s["fiji"], s["tool"])[2] <= 0:
-            return "the methods differ by a constant only, so there is no residual variance"
-        msr, _msc, mse = ag._icc_ms(s["fiji"], s["tool"])
-        if msr <= 1e-12 * mse:                                # L12 SCI-S3
-            return "every plaque has the same mean of the two methods, so the F interval is undefined"
-    except Exception:                                         # noqa: BLE001
-        pass
-    return "the interval cannot be computed when the methods differ by a very large offset"
-
-
 def icc_cell(s):
     """CT-R1 F17 / CT-R2 N9: the interval, or 'n/a (reason)' - below the interval's minimum n
-    and whenever the engine cannot compute one."""
+    and whenever the engine cannot compute one. The reason is the engine's (L12 V-web-2)."""
     lo, hi = s.get("icc_lo"), s.get("icc_hi")
     if ag._finite(lo) and ag._finite(hi):
         ci = "[%s to %s]" % (ag._plain(lo), ag._plain(hi))
     else:
-        ci = "[n/a (%s)]" % icc_na_reason(s)
+        ci = "[n/a (%s)]" % (ag.icc_interval_reason(s) if s["n"] < ag.ICC_CI_MIN_N
+                             else ag.icc_no_interval_text(s))
     # the engine's rule (CT-R2 N8): the grade is the grade of the INTERVAL, none without one
     grade = ag.icc_grade_interval(lo, hi)
     return "%.3f  %s  (%s)" % (s["icc"], ci, ("%s, graded on the interval" % grade) if grade

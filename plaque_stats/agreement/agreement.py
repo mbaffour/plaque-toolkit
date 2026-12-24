@@ -205,6 +205,18 @@ def _f_upper_quantile(p, d1, d2):
     return math.exp(0.5 * (lo + hi))
 
 
+def _icc_degenerate(ref, test):
+    """'' or why the data have no F interval: no residual variance, or no spread between the
+    plaques. Decided on the data, within rounding, so that float noise never yields an interval
+    of zero width (L12 V-web-2)."""
+    diff = [t - r for t, r in zip(test, ref)]
+    if _constant_difference(diff, test, ref):
+        return "the methods differ by a constant only, so there is no residual variance"
+    if _same_means([(t + r) / 2 for t, r in zip(test, ref)], list(ref) + list(test)):
+        return "every plaque has the same mean of the two methods, so the F interval is undefined"
+    return ""
+
+
 def icc_ci(tool, fiji, n_boot=None, seed=None):
     """95% CI of ICC(A,1) by the exact F interval of McGraw & Wong (1996), Table 7, case 2A
     (two-way, absolute agreement, single measure). CT-R1 SM-F15: replaces the percentile
@@ -216,7 +228,7 @@ def icc_ci(tool, fiji, n_boot=None, seed=None):
     ref, test = [float(v) for v in fiji], [float(v) for v in tool]
     msr, msc, mse = _icc_ms(ref, test)
     icc = icc_a1(ref, test)
-    if not _finite(icc) or icc >= 1.0 or mse <= 0:
+    if not _finite(icc) or icc >= 1.0 or mse <= 0 or _icc_degenerate(ref, test):
         return float("nan"), float("nan")
     from scipy import stats as _st
     a = k * icc / (n * (1 - icc))
@@ -229,7 +241,34 @@ def icc_ci(tool, fiji, n_boot=None, seed=None):
     fu = _f_upper_quantile(0.025, v, n - 1)
     lo = n * (msr - fl * mse) / (fl * (k * msc + (k * n - k - n) * mse) + n * msr)
     hi = n * (fu * msr - mse) / (k * msc + (k * n - k - n) * mse + n * fu * msr)
+    if _finite(lo) and _finite(hi) and abs(hi - lo) <= 1e-15 * max(1.0, abs(lo)):
+        return float("nan"), float("nan")        # L12 V-web-2: no width is no interval
     return float(lo), float(hi)
+
+
+def icc_interval_reason(s):
+    """'' when the ICC has a 95% interval, else why it has none (the one wording of the sentence,
+    the tables and the command line)."""
+    if _finite(s.get("icc_lo")) and _finite(s.get("icc_hi")):
+        return ""
+    if s["n"] < ICC_CI_MIN_N:
+        return "needs %d pairs" % ICC_CI_MIN_N
+    icc = s.get("icc")
+    if not _finite(icc):
+        return "the ICC itself could not be computed"
+    if icc >= 1.0:
+        return "agreement is perfect, so the interval has no width"
+    why = _icc_degenerate(s["fiji"], s["tool"]) if "tool" in s and "fiji" in s else ""
+    return why or "the interval cannot be computed when the methods differ by a very large offset"
+
+
+def icc_no_interval_text(s):
+    """'no interval could be estimated: ...', with the note on values outside -1 to 1."""
+    out = "no interval could be estimated: %s" % icc_interval_reason(s)
+    icc = s.get("icc")
+    if _finite(icc) and (icc < -1 or icc > 1):
+        out += "; ANOVA-based values can fall outside -1 to 1"
+    return out
 
 
 def _ba_slope(avg, diff):
@@ -240,7 +279,7 @@ def _ba_slope(avg, diff):
         return float("nan"), float("nan")
     mx, my = _mean(avg), _mean(diff)
     sxx = sum((a - mx) ** 2 for a in avg)
-    if sxx == 0:
+    if _same_means(avg, list(avg) + list(diff)):
         return float("nan"), float("nan")
     slope = sum((a - mx) * (d - my) for a, d in zip(avg, diff)) / sxx
     intercept = my - slope * mx
@@ -301,6 +340,12 @@ def limits_flat(s):
         s["loa_hi"] - s["loa_lo"], list(s.get("tool", [])) + list(s.get("fiji", [])))
 
 
+def _same_means(avg, data):
+    """L12 V-web-2: every pair has the same mean of the two methods (exactly, or but for rounding):
+    no spread of sizes, so no interval for the ICC and no Bland-Altman slope."""
+    return _is_zero(max(avg) - min(avg), data)
+
+
 def check_pairs(tool, fiji):
     """Plain-language refusal BEFORE any statistic is computed (CT-R1 SM-F17): too few pairs,
     unequal lengths, non-numbers, identical columns, or a column with no spread."""
@@ -313,11 +358,11 @@ def check_pairs(tool, fiji):
         for i, v in enumerate(seq, start=1):
             if not _finite(v):
                 raise ValueError("Value %d of the %s column is not a number (%r)." % (i, name, v))
-    if all(float(a) == float(b) for a, b in zip(tool, fiji)):
+    if all(_is_zero(float(a) - float(b), [float(a), float(b)]) for a, b in zip(tool, fiji)):
         raise ValueError("The two columns are identical (every difference is 0), so there is "
                          "nothing to compare. Check that the two columns hold the two methods.")
     for name, seq in (("tool", tool), ("reference", fiji)):
-        if max(seq) == min(seq):
+        if _is_zero(max(seq) - min(seq), seq):
             raise ValueError("Every %s value is the same (%g), so r and the ICC cannot be "
                              "computed. Agreement needs plaques of different sizes." % (name, seq[0]))
 
@@ -619,6 +664,8 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
                 out += " (ANOVA-based limits can fall outside -1 to 1)"
         else:
             out += ", with an intraclass correlation coefficient ICC(A,1) = %s" % _plain(icc)
+            if "icc_lo" in s and n >= ICC_CI_MIN_N:          # L12 V-web-2: say why
+                out += " (%s)" % icc_no_interval_text(s)
         if _finite(s.get("ccc")):
             out += ", and Lin's concordance correlation CCC = %s" % _plain(s["ccc"])
     out += "."
@@ -671,6 +718,11 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
             if avg and min(avg) > 0 and max(avg) / min(avg) < NARROW_RANGE:
                 out += (" The sizes span a narrow range (%s to %s %s), so a proportional bias could "
                         "not be seen." % (_plain(min(avg)), _plain(max(avg)), unit))
+    avg = s.get("avg")
+    if avg and not _finite(bs) and not s.get("constant_difference") \
+            and _same_means(avg, list(avg) + list(s.get("diff") or [])):
+        out += (" A proportional bias could not be tested: every plaque has the same mean of the "
+                "two methods.")
     if _finite(icc) and icc < 0.5:
         out += (" These two methods therefore cannot be used interchangeably for "
                 "individual %s; a similar group MEAN does not imply agreement, and any "
@@ -933,7 +985,7 @@ def save_key_files(fig, base, formats=("png",), dpi=300):
 def _icc_ci_text(s):
     if _finite(s.get("icc_lo")) and _finite(s.get("icc_hi")):
         return "95%% CI %s to %s, McGraw & Wong F interval" % (_plain(s["icc_lo"]), _plain(s["icc_hi"]))
-    return "n too small for an interval" if s["n"] < ICC_CI_MIN_N else "CI undefined"
+    return "n too small for an interval" if s["n"] < ICC_CI_MIN_N else icc_no_interval_text(s)
 
 
 def area_to_diameter(vals):

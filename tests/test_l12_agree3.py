@@ -206,3 +206,174 @@ def test_v1_desktop_tab_key(tab, tmp_path):
     out = tab._save_key(str(tmp_path / "k.svg"))
     svg = open(out, encoding="utf-8").read()
     assert "outside" not in svg and "mean bias = both 95% limits of agreement" in svg
+
+
+# =========================================================================== 2. V-web-2
+REV6 = ([6, 5, 4, 3, 2, 1], [1, 2, 3, 4, 5, 6])                                    # means exactly equal
+REV01 = ([0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1], [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7])  # equal but for noise
+OUTSIDE = "ANOVA-based values can fall outside -1 to 1"
+SAME_MEAN = "no interval could be estimated: every plaque has the same mean of the two methods"
+
+
+@BOTH
+@pytest.mark.parametrize("data,icc", [(REV6, "-1.500"), (REV01, "-1.400")], ids=["1..6", "0.1..0.7"])
+@pytest.mark.parametrize("scale", [1.0, 1e-6, 1e6])
+def test_v2_reversed_data_exact_or_noisy_is_handled_alike(mod, data, icc, scale):
+    s = mod.full_stats([v * scale for v in data[0]], [v * scale for v in data[1]])
+    assert math.isnan(s["icc_lo"]) and math.isnan(s["icc_hi"])
+    assert math.isnan(s["ba_slope"]) and math.isnan(s["ba_slope_p"])
+    sent = mod.report_sentence(s)
+    assert "ICC(A,1) = %s (%s, so the F interval is undefined; %s), and Lin's" % (icc, SAME_MEAN, OUTSIDE) in sent
+    assert sent.count(OUTSIDE) == 1
+    assert "95% CI " not in sent.split("Bland-Altman")[0] and "graded on the interval" not in sent
+    assert "A proportional bias could not be tested: every plaque has the same mean of the two methods." in sent
+    for wrong in ("Bland-Altman slope", "narrow range", "no evidence of a proportional bias", "nan"):
+        assert wrong not in sent
+
+
+def test_v2_web_and_command_line_say_the_same(tmp_path, capsys):
+    s = ag.full_stats(*REV01)
+    cell = B.icc_cell(s)
+    assert SAME_MEAN in cell and OUTSIDE in cell and "-1.400 to" not in cell and "n/a (" in cell
+    rows = dict(B.report_rows(s, "mm"))
+    assert rows["proportional bias (difference ~ mean)"] == "slope n/a, p not testable"
+    p = tmp_path / "rev.csv"
+    p.write_text("toolkit_mm,fiji_mm\n" + "".join("%r,%r\n" % r for r in zip(*REV01)))
+    ag.main([str(p), "--out", str(tmp_path / "out"), "--formats", "png"])
+    md = (tmp_path / "out" / "agreement_report_diameters.md").read_text(encoding="utf-8")
+    assert "| ICC(A,1) | -1.400 (%s" % SAME_MEAN in md and "CI undefined" not in md
+    assert SAME_MEAN in capsys.readouterr().out
+
+
+@BOTH
+def test_v2_a_constant_offset_says_why_there_is_no_interval(mod):
+    s = mod.full_stats(OFF_T, OFF_M)
+    assert math.isnan(s["icc_lo"])
+    sent = mod.report_sentence(s)
+    assert "(no interval could be estimated: the methods differ by a constant only" in sent
+    assert OUTSIDE not in sent and "could not be tested" not in sent
+
+
+@BOTH
+def test_v2_float_noise_is_identical_or_constant_columns(mod):
+    a = [0.1 + 0.2, 0.7, 1.1]
+    with pytest.raises(ValueError, match="identical"):
+        mod.full_stats(a, [0.3, 0.7, 1.1])
+    with pytest.raises(ValueError, match="Every tool value is the same"):
+        mod.full_stats([0.3, 0.1 + 0.2, 0.3], [1.0, 2.0, 3.0])
+
+
+@BOTH
+def test_v2_a_tiny_real_spread_of_the_means_is_still_tested(mod):
+    f = np.linspace(0.1, 0.7, 7)
+    t = 0.8 - f + np.linspace(0, 1e-5, 7)            # the means differ, by very little
+    s = mod.full_stats(list(t), list(f))
+    assert math.isfinite(s["ba_slope"]) and math.isfinite(s["icc_lo"])
+    assert "Bland-Altman slope" in mod.report_sentence(s)
+
+
+# =========================================================================== 3. V-web-3, V-web-8
+MISSING = ["NA", "N/A", "NaN", "na", "n/a", "null", "NULL", "-", ""]
+GOOD_T = [1.1, 1.5, 2.2, 2.6, 3.0]
+GOOD_F = [1.0, 1.6, 2.0, 2.4, 3.3]
+
+
+def _write(tmp_path, rows, header="toolkit_mm,fiji_mm", name="m.csv"):
+    p = tmp_path / name
+    p.write_text(header + "\n" + "".join(r + "\n" for r in rows))
+    return str(p)
+
+
+def _rows(bad):
+    rows = ["%s,%s" % p for p in zip(GOOD_T, GOOD_F)]
+    return ["%s,1.2" % bad] + rows + ["1.3,%s" % bad]       # first and last line too
+
+
+@pytest.mark.parametrize("bad", MISSING)
+def test_v3_a_missing_value_text_is_dropped_and_counted_in_files(tmp_path, capsys, bad):
+    p = _write(tmp_path, _rows(bad))
+    df, _note = B.read_paired(p)
+    t, m, n_rows, n_drop = ag.pair_values(df, "toolkit_mm", "fiji_mm")
+    assert (t, m, n_rows, n_drop) == (GOOD_T, GOOD_F, 7, 2)
+    ag.main([p, "--out", str(tmp_path / "out"), "--formats", "png"])
+    assert "2 of 7 rows dropped: a value missing or not a number." in capsys.readouterr().out
+    s = B.compute(df, "toolkit_mm", "fiji_mm")
+    assert (s["n"], s["_dropped"]) == (5, 2)
+
+
+def test_v3_decimal_commas_with_missing_texts(tmp_path):
+    p = _write(tmp_path, ["1,1;1,0", "NA;1,2", "1,5;1,6", "2,2;-", "2,6;2,4", "-1,0;2,0"],
+               header="toolkit_mm;fiji_mm")
+    df, _ = ag.read_paired(p)
+    assert ag.pair_values(df, "toolkit_mm", "fiji_mm")[0] == [1.1, 1.5, 2.6, -1.0]   # -1,0 is a number
+
+
+@pytest.mark.parametrize("cells", [["1.1", "abc", "2.2", "2.6", "3.0"],          # mostly numbers
+                                   ["1.1", "abc", "high", "low", "none"]],        # mostly text
+                         ids=["one-word", "mostly-text"])
+def test_v3_a_column_with_words_is_refused_naming_the_first_line(tmp_path, cells):
+    p = tmp_path / "w.csv"
+    p.write_text("# a comment\ntoolkit_mm,fiji_mm\n\n" + "".join("%s,%s\n" % r for r in zip(cells, GOOD_F)))
+    named = 'line 5 ("abc") is not a number'
+    df, note = ag.read_paired(str(p))
+    with pytest.raises(ag.ColumnError) as e:
+        ag.pair_values(df, "toolkit_mm", "fiji_mm")
+    assert "'toolkit_mm' is not a numeric column" in str(e.value) and named in str(e.value)
+    for extra in ([], ["--tool", "toolkit_mm", "--manual", "fiji_mm"]):
+        with pytest.raises(SystemExit) as x:
+            ag.main([str(p), "--out", str(tmp_path / "out")] + extra)
+        said = str(x.value.code)
+        if not extra:
+            assert named in said
+    assert (named in note) == (cells[2] == "2.2")           # the web app's file line
+    assert named in ag.not_numbers_text(df, every=True)
+
+
+def test_v3_the_command_line_names_the_line_for_a_named_column(tmp_path, capsys):
+    p = _write(tmp_path, ["1.1,1.0", "abc,1.6", "2.2,2.0", "2.6,2.4"])
+    with pytest.raises(SystemExit):
+        ag.main([p, "--tool", "toolkit_mm", "--manual", "fiji_mm", "--out", str(tmp_path / "o")])
+    assert 'line 3 ("abc") is not a number' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text", ["toolkit_mm,fiji_mm\n", "# c\ntoolkit_mm,fiji_mm\n\n"])
+def test_v8_a_header_only_file_says_no_data_rows(tmp_path, text):
+    p = tmp_path / "h.csv"
+    p.write_text(text)
+    with pytest.raises(SystemExit, match="h.csv has a header line but no data rows"):
+        ag.main([str(p), "--out", str(tmp_path / "out")])
+    with pytest.raises(ValueError, match="no data rows"):
+        B.read_paired(str(p), "h.csv")
+    with pytest.raises(ValueError, match="no data rows"):
+        B.read_pasted("tool\treference\n")
+
+
+@pytest.mark.parametrize("bad", ["NA", "n/a", "-", "null", "NaN"])
+def test_v3_web_paste_box(bad):
+    text = "\n".join(["%s\t1.2" % bad] + ["%s\t%s" % p for p in zip(GOOD_T, GOOD_F)] + ["%s\t%s" % (bad, bad)])
+    df, note = B.read_pasted(text)
+    s = B.compute(df, "tool", "reference")
+    assert (s["tool"], s["fiji"], s["_dropped"], s["_rows"]) == (GOOD_T, GOOD_F, 2, 7)
+    assert "No header line" in note
+    spaced = "\n".join(["1.3 %s" % bad] + ["%s %s" % p for p in zip(GOOD_T, GOOD_F)])
+    assert B.compute(B.read_pasted(spaced)[0], "tool", "reference")["n"] == 5
+
+
+@pytest.mark.parametrize("bad", ["NA", "N/A", "NaN", "na", "null", "-"])
+def test_v3_desktop_parser_keeps_the_position(bad):
+    vals, notes = dag.parse_values("\n".join([bad, "1.1", "1.5", bad, "2.2", bad]))
+    assert vals == [None, 1.1, 1.5, None, 2.2, None]
+    assert any("read as missing" in n for n in notes) and not any("header" in n for n in notes)
+    assert dag.parse_values("Area\n%s\n1.5" % bad)[0] == [None, 1.5]
+    assert dag.parse_values("7\t%s\n8\t1.5\n9\t2.0" % bad)[0] == [None, 1.5, 2.0]
+    assert dag.parse_values("1.1 %s 2.0" % bad)[0] == [1.1, None, 2.0]
+    assert dag.parse_values("Area\n-1.5\n2")[0] == [-1.5, 2.0]
+
+
+def test_v3_desktop_tab_drops_and_counts(tab):
+    _paste(tab, ["NA"] + GOOD_T + [1.3], [1.2] + GOOD_F + ["-"])
+    s = tab._last[0]
+    assert (s["tool"], s["fiji"], tab._dropped) == (GOOD_T, GOOD_F, 2)
+    assert "2 pairs dropped: a value missing" in tab.report.toPlainText()
+    _paste(tab, ["1.1", "abc", "2.2"], GOOD_F[:3])
+    assert 'Line 2 ("abc") is not a number' in tab.err.text()
