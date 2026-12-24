@@ -60,6 +60,34 @@ def read_mm_per_px(path):
         return None
 
 
+# L12 ROB-F1: a plate photo (or a crop of the plate) is expected to show this much, in mm
+PHOTO_WIDTH_MIN_MM, PHOTO_WIDTH_MAX_MM = 30.0, 300.0
+
+
+def embedded_scale_notes(path, mm_per_px, width_px):
+    """What to say when the file's own scale (read_mm_per_px) is used: the value, and a warning
+    when it implies an implausible photo width or the file's X and Y resolutions differ.
+    Words only; the scale used is unchanged."""
+    width_mm = float(width_px) * float(mm_per_px)
+    notes = ["Scale read from the file: %.4g mm per pixel (%.4g pixels per mm), so the image is "
+             "%.4g mm wide. Check this against the real plate." % (mm_per_px, 1.0 / mm_per_px,
+                                                                   width_mm)]
+    if not PHOTO_WIDTH_MIN_MM <= width_mm <= PHOTO_WIDTH_MAX_MM:
+        notes.append("That width is implausible for a plate photo (expected %.0f-%.0f mm): the "
+                     "embedded scale is probably wrong, and so are the mm sizes."
+                     % (PHOTO_WIDTH_MIN_MM, PHOTO_WIDTH_MAX_MM))
+    try:
+        with Image.open(path) as im:
+            xres = float(im.tag_v2[_TAG_XRESOLUTION])
+            yres = float(im.tag_v2[_TAG_YRESOLUTION])
+        if xres > 0 and yres > 0 and abs(xres - yres) > 0.01 * max(xres, yres):
+            notes.append("The file's X and Y resolutions differ (%.4g and %.4g pixels per unit); "
+                         "only X is used, so sizes may be wrong." % (xres, yres))
+    except Exception:                         # no Y tag: nothing to compare
+        pass
+    return notes
+
+
 def crop_box_from_plate(shape, plate, margin_frac=0.03):
     """Bounding box (x0, y0, x1, y1) around the detected dish, clipped to the image.
 

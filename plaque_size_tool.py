@@ -3,7 +3,10 @@ import imutils
 import cv2
 import numpy as np
 import datetime
+import math
 import os
+import sys
+import tempfile
 import pandas as pd
 from PIL import Image, ImageStat, ImageEnhance, ImageOps
 
@@ -41,8 +44,44 @@ def read_image_bgr(path):
     img = cv2.imread(path)
     if img is not None:
         return _ensure_bgr(img)
-    im = ImageOps.exif_transpose(Image.open(path).convert('RGB'))
+    img = _read_tiff_orientation_by_hand(path)
+    if img is not None:
+        return img
+    im = Image.open(path)
+    if im.mode.startswith('I;16'):
+        # L12 ROB-F2: convert('RGB') clips 16-bit values at 255 (an all-white image); keep
+        # the high byte, as cv2.imread does for 16-bit files
+        im = Image.fromarray((np.asarray(im).astype(np.uint16) >> 8).astype(np.uint8))
+    im = ImageOps.exif_transpose(im.convert('RGB'))
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
+
+
+# TIFF / EXIF orientation value -> the turn that makes the stored pixels upright
+_ORIENT = {2: np.fliplr, 3: lambda a: np.rot90(a, 2), 4: np.flipud,
+           5: lambda a: a.swapaxes(0, 1), 6: lambda a: np.rot90(a, -1),
+           7: lambda a: np.rot90(a, 2).swapaxes(0, 1), 8: lambda a: np.rot90(a, 1)}
+
+
+def _read_tiff_orientation_by_hand(path):
+    """L12 ROB-F2: a TIFF with an orientation tag that cv2.imread refuses (16-bit greyscale).
+    Pillow is no substitute: it clips the values and scrambles the quarter turns. So decode the
+    file with the tag set to 1 and turn the pixels here. None when this is not such a file."""
+    with open(path, 'rb') as fh:
+        data = bytearray(fh.read())
+    order = {b'II': 'little', b'MM': 'big'}.get(bytes(data[:2]))
+    if order is None or int.from_bytes(data[2:4], order) != 42:
+        return None
+    ifd = int.from_bytes(data[4:8], order)
+    for i in range(int.from_bytes(data[ifd:ifd + 2], order)):
+        entry = ifd + 2 + 12 * i
+        if int.from_bytes(data[entry:entry + 2], order) == 274:
+            turn = int.from_bytes(data[entry + 8:entry + 10], order)
+            data[entry + 8:entry + 10] = (1).to_bytes(2, order)
+            img = cv2.imdecode(np.frombuffer(bytes(data), np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                return None
+            return np.ascontiguousarray(_ORIENT.get(turn, lambda a: a)(img))
+    return None
 
 
 try:                                    # one source of truth: repo-root _version.py
@@ -121,23 +160,57 @@ def parse_args():
                     help="add QC_FLAG / QC_REASON columns (EDGE, LARGE?, MERGED?, NESTED, TINY, BRIGHT, "
                          "OVERLAP) to every CSV; purely additive -- no measurement changes "
                          "(see plaque_qc.py)")
+    ap.add_argument("--check-small", dest="check_small", action="store_true",
+                    help="also run the -small pass and say so when it finds at least twice as "
+                         "many plaques (about 3x slower; changes no file)")
+    ap.add_argument("--key-on-figure", dest="key_on_figure", action="store_true",
+                    help="also place the legend key on the annotated image, in a margin beside it "
+                         "(the key is always written next to it as out_<name>_legend_key)")
     ap.add_argument("-o", "--out", required=False, default=None,
                     help="output folder for the CSVs, annotated images and run_metadata.json "
                          "(default: ./out inside the current working directory)")
     ap.add_argument("--version", action="version", version="plaque-toolkit %s" % __version__)
     ap.add_argument("-debug", "--debug", required=False, action = "store_true")
     args = vars(ap.parse_args())
-    if args['image'] ==  None and args['directory'] == None:
-        raise Exception('Either -i or -d flags must be provided!')
+    # L12 ROB-F12 / F15: a plain message and a non-zero exit, never a traceback or silence
+    if args['image'] is None and args['directory'] is None:
+        ap.error("give an image with -i, or a folder of images with -d")
+    if args['image'] is not None and args['directory'] is not None:
+        ap.error("give -i (one image) or -d (a folder), not both")
+    if args['image'] is not None and not os.path.isfile(args['image']):
+        sys.exit("ERROR: no such image file: %s" % args['image'])
+    if args['directory'] is not None and not os.path.isdir(args['directory']):
+        sys.exit("ERROR: -d needs a folder; %s is %s" % (
+            args['directory'], "a file (use -i for one image)"
+            if os.path.isfile(args['directory']) else "not there"))
     if args['plate_size'] is not None:         # '0' and '90mm' used to pass straight through
         try:
             _ps = float(args['plate_size'])
         except ValueError:
             ap.error("-p/--plate_size must be a number in millimetres, got %r" % args['plate_size'])
+        if not math.isfinite(_ps):
+            ap.error("-p/--plate_size must be a number in millimetres, got %r" % args['plate_size'])
         if _ps <= 0:
             ap.error("-p/--plate_size must be > 0 mm (got %s); every mm column would be 0"
                      % args['plate_size'])
+        if not PLATE_MM_USUAL[0] <= _ps <= PLATE_MM_USUAL[1]:
+            print("WARNING: -p %s mm is outside the usual %d-%d mm for a Petri dish; every mm size "
+                  "scales with it, so check the number." % ((args['plate_size'],) + PLATE_MM_USUAL))
     return args
+
+
+PLATE_MM_USUAL = (30, 200)
+
+
+def check_out_dir(path):
+    """L12 ROB-F13: make the output folder and write a test file in it BEFORE measuring."""
+    try:
+        os.makedirs(path, exist_ok=True)
+        with tempfile.TemporaryFile(dir=path):
+            pass
+    except OSError as exc:
+        sys.exit("ERROR: cannot write to the output folder %s (%s); choose another with -o"
+                 % (path, exc.strerror or exc))
 
 
 def debug_info(file_path, img):
@@ -228,20 +301,25 @@ def get_contours(binary_image):
     return imutils.grab_contours(contours)
 
 
+# the overlay's outline colours (BGR), shared by the drawing and its legend key (L12 ROB-F18)
+PLAQUE_BGR, WATERSHED_BGR = (0, 255, 0), (255, 255, 0)
+RED_BGR, OTHER_BGR, DISH_BGR = (0, 0, 255), (100, 100, 100), (0, 128, 255)
+
+
 def draw_contours(image, green_df, red_df, other_df, plate_df):
     image_copy = image.copy()
     for index, green in green_df.iterrows():
         # watershed-recovered plaques in cyan, normal detections in green
-        colour = (255, 255, 0) if green.get('SOURCE', 'auto') == 'watershed' else (0, 255, 0)
+        colour = WATERSHED_BGR if green.get('SOURCE', 'auto') == 'watershed' else PLAQUE_BGR
         draw_one_contour(image_copy, green, colour)
         if debug_mode:
             for index, red in red_df.iterrows():
-                draw_one_contour(image_copy, red, (0, 0, 255))
+                draw_one_contour(image_copy, red, RED_BGR)
             for index, other in other_df.iterrows():
                 # draw_one_contour(image_copy, other, (200, 150, 150))
-                draw_one_contour(image_copy, other, (100, 100, 100))
+                draw_one_contour(image_copy, other, OTHER_BGR)
             for index, plate in plate_df.iterrows():
-                draw_one_contour(image_copy, plate, (0, 128, 255))
+                draw_one_contour(image_copy, plate, DISH_BGR)
 
     return image_copy
 
@@ -267,6 +345,77 @@ def draw_one_contour(image, c_df, color):
         cv2.putText(image, f"#{c_df['INDEX_COL']}:{c_df['DIAMETER_MM']}", (cx, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                     (25,51,0), 1)
     return image_w_contours
+
+
+def overlay_classes(green_df, red_df, other_df, plate_df):
+    """[(name, RGB, line style)] of the outline classes draw_contours really draws on this
+    image (L12 ROB-F18). The debug outlines are drawn inside the plaque loop, so a plate with
+    no plaque has no outline at all."""
+    if not len(green_df):
+        return []
+    rgb = lambda bgr: tuple(reversed(bgr))
+    if 'SOURCE' in green_df.columns:
+        recovered = green_df['SOURCE'] == 'watershed'
+    else:
+        recovered = pd.Series(False, index=green_df.index)
+    spec = []
+    if (~recovered).any():
+        spec.append(("detected plaque", rgb(PLAQUE_BGR), "solid"))
+    if recovered.any():
+        spec.append(("plaque recovered by watershed", rgb(WATERSHED_BGR), "solid"))
+    if debug_mode:
+        for df, name, bgr in ((red_df, "rejected: small irregular outline", RED_BGR),
+                              (other_df, "rejected outline", OTHER_BGR),
+                              (plate_df, "dish candidate", DISH_BGR)):
+            if len(df):
+                spec.append((name, rgb(bgr), "solid"))
+    return spec
+
+
+_key_note_printed = False
+
+
+def _no_key(exc):
+    """One NOTE per run when the key cannot be made; the measurement goes on."""
+    global _key_note_printed
+    if not _key_note_printed:
+        _key_note_printed = True
+        print("NOTE: no legend key was written for the annotated images (%s: %s). It needs "
+              "matplotlib; the measurements are not affected." % (type(exc).__name__, exc))
+
+
+def overlay_key(green_df, red_df, other_df, plate_df):
+    """The legend key of one overlay (plaque_stats/legend_key.py through plaque_gui's one
+    outline-key builder), or None when nothing is outlined or matplotlib is missing."""
+    try:
+        # legend_key directly, not plaque_gui: a default run loads no app module
+        from plaque_stats import legend_key
+        spec = overlay_classes(green_df, red_df, other_df, plate_df)
+        if not spec:
+            return None
+        entries = [legend_key.entry(name, "#%02X%02X%02X" % rgb, kind="line", linestyle="-",
+                                    linewidth=2.0) for name, rgb, _style in spec]
+        return legend_key.make_key(entries, title="Plaque outlines", fontsize=9.0, frameon=True)
+    except Exception as exc:
+        _no_key(exc)
+        return None
+
+
+def write_overlay_key(key, overlay_path):
+    """<overlay>_legend_key.(its format + png) and <overlay>_legend_text.txt. Key files of an
+    earlier run are removed first, so a plate that now has no outline keeps no old key."""
+    base, ext = os.path.splitext(overlay_path)
+    for old in (base + "_legend_key" + ext, base + "_legend_key.png", base + "_legend_text.txt"):
+        if os.path.isfile(old):
+            os.remove(old)
+    if key is None:
+        return
+    try:
+        from plaque_stats import legend_key
+        fmt = ext.lower().lstrip(".") or "png"
+        legend_key.write_key_files(key, base, formats=[fmt] + ([] if fmt == "png" else ["png"]))
+    except Exception as exc:
+        _no_key(exc)
 
 
 OUTPUT_DIR_NAMES = ('out', 'out_batch', 'out_turbidity', 'out_precise', 'out_precise_smoke',
@@ -298,13 +447,17 @@ def get_image_paths(image, directory):
     else:
         exts = ('.tif', '.tiff', '.jpg', '.jpeg', '.png', '.heic', '.heif')
         skip = os.path.abspath(out_dir_path)
-        skipped = []
+        skipped, unsupported = [], []
         for r, d, f in os.walk(directory):
             # Deterministic order, and never descend into the toolkit's own output folders:
             # a second `-d .` run used to ingest out/out_<plate>.tif as a new plate.
             d[:] = sorted(x for x in d if os.path.abspath(os.path.join(r, x)) != skip
                           and not is_toolkit_output_dir(x))
             for file in sorted(f):
+                if file.startswith('._'):    # L12 ROB-F11: macOS metadata files, not images
+                    continue
+                if os.path.splitext(file)[1].lower() in ('.bmp', '.webp'):
+                    unsupported.append(file)
                 if os.path.splitext(file)[1].lower() in exts:   # case-insensitive; incl. HEIC
                     if is_toolkit_output_file(file, r):
                         skipped.append(os.path.join(r, file))
@@ -314,36 +467,63 @@ def get_image_paths(image, directory):
             print("NOTE: skipped %d file(s) that look like toolkit outputs (out_*, overlay_*, "
                   "figure_*, Fiji plate crops): %s" % (len(skipped), ", ".join(
                       os.path.basename(p) for p in skipped[:5]) + (" ..." if len(skipped) > 5 else "")))
+        if unsupported:                      # L12 ROB-F10
+            print("NOTE: skipped %d .bmp / .webp file(s), a format folder runs do not read: %s. "
+                  "Save them as PNG or TIFF to measure them." % (
+                      len(unsupported), ", ".join(unsupported[:5]) +
+                      (" ..." if len(unsupported) > 5 else "")))
     return images
+
+
+def unique_stems(image_paths, directory=None):
+    """{path: output stem} for the inputs whose basename stem is not unique (compared without
+    case: a.tif and A.jpg would write the same file on macOS and Windows). Each gets its path
+    relative to `directory` with separators replaced by `__`; where that still clashes (same
+    folder, different extension) the extension is added (L12 ROB-F5)."""
+    def base(p):
+        return os.path.splitext(os.path.basename(p))[0]
+
+    def relative(p):
+        rel = os.path.splitext(os.path.relpath(p, directory) if directory else p)[0]
+        return rel.replace(os.sep, '__').replace('/', '__').replace('..__', '')
+
+    def count(names):
+        n = {}
+        for name in names:
+            n[name.lower()] = n.get(name.lower(), 0) + 1
+        return n
+
+    by_base = count(base(p) for p in image_paths)
+    clash = [p for p in image_paths if by_base[base(p).lower()] > 1]
+    by_rel = count(relative(p) for p in clash)
+    taken = {base(p).lower() for p in image_paths if by_base[base(p).lower()] == 1}
+    out = {}
+    for p in clash:
+        stem = relative(p)
+        if by_rel[stem.lower()] > 1:
+            stem = "%s_%s" % (stem, os.path.splitext(p)[1].lstrip('.').lower())
+        name, k = stem, 2
+        while name.lower() in taken:
+            name, k = "%s_%d" % (stem, k), k + 1
+        taken.add(name.lower())
+        out[p] = name
+    return out
 
 
 def assign_output_stems(image_paths, directory=None):
     """Decide the output stem for every input image.
 
-    The stem is the image's basename unless two inputs share one, in which case each
-    colliding image gets its path relative to `directory` with separators replaced by
-    `__` (so `a/Plate_2.tif` and `b/Plate_2.tif` become `a__Plate_2` and `b__Plate_2`).
-    Non-colliding images keep the plain basename, so default output names are unchanged.
+    The stem is the image's basename unless two inputs share one (see unique_stems:
+    `a/Plate_2.tif` and `b/Plate_2.tif` become `a__Plate_2` and `b__Plate_2`; `a.tif` and
+    `a.png` become `a_tif` and `a_png`). Non-colliding images keep the plain basename, so
+    default output names are unchanged.
     """
     global _output_stems
-    _output_stems = {}
-    counts = {}
-    for p in image_paths:
-        stem = os.path.splitext(os.path.basename(p))[0]
-        counts[stem] = counts.get(stem, 0) + 1
-    clashes = []
-    for p in image_paths:
-        stem = os.path.splitext(os.path.basename(p))[0]
-        if counts[stem] > 1:
-            rel = os.path.relpath(p, directory) if directory else p
-            rel = os.path.splitext(rel)[0]
-            uniq = rel.replace(os.sep, '__').replace('/', '__').replace('..__', '')
-            _output_stems[p] = uniq
-            clashes.append((p, uniq))
-    if clashes:
+    _output_stems = unique_stems(image_paths, directory)
+    if _output_stems:
         print("NOTE: %d input images share a file name; their outputs are named by sub-folder "
-              "so none overwrites another:" % len(clashes))
-        for p, uniq in clashes:
+              "and/or extension so none overwrites another:" % len(_output_stems))
+        for p, uniq in _output_stems.items():
             print("  %s -> data-green-%s.csv" % (p, uniq))
     return _output_stems
 
@@ -383,10 +563,12 @@ def write_images(out_dir, output_image, binary_image, high_contrast_image, image
     ext = os.path.splitext(image_path)[1]
     if ext.lower() in ('.heic', '.heif'):   # OpenCV cannot write HEIC
         ext = '.png'
-    imwrite_checked(f'{out_dir}/out_{stem}{ext}', output_image)
+    overlay_path = f'{out_dir}/out_{stem}{ext}'
+    imwrite_checked(overlay_path, output_image)
     # cv2.imwrite(f'{out_dir}/out_red-{os.path.split(image_path)[1]}', output_image_red)
     #cv2.imwrite(f'{out_dir}/contrast-{os.path.split(image_path)[1]}', high_contrast_image)
     #cv2.imwrite(f'{out_dir}/binary-{os.path.split(image_path)[1]}', binary_image)
+    return overlay_path
 
 
 def write_data(out_dir, image_path, green_df, red_df, other_df):
@@ -772,6 +954,10 @@ def main():
         out_dir_path = args['out']
     _run_id = datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%S.%f') + '-' + str(os.getpid())
     image_paths = get_image_paths(args['image'], args['directory'])
+    if not image_paths:
+        sys.exit("ERROR: no image to measure in %s (looked for .tif .tiff .jpg .jpeg .png .heic "
+                 ".heif)" % args['directory'])
+    check_out_dir(out_dir_path)
     assign_output_stems(image_paths, args['directory'])
     plate_size = args['plate_size']
 
@@ -809,6 +995,10 @@ def main():
         if small_plaques:
             print("(-small is not needed with --multiscale: the -small pass is part of it)")
             small_plaques = False
+
+    if args.get('check_small') and (small_plaques or multiscale or sensitive):
+        print("(--check-small compares with the Standard pass; ignored with -small, "
+              "--multiscale or --sensitive)")
 
     run_images = []                      # provenance rows, one per image (PT-9)
     failed = []
@@ -880,7 +1070,7 @@ def _process_one(image_path, plate_size, run_images, args):
                 _b = plate_df['ENCL_DIAMETER_PXL'].idxmax()
                 _c = plate_df.loc[_b, 'ENCL_CENTER']
                 _dd = (float(_c[0]), float(_c[1]), float(plate_df.loc[_b, 'ENCL_DIAMETER_PXL']) / 2.0)
-            _dish_warn = plaque_qc.dish_plausibility(_dd, image_size)
+            _dish_warn = plaque_qc.dish_plausibility(_dd, image_size, image=orig_image)
             for _w in _dish_warn:
                 print("  WARNING: " + _w)
             if _dd is None:
@@ -988,7 +1178,16 @@ def _process_one(image_path, plate_size, run_images, args):
 
         if not os.path.exists(out_dir_path):
             os.makedirs(out_dir_path)
-        write_images(out_dir_path, output, binary_image, high_contrast, image_path)
+        key = overlay_key(green_df_copy, red_df_copy, other_df_copy, plate_df_copy)
+        if key is not None and args.get('key_on_figure'):
+            try:
+                import plaque_gui
+                output = plaque_gui.place_key(output, key)[0]
+            except Exception as exc:
+                _no_key(exc)
+        overlay_path = write_images(out_dir_path, output, binary_image, high_contrast, image_path)
+        if overlay_path:                 # None when a harness replaces write_images
+            write_overlay_key(key, overlay_path)
 
         # format float values
         # green_df_copy['ENCL_DIAMETER_MM'] = green_df_copy['ENCL_DIAMETER_MM'].apply(lambda x: f"{x:.2f}")
@@ -1012,6 +1211,23 @@ def _process_one(image_path, plate_size, run_images, args):
                                "provenance_error": str(exc)})
         print("Process completed successfully")
         print(str(len(green_df_copy)) + ' plaques were found\n')
+        try:                                 # L12 ACC-3: advice only
+            import plaque_qc
+            if not len(green_df_copy) and not plaque_qc.exposure_cause(orig_image):
+                scale = "auto" if multiscale else "small" if small_plaques else "standard"
+                flags_hint = {"standard": "-small" if use_published else "-small or --multiscale",
+                              "small": "drop -small" if use_published else "drop -small, or "
+                                       "--multiscale", "auto": "-small without --multiscale"}[scale]
+                print("  %s (command line: %s)" % (
+                    plaque_qc.zero_plaque_sentence(scale, published=use_published), flags_hint))
+            if args.get('check_small') and not (small_plaques or multiscale or sensitive):
+                sentence = plaque_qc.small_check_sentence(
+                    len(green_df_copy), small_pass_count(image_path), published=use_published)
+                if sentence:
+                    print("  WARNING: %s (command line: %s)" % (
+                        sentence, "-small" if use_published else "-small or --multiscale"))
+        except Exception as exc:
+            print("  (small-plaque check skipped: %s)" % exc)
 
 
 multiscale = False    # --multiscale = the app's Auto (CT-R1 detection D1/D10b); never under --published
@@ -1102,6 +1318,21 @@ def _multiscale_flags(green_df, plaques, plate, image_size, orig_image):
     green_df['QC_FLAG'] = [f for f, _ in res]
     green_df['QC_REASON'] = [w for _, w in res]
     return green_df
+
+
+def small_pass_count(image_path):
+    """L12 ACC-3: how many plaques the -small pass finds on this image (one extra detection,
+    nothing written). The count `-small` itself would report."""
+    global small_plaques
+    previous, small_plaques = small_plaques, True
+    try:
+        image = read_and_dim(image_path)[0]
+        binary, _high, clr = process_image(image, 2.5)
+        green = filter_contours(get_contours(binary), binary.shape)[0]
+        green = check_duplicate_plaques(green.copy())
+        return sum(1 for c in green['CONTOURS'] if abs(get_mean_grey_colour(clr, c)) >= 40)
+    finally:
+        small_plaques = previous
 
 
 def renumerate_df(df):
