@@ -285,7 +285,7 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   the `--upstream-exact` temporary file.
 * The Analyze tab shows file, column and sample names as plain text everywhere (a file named
   like HTML was rendered as HTML in two messages). The label store's guard against network
-  paths also catches mixed slashes (`\\/server/share`). **Not verified on Windows.**
+  paths also catches mixed slashes (`\/server/share`). **Not verified on Windows.**
 * Windows launchers quote dropped file names. **Not verified on Windows.**
 * Source installs include SciPy (Analyze and Fiji agreement need it).
 
