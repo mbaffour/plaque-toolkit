@@ -423,6 +423,10 @@ def _precise_plaques_from_df(pdf, ppm):
     return out
 
 
+# public name (the photo web app draws a Precise result with it)
+precise_plaques_from_df = _precise_plaques_from_df
+
+
 def detect_precise(path, plate_mm=None, out_dir=None, timeout=900, progress=None):
     """Run the Precise (PST + PlaqSeg) two-env pipeline on one image and return a results
     dict compatible with the table/summary code. Slow (CPU heavy) — call on a worker thread.

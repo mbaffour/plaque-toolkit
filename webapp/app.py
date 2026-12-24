@@ -96,7 +96,7 @@ def _plate_figure(bgr, df, mm_per_px, plate, out_dir):
     Returns (figure_path, key); key is None when nothing was outlined."""
     eng = _engine()
     pgui = eng.pgui
-    plaques = eng._precise_plaques_from_df(df, mm_per_px)
+    plaques = eng.precise_plaques_from_df(df, mm_per_px)
     figure = pgui.annotate_plaques(bgr, plaques, mm_per_px, plate=plate, precise=True)
     tagged = [dict(p) for p in plaques]              # the key reads the flags the figure drew
     pgui.tag_qc(tagged, bgr, mm_per_px, plate=plate)
@@ -139,7 +139,7 @@ def _warnings(base, df, mm_per_px):
     the dish and the scale (from the detection), then about the sizes of the plaques found."""
     eng = _engine()
     out = list(base.get("dish_warnings") or [])
-    out += eng.plate_warnings(eng._precise_plaques_from_df(df, mm_per_px), mm_per_px,
+    out += eng.plate_warnings(eng.precise_plaques_from_df(df, mm_per_px), mm_per_px,
                               orig_bgr=base.get("orig_bgr"), plate=base.get("plate"))
     return [w.replace("in the app)", "in the desktop app)") for w in dict.fromkeys(out)]
 
