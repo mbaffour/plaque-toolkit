@@ -286,3 +286,84 @@ def test_a_link_is_seen_under_the_files_of_an_image_named_stale(tmp_path):
     with pytest.raises(batch_measure.OutputFolderError):
         batch_measure.batch_measure(folder, crops=True)
     assert (v / "file.txt").read_text() == "victim\n"
+
+
+# =========================================================================== V-desktop-7: re-runs
+def _files(out):
+    """{plate folder: its file names}."""
+    return {d: sorted(os.listdir(os.path.join(out, d))) for d in sorted(os.listdir(out))
+            if os.path.isdir(os.path.join(out, d))}
+
+
+@pytest.mark.parametrize("how", ["cancelled", "killed", "failed to write"])
+def test_a_rerun_that_does_not_finish_leaves_no_older_plate_looking_current(tmp_path,
+                                                                           monkeypatch, how):
+    folder, out = _folder(tmp_path, "a.tif", "b.tif", "c.tif"), str(tmp_path / "o")
+    batch_measure.batch_measure(folder, out_dir=out, plate_mm=100, workers=1)
+    first = _files(out)
+    os.remove(os.path.join(folder, "c.tif"))              # its old results must not stay either
+    done = []
+
+    def stop(line):
+        done.append(line)
+        if how == "killed":
+            raise KeyboardInterrupt
+    kwargs = dict(out_dir=out, plate_mm=50, workers=1, progress=stop,
+                  should_cancel=lambda: how == "cancelled" and len(done) >= 1)
+    if how == "failed to write":
+        def full(*_a):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(batch_measure, "_write_csv_atomic", full)
+    if how == "cancelled":
+        batch_measure.batch_measure(folder, **kwargs)
+    else:
+        with pytest.raises(KeyboardInterrupt if how == "killed" else OSError):
+            batch_measure.batch_measure(folder, **kwargs)
+    now = _files(out)
+    measured = ["a", "b"] if how == "failed to write" else ["a"]
+    for plate in "abc":
+        if plate in measured:                              # this run's, and nothing stale
+            assert now[plate] == first[plate]
+        else:
+            assert now[plate] == sorted("stale_" + f for f in first[plate])
+
+
+def test_a_run_after_a_killed_one_sets_aside_what_only_the_killed_run_measured(tmp_path):
+    folder, out = _folder(tmp_path, "a.tif", "b.tif"), str(tmp_path / "o")
+
+    def killed(_line):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):                    # a new output folder: no history
+        batch_measure.batch_measure(folder, out_dir=out, workers=1, progress=killed)
+    os.remove(os.path.join(folder, "a.tif"))
+    batch_measure.batch_measure(folder, out_dir=out, workers=1)
+    now = _files(out)
+    assert now["a"] and all(f.startswith("stale_") for f in now["a"])
+    assert now["b"] and not any(f.startswith("stale_") for f in now["b"])
+    batch_measure.batch_measure(folder, out_dir=out, workers=1)      # unchanged plates, again
+    assert _files(out) == now
+
+
+@needs_links
+def test_an_earlier_runs_plate_folder_that_is_now_a_link_is_refused(tmp_path):
+    folder, out = _folder(tmp_path, "a.tif", "b.tif"), str(tmp_path / "o")
+    batch_measure.batch_measure(folder, out_dir=out, workers=1)
+    v = _victim(tmp_path, "data-green-a.csv")
+    shutil.rmtree(os.path.join(out, "a"))
+    os.symlink(str(v), os.path.join(out, "a"))
+    os.remove(os.path.join(folder, "a.tif"))              # only the old record names folder "a"
+    before = _tree(str(tmp_path))
+    with pytest.raises(batch_measure.OutputFolderError):
+        batch_measure.batch_measure(folder, out_dir=out)
+    assert _tree(str(tmp_path)) == before
+
+
+def test_a_record_cannot_send_the_clean_up_outside_the_output_folder(tmp_path):
+    import json
+    folder, out = _folder(tmp_path, "a.tif"), tmp_path / "o"
+    out.mkdir()
+    (tmp_path / "data-green-...csv").write_text("x")
+    (out / "run_metadata.json").write_text(json.dumps({
+        "tool": "app/batch_measure.py", "images": [{"file": "q.tif", "output_name": ".."},
+                                                    {"file": "q.tif", "output_name": "../in"}]}))
+    assert batch_measure._previous_plates(str(out)) == []

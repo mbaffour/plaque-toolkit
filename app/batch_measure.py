@@ -294,7 +294,8 @@ def check_output_folder(out_dir, folder=None):
     import errno
     import tempfile
     images = find_images(folder) if folder else []
-    check_links(out_dir, [(n, p) for p, n in output_names(images).items()])
+    check_links(out_dir, [(n, p) for p, n in output_names(images).items()]
+                + _previous_plates(out_dir))
     try:
         os.makedirs(out_dir, exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix=".tmp_write_", dir=out_dir):
@@ -445,6 +446,38 @@ def _children_deaf_to_ctrl_c():
         yield
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def _previous_plates(out_dir):
+    """[(folder name, image file name)] of the per-plate folders that the Batch runs recorded in
+    ``out_dir`` used: the images each one measured, and those it set out to measure (a killed
+    run lists only the latter)."""
+    import json
+    found = {}
+    for record_file in ("run_metadata.json", "stale_run_metadata.json"):
+        try:
+            with open(os.path.join(out_dir, record_file), encoding="utf-8") as fh:
+                top = json.load(fh)
+            records = [top] + list(top.get("previous_runs") or [])
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        for record in records:
+            try:
+                if record.get("tool") != "app/batch_measure.py":
+                    continue
+                pairs = list((record.get("planned") or {}).items())
+                pairs += [(i.get("file"), i.get("output_name")) for i in record.get("images") or []]
+            except (AttributeError, TypeError):
+                continue
+            for file, name in pairs:
+                if not isinstance(file, str):
+                    continue
+                name = name or os.path.splitext(file)[0]
+                # a plain folder name only: the record is a file anyone could have edited
+                if isinstance(name, str) and name not in (".", "..") \
+                        and name == os.path.basename(name) and "\0" not in name:
+                    found[(name, file)] = None
+    return list(found)
 
 
 # ---- one plate (L12 SP-4) ------------------------------------------------------------- #
@@ -856,15 +889,25 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
                 "plaque_size": scale_used, "watershed": watershed_used, "crops": bool(crops),
                 "folder": folder, "key_on_figure": bool(key_on_figure)}
     run_id = uuid.uuid4().hex[:12]
+    previous = _previous_plates(out_dir)        # read before this run's record replaces it
     for leftover in COMBINED_FILES:
         old = os.path.join(out_dir, leftover)
         if os.path.exists(old):
             os.replace(old, os.path.join(out_dir, "stale_" + leftover))
     if not _write_run_record(out_dir, engine_label, settings, [],
-                             {"run_id": run_id, "complete": False}):
+                             {"run_id": run_id, "complete": False,
+                              "planned": {os.path.basename(p): n for p, n in names.items()}}):
         old = os.path.join(out_dir, "run_metadata.json")     # it must not speak for this run
         if os.path.exists(old):
             os.replace(old, os.path.join(out_dir, "stale_run_metadata.json"))
+
+    # Every per-plate result of earlier runs is set aside now, not only when its plate comes up:
+    # after a cancel or a failure only this run's plates have current files (L12 V-desktop-7)
+    for name, file in previous + [(n, p) for p, n in names.items()]:
+        try:
+            _set_aside(os.path.join(out_dir, name), name, file)
+        except OSError as exc:
+            print("  (could not mark the old files of %s: %s)" % (name, exc))
 
     jobs = [{"path": path, "name": names[path], "folder": folder, "out_dir": out_dir,
              "mode": mode, "plate_mm": plate_mm, "mode_kwargs": mode_kwargs, "crops": bool(crops),
