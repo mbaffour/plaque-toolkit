@@ -47,3 +47,87 @@ def test_compiled_workbook_keeps_names_as_text_and_counts_sized_plates(tmp_path)
                         r[head.index("normal_diam_mm_mean_of_plate_medians")].value)
            for r in ws.iter_rows(min_row=2)}
     assert got == {"=1+1": (2, 1, 1.5), "@SUM(1)": (1, 1, 2.0)}
+
+
+# --------------------------------------------------------- SEC-S6 weights integrity
+def _sha(p):
+    return hashlib.sha256(open(str(p), "rb").read()).hexdigest()
+
+
+def test_manifest_matches_the_shipped_weights():
+    from precise import weights_check as wc
+    assert set(wc.MANIFEST) == {"_plaqseg/models/small.pt", "_plaqseg/models/nano.pt",
+                                "_research/clf/plaque_clf.pt"}
+    for rel, want in wc.MANIFEST.items():
+        path = os.path.join(ROOT, rel)
+        with open(path, "rb") as fh:
+            if fh.read(40).startswith(b"version https://git-lfs"):
+                pytest.skip("LFS pointer files in this checkout")
+        assert _sha(path) == want, rel
+        assert wc.verify(path) is True
+
+
+def test_bundled_file_that_differs_is_refused_custom_one_is_noted(tmp_path, monkeypatch, capsys):
+    from precise import weights_check as wc
+    shipped = tmp_path / "_plaqseg" / "models" / "small.pt"
+    shipped.parent.mkdir(parents=True)
+    shipped.write_bytes(b"genuine")
+    monkeypatch.setattr(wc, "ROOT", str(tmp_path))
+    monkeypatch.setattr(wc, "MANIFEST", {"_plaqseg/models/small.pt": _sha(shipped)})
+    monkeypatch.setattr(wc, "_NOTICED", set())
+    assert wc.verify(str(shipped)) is True
+    assert capsys.readouterr().out == ""
+
+    shipped.write_bytes(b"replaced")
+    with pytest.raises(wc.WeightsError) as e:
+        wc.verify(str(tmp_path / "_plaqseg" / "." / "models" / "small.pt"))   # spelled differently
+    assert str(e.value).startswith("Not loading _plaqseg/models/small.pt: it is not the file")
+
+    shipped.unlink()
+    with pytest.raises(wc.WeightsError, match="missing or unreadable"):
+        wc.verify(str(shipped))
+
+    mine = tmp_path / "mine.pt"
+    mine.write_bytes(b"my model")
+    assert wc.verify(str(mine)) is False and wc.verify(str(mine)) is False
+    assert capsys.readouterr().out == "Model weights mine.pt: custom weights, not verified.\n"
+
+
+@pytest.mark.parametrize("entry", ["run_inprocess", "warmup", "cli"])
+def test_refusal_happens_before_any_loader_runs(entry, tmp_path, monkeypatch):
+    """torch / ultralytics are replaced by stubs that record being asked to load: real
+    loading is not exercised here."""
+    import types
+    loaded = []
+    fake_u = types.ModuleType("ultralytics")
+    fake_u.YOLO = lambda *a, **k: loaded.append("YOLO")
+    fake_t = types.ModuleType("torch")
+    fake_t.load = lambda *a, **k: loaded.append("torch.load")
+    monkeypatch.setitem(sys.modules, "ultralytics", fake_u)
+    monkeypatch.setitem(sys.modules, "torch", fake_t)
+    from precise import pipeline, weights_check as wc
+    monkeypatch.setattr(wc, "MANIFEST", {k: "0" * 64 for k in wc.MANIFEST})
+    monkeypatch.setattr(pipeline, "_YOLO_CACHE", {})
+    monkeypatch.delenv("PLAQSEG_WEIGHTS", raising=False)
+    img = os.path.join(ROOT, "sample.tif")
+    if entry == "run_inprocess":
+        with pytest.raises(wc.WeightsError):
+            pipeline.run_inprocess(img, out_dir=str(tmp_path / "o"))
+        assert not (tmp_path / "o").exists()
+    elif entry == "warmup":                       # engine_api.warmup calls _load_yolo directly
+        with pytest.raises(wc.WeightsError):
+            pipeline._load_yolo(pipeline.DEFAULT_WEIGHTS)
+    else:
+        import importlib
+        import _plaqseg
+        monkeypatch.delattr(_plaqseg, "run_plaqseg", raising=False)
+        monkeypatch.setitem(sys.modules, "_plaqseg.run_plaqseg", None)   # restored afterwards
+        del sys.modules["_plaqseg.run_plaqseg"]
+        run_plaqseg = importlib.import_module("_plaqseg.run_plaqseg")    # binds the stub YOLO
+        monkeypatch.setattr(run_plaqseg, "YOLO", fake_u.YOLO)
+        monkeypatch.setattr(sys, "argv", ["run_plaqseg.py", pipeline.DEFAULT_WEIGHTS, img,
+                                          str(tmp_path / "o"), "t"])
+        with pytest.raises(SystemExit) as e:
+            run_plaqseg.main()
+        assert str(e.value).startswith("Not loading _plaqseg/models/small.pt")
+    assert loaded == []

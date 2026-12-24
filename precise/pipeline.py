@@ -39,6 +39,7 @@ import cv2  # noqa: E402
 # is fine since run_inprocess is only ever called when Precise is requested.
 from precise import pst_front           # noqa: E402
 from precise import combine             # noqa: E402
+from precise import weights_check       # noqa: E402
 
 # default YOLO weights live next to the repo (or under sys._MEIPASS when frozen)
 DEFAULT_WEIGHTS = os.path.join(_ROOT, "_plaqseg", "models", "small.pt")
@@ -65,6 +66,10 @@ def _trained_imgsz(weights):
     """The imgsz a ultralytics checkpoint was trained at, or None."""
     try:
         import torch
+        # L12 SEC-S6: weights_only=False because an ultralytics checkpoint pickles its model
+        # classes (ultralytics.nn.*, torch.nn.*), which weights_only=True rejects; the except
+        # below would then silently change imgsz. Only custom weights reach this call (the
+        # caller has run weights_check.verify, and the bundled default never comes here).
         ck = torch.load(weights, map_location="cpu", weights_only=False)
         return int((ck.get("train_args") or {}).get("imgsz") or 0) or None
     except Exception:
@@ -74,6 +79,7 @@ def _trained_imgsz(weights):
 def _load_yolo(weights):
     if weights in _YOLO_CACHE:
         return _YOLO_CACHE[weights]
+    weights_check.verify(weights)       # L12 SEC-S6: before the pickle is opened
     from ultralytics import YOLO
     model = YOLO(weights)
     _YOLO_CACHE[weights] = model
@@ -96,6 +102,12 @@ def run_inprocess(image_path, plate_mm=100, out_dir=None, clf=True, clf_thr=None
     # PLAQSEG_WEIGHTS lets a fine-tuned or alternative checkpoint be evaluated through the
     # same pipeline without code changes (validation/benchmarks/).
     weights = weights or os.environ.get("PLAQSEG_WEIGHTS") or DEFAULT_WEIGHTS
+    # L12 SEC-S6: before anything opens the files (_trained_imgsz below loads the checkpoint);
+    # outside every try, so a refusal reaches the caller
+    if weights not in _YOLO_CACHE:
+        weights_check.verify(weights)
+    if clf and combine._CLF_CACHE is None:
+        weights_check.verify(weights_check.CLF_WEIGHTS)
     # Inference size must match what the checkpoint was trained at: the shipped weights were
     # tuned at 1280; a checkpoint fine-tuned at 640 lost 80 % of its recall when run at 1280
     # (validation/benchmarks/vacvplaque_benchmark.md). PLAQSEG_IMGSZ overrides; otherwise the
