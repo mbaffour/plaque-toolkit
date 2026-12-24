@@ -21,16 +21,110 @@ source, kind}, ...]} — the same "plaque-groundtruth-v1" the app already writes
 """
 import csv
 import datetime
+import errno
 import hashlib
 import json
 import os
 import re
 import shutil
+import sys
 
 SCHEMA = "plaque-groundtruth-v1"
 CATALOG_COLS = ["date", "label_id", "sample", "replicate", "image", "image_stored", "label_json",
                 "n_plaques", "n_manual", "mm_per_px", "source", "engine", "app_version",
                 "image_sha1", "notes"]
+
+
+# L12 SEC-S1: what a label file may name as its photo (the app's formats)
+IMAGE_EXTS = (".tif", ".tiff", ".jpg", ".jpeg", ".png", ".heic", ".heif", ".bmp")
+
+
+def file_name(path):
+    """The last part of a path written on any system ('C:\\a\\b.tif' and '/a/b.tif' -> 'b.tif');
+    "" when there is none."""
+    name = re.split(r"[/\\]", str(path or ""))[-1]
+    return "" if name in (".", "..") else name
+
+
+def output_parent(label_json_path):
+    """The folder above a label file that sits in one of the toolkit's output folders (``out`` or
+    ``out_*``, any case), else None. Measure saves labels into ``out/`` and the photo stays one
+    folder up, so that one folder is searched too (L12 SEC-S1, supervisor decision)."""
+    folder = os.path.dirname(os.path.abspath(label_json_path))
+    name = os.path.basename(folder).lower()
+    return os.path.dirname(folder) if (name == "out" or name.startswith("out_")) else None
+
+
+def find_image(label_json_path, meta, search_dir=None):
+    """(photo path or None, refused name or None) for a label file.
+
+    L12 SEC-S1: a label file is data from anywhere, so the paths written in it are never followed.
+    Only the file NAME is used, and only for an image file that really lies in the label file's
+    own folder, in ``search_dir`` (the folder the user chose) or, for a label file in an output
+    folder, in the folder above it. The second value names a file that exists where the label
+    file points but outside those folders, so callers can say so."""
+    dirs = [os.path.dirname(os.path.abspath(label_json_path))]
+    if search_dir and os.path.isdir(search_dir):
+        dirs.append(os.path.abspath(search_dir))
+    if output_parent(label_json_path):
+        dirs.append(output_parent(label_json_path))
+    # where a photo may really be: a symlink that leads anywhere else is not followed
+    allowed = {os.path.realpath(d) for d in dirs}
+    name, recorded = file_name(meta.get("image")), str(meta.get("image_path") or "")
+    stem = os.path.splitext(name)[0]
+    # the exact name in every folder first, then look-alikes (same stem, other extension)
+    for names in ([name], [stem + ext for ext in IMAGE_EXTS if stem] + [file_name(recorded)]):
+        for base in dirs:
+            for n in names:
+                if os.path.splitext(n)[1].lower() not in IMAGE_EXTS:
+                    continue
+                cand = os.path.join(base, n)
+                if os.path.isfile(cand) and os.path.dirname(os.path.realpath(cand)) in allowed:
+                    return cand, None
+    # a network path (UNC) is not even looked at: on Windows that alone contacts the server
+    if (os.path.isabs(recorded) and not recorded.startswith(("//", "\\\\"))
+            and os.path.isfile(recorded)):
+        return None, file_name(recorded)
+    return None, None
+
+
+class LabelStoreError(ValueError):
+    """The store cannot be used as it is; the message is meant for the user."""
+
+
+def _read_catalog(cat):
+    """(header, rows) of catalog.csv; rows are dicts. L12 ROB-F17."""
+    try:
+        with open(cat, newline="", encoding="utf-8-sig") as f:
+            lines = [r for r in csv.reader(f) if r]
+    except (UnicodeDecodeError, csv.Error):
+        lines = None
+    if lines is None or (lines and "label_id" not in lines[0]):
+        raise LabelStoreError("the training store's catalog.csv is not a readable label catalog "
+                              "(%s); move it somewhere else and export again" % cat)
+    header = lines[0] if lines else []
+    rows = []
+    for vals in lines[1:]:
+        # older versions appended full rows under a shorter, older header: read those by position
+        cols = (CATALOG_COLS if len(header) < len(vals) == len(CATALOG_COLS) else header)
+        row = dict(zip(cols, vals))
+        row[None] = vals[len(cols):]            # values beyond the header are kept as they are
+        rows.append(row)
+    return header, rows
+
+
+def _append_to_catalog(cat, row):
+    """Add one row, by column name. The file is rewritten beside itself and swapped in, so an
+    older header is brought up to date and no row lands under the wrong column (L12 ROB-F17)."""
+    header, rows = _read_catalog(cat) if os.path.exists(cat) else ([], [])
+    cols = CATALOG_COLS + [h for h in header if h not in CATALOG_COLS]
+    tmp = cat + ".tmp"
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        for r in rows + [row]:
+            w.writerow([r.get(c, "") for c in cols] + r.get(None, []))
+    os.replace(tmp, cat)
 
 
 def store_root():
@@ -75,13 +169,20 @@ def file_into_store(meta, plaques, image_path=None, *, source="app", engine=None
     `meta`/`plaques` follow the app's schema. Returns the stored label .json path.
     """
     root = os.path.abspath(root or store_root())
+    cat = os.path.join(root, "catalog.csv")
+    if os.path.exists(cat):             # checked first, so a bad catalog leaves no stray files
+        _read_catalog(cat)
+        if not os.access(cat, os.W_OK):
+            raise PermissionError(errno.EACCES, "Permission denied", cat)
     labels_dir = os.path.join(root, "labels")
     imgs_dir = os.path.join(root, "images")
     os.makedirs(labels_dir, exist_ok=True)
     os.makedirs(imgs_dir, exist_ok=True)
 
-    img = image_path or meta.get("image_path") or meta.get("image")
-    stem = os.path.splitext(os.path.basename(meta.get("image") or img or "label"))[0]
+    # L12 SEC-S1: only the image the CALLER hands over is opened, never a path written in meta
+    img = image_path
+    name = file_name(meta.get("image") or img or meta.get("image_path")) or "label"
+    stem = os.path.splitext(name)[0]
     sample, rep = parse_sample_replicate(stem)
     now = _now()
     # stem + timestamp + a short digest of the labels themselves: two exports within one
@@ -105,8 +206,9 @@ def file_into_store(meta, plaques, image_path=None, *, source="app", engine=None
     full_meta = dict(meta)
     # The store is meant to be shared/retrained from: keep the image's name and digest,
     # not the absolute path (which carries the user's home folder / user name).
-    if full_meta.get("image_path"):
-        full_meta["image_path"] = os.path.basename(str(full_meta["image_path"]))
+    for k in ("image", "image_path"):
+        if full_meta.get(k):
+            full_meta[k] = file_name(full_meta[k])
     full_meta.update(schema=SCHEMA, label_id=label_id,
                      date=now.isoformat(timespec="seconds"),
                      sample=sample, replicate=rep, source=source, engine=engine,
@@ -128,18 +230,14 @@ def file_into_store(meta, plaques, image_path=None, *, source="app", engine=None
     # "small" = the detector's small-scale pass (CT-R1 detection D1), not a hand edit
     n_manual = sum(1 for p in plaques if str(p.get("source", "auto")) not in ("auto", "small", "split", "standard-relaxed"))
     row = {"date": full_meta["date"], "label_id": label_id, "sample": sample, "replicate": rep or "",
-           "image": os.path.basename(img) if img else "", "image_stored": image_stored,
+           # the NAME is recorded even when there is no photo to copy (L12 SEC-S1)
+           "image": file_name(img or meta.get("image_path") or meta.get("image")),
+           "image_stored": image_stored,
            "label_json": os.path.relpath(label_json, root).replace("\\", "/"),
            "n_plaques": len(plaques), "n_manual": n_manual,
            "mm_per_px": meta.get("mm_per_px"), "source": source, "engine": engine or "",
            "app_version": app_version or "", "image_sha1": sha or "", "notes": notes}
-    cat = os.path.join(root, "catalog.csv")
-    new = not os.path.exists(cat)
-    with open(cat, "a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=CATALOG_COLS)
-        if new:
-            w.writeheader()
-        w.writerow(row)
+    _append_to_catalog(cat, row)
     return label_json
 
 
@@ -149,10 +247,11 @@ def ingest_label_file(path, *, source="import", notes="", copy_image=True, root=
         d = json.load(f)
     meta = d.get("meta", {})
     plaques = d.get("plaques", d.get("records", []))
-    img = meta.get("image_path")
-    if not (img and os.path.exists(img)):                                # try next to the json
-        cand = os.path.join(os.path.dirname(path), meta.get("image", ""))
-        img = cand if os.path.exists(cand) else None
+    img, refused = find_image(path, meta)                                # L12 SEC-S1
+    if refused:
+        where = "folder and the one above it" if output_parent(path) else "folder"
+        print("%s: %s is outside the label file's %s, so it was not copied; the labels were "
+              "filed without the photo" % (os.path.basename(path), refused, where), file=sys.stderr)
     return file_into_store(meta, plaques, img, source=source, engine=meta.get("engine"),
                            app_version=meta.get("app_version"), notes=notes,
                            copy_image=copy_image, root=root)
@@ -165,19 +264,21 @@ def catalog_summary(root=None):
     if not os.path.exists(cat):
         return 0, 0, {}
     n, tot, by = 0, 0, {}
-    with open(cat, encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            n += 1
-            try:
-                tot += int(r.get("n_plaques") or 0)
-            except ValueError:
-                pass
-            by[r.get("sample", "")] = by.get(r.get("sample", ""), 0) + 1
+    for r in _read_catalog(cat)[1]:
+        n += 1
+        try:
+            tot += int(r.get("n_plaques") or 0)
+        except ValueError:
+            pass
+        by[r.get("sample", "")] = by.get(r.get("sample", ""), 0) + 1
     return n, tot, by
 
 
 if __name__ == "__main__":
     r = store_root()
-    n, tot, by = catalog_summary(r)
+    try:
+        n, tot, by = catalog_summary(r)
+    except (LabelStoreError, OSError) as e:                   # L12 ROB-F17: a sentence, not a trace
+        sys.exit(str(e))
     print("training-data store:", r)
     print("labelled plates: %d | plaques: %d | by sample: %s" % (n, tot, by))

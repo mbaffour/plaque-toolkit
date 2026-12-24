@@ -76,11 +76,14 @@ def main(argv=None):
             "schema": "plaque-groundtruth-v1", "labeller": "fiji"}
     if ns.sample:
         meta["sample_override"] = ns.sample
-    out = ls.file_into_store(meta, plaques,
-                             ns.image if (ns.image and os.path.exists(ns.image)) else None,
-                             source="fiji-manual", engine="manual(fiji)", notes=ns.notes,
-                             copy_image=not ns.no_image)
-    n, tot, by = ls.catalog_summary()
+    try:
+        out = ls.file_into_store(meta, plaques,
+                                 ns.image if (ns.image and os.path.exists(ns.image)) else None,
+                                 source="fiji-manual", engine="manual(fiji)", notes=ns.notes,
+                                 copy_image=not ns.no_image)
+        n, tot, by = ls.catalog_summary()
+    except ls.LabelStoreError as e:                              # L12 ROB-F17
+        raise SystemExit(str(e))
     print("filed %d plaques%s -> %s" % (len(plaques), (" (mm calibrated)" if ns.mmpp else " (pixels only)"),
                                         os.path.basename(out)))
     print("store now: %d labelled plates, %d plaques -> %s" % (n, tot, ls.store_root()))

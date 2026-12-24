@@ -29,9 +29,9 @@ import numpy as np
 import cv2
 import pandas as pd
 
-from PySide6.QtCore import Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal
+from PySide6.QtCore import Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent
 from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPolygonF, QFont,
-                           QTransform, QKeySequence, QShortcut, QFontDatabase)
+                           QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLayout, QSizePolicy, QGraphicsView,
     QGraphicsScene, QGraphicsItem, QGraphicsEllipseItem, QGraphicsRectItem, QGraphicsPolygonItem,
@@ -109,6 +109,54 @@ TOOL_REGION = "region"
 TOOL_ERASE = "erase"
 TOOL_DISH = "dish"
 TOOL_SCALE = "scale"
+
+
+# L12 UX-U16: every line-type word of pgui.PLAQUE_CLASSES and its pen, so the canvas draws
+# whatever the exports and the legend key are told to draw
+_PEN_STYLES = {"solid": Qt.SolidLine, "dashed": Qt.DashLine, "dotted": Qt.DotLine,
+               "dashdot": Qt.DashDotLine}
+
+
+def _set_line_type(pen, style):
+    if style == "longdash":
+        pen.setDashPattern([9.0, 3.0])          # in pen widths; makes it a CustomDashLine
+    else:
+        pen.setStyle(_PEN_STYLES.get(style, Qt.SolidLine))
+
+
+# L12 UX-U15: a crosshair plus a small mark per tool, so the pointer shows which tool is active
+_CURSOR_CACHE = {}
+
+
+def _tool_cursor(tool):
+    if tool == TOOL_SELECT:
+        return QCursor(Qt.OpenHandCursor)          # drag = pan, click = select
+    if tool not in _CURSOR_CACHE:
+        pm = QPixmap(32, 32)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        for colour, width in ((QColor(0, 0, 0), 3.5), (QColor(255, 255, 255), 1.5)):
+            p.setPen(QPen(colour, width, Qt.SolidLine, Qt.RoundCap))
+            for x0, y0, x1, y1 in ((11, 2, 11, 8), (11, 14, 11, 20), (2, 11, 8, 11), (14, 11, 20, 11)):
+                p.drawLine(x0, y0, x1, y1)
+            if tool == TOOL_ADD:                   # plus
+                p.drawLine(18, 25, 29, 25); p.drawLine(23, 20, 23, 30)
+            elif tool == TOOL_FREEHAND:            # a freehand stroke
+                p.drawPolyline([QPoint(17, 28), QPoint(20, 21), QPoint(24, 28), QPoint(29, 20)])
+            elif tool == TOOL_REGION:              # a box
+                p.drawRect(18, 20, 11, 9)
+            elif tool == TOOL_ERASE:               # a cross
+                p.drawLine(19, 20, 28, 29); p.drawLine(28, 20, 19, 29)
+            elif tool == TOOL_DISH:                # the dish
+                p.drawEllipse(18, 19, 11, 11)
+            else:                                  # a ruler
+                p.drawLine(17, 27, 30, 27)
+                for x in (17, 21, 26, 30):
+                    p.drawLine(x, 27, x, 22)
+        p.end()
+        _CURSOR_CACHE[tool] = QCursor(pm, 11, 11)
+    return _CURSOR_CACHE[tool]
 
 
 def _circle_from_3(p1, p2, p3):
@@ -219,6 +267,23 @@ def _pt(e):
         return e.pos()
 
 
+# L12 UX-U3: trackpad finger travel (px) that zooms as much as one mouse-wheel notch
+_PIXELS_PER_NOTCH = 60.0
+
+
+def _wheel_factor(e):
+    """Zoom factor of one wheel event, in proportion to how far it scrolled (1.0 for a sideways
+    swipe). A mouse-wheel notch (angle 120) is 1.2; a trackpad sends many small events, which
+    used to count as a whole notch each (ten of them: 6.2x)."""
+    dy, px = e.angleDelta().y(), e.pixelDelta()
+    # a trackpad has scroll phases and pixel distances; a mouse wheel has neither
+    if not px.isNull() and (e.phase() != Qt.NoScrollPhase or e.angleDelta().isNull()):
+        steps = px.y() / _PIXELS_PER_NOTCH
+    else:
+        steps = dy / 120.0
+    return 1.2 ** max(-3.0, min(3.0, steps))
+
+
 class _View(QGraphicsView):
     """Image view. Wheel / +/- = zoom-at-cursor (clamped). In Select tool: drag = pan,
     click = toggle one plaque, Shift+drag = box-select, Ctrl+drag = box-deselect. Middle-drag
@@ -249,6 +314,7 @@ class _View(QGraphicsView):
         self._sb_drag = False      # dragging the scale bar
         self._sb_last = None
         self._fitting = False
+        self._zoom_anchor = None   # (viewport pos, image point) the running zoom is centred on
 
     def _page(self):
         """The scroll area the editor's tab sits in (None outside the app)."""
@@ -269,7 +335,7 @@ class _View(QGraphicsView):
         # the PAGE, so the rows below the image stay reachable; it zooms when Ctrl is held, when
         # the image has the focus (click it first), or when the page does not scroll.
         if (e.modifiers() & Qt.ControlModifier) or self.hasFocus() or not self._page_scrolls():
-            self.zoom_by(1.2 if e.angleDelta().y() > 0 else 1.0 / 1.2)
+            self.zoom_by(_wheel_factor(e), at=e.position())
         else:
             # handed to the page's scroll bar explicitly (Qt does not pass a synthesized wheel
             # event on to the parent, and this way every wheel event behaves the same)
@@ -287,7 +353,34 @@ class _View(QGraphicsView):
             finally:
                 self._fitting = False
 
-    def zoom_by(self, f):
+    def show_tool_cursor(self):
+        self.viewport().setCursor(_tool_cursor(self.owner.tool))
+
+    def cancel_in_progress(self):
+        """L12 UX-U15: drop whatever the tool has half done. True when there was something."""
+        o, done = self.owner, False
+        if getattr(self, "_free_item", None) is not None:
+            self.scene().removeItem(self._free_item)
+            self._free_item = None; self._free_pts = []; done = True
+        if self._temp is not None:
+            self.scene().removeItem(self._temp)
+            self._temp = None; self._box_mode = None; done = True
+        if o._dish_pts or o._scale_pts:
+            o._clear_calib_markers(); done = True
+        return done
+
+    def viewportEvent(self, e):
+        # L12 UX-U3: trackpad pinch
+        if e.type() == QEvent.NativeGesture and e.gestureType() == Qt.ZoomNativeGesture:
+            self.zoom_by(max(0.5, min(2.0, 1.0 + e.value())), at=e.position())
+            e.accept()
+            return True
+        return super().viewportEvent(e)
+
+    def zoom_by(self, f, at=None):
+        """Zoom by ``f`` (clamped). ``at`` = the viewport point that stays put (the cursor)."""
+        if f == 1.0:
+            return
         self.owner._auto_fit = False
         cur = self.transform().m11()
         fit = getattr(self.owner, "_fit_scale", cur) or cur
@@ -297,8 +390,26 @@ class _View(QGraphicsView):
             f = lo / cur
         elif target > hi:
             f = hi / cur
-        if abs(f - 1.0) > 1e-3:
+        if abs(f - 1.0) <= 1e-6:            # (small pinch / trackpad steps still count)
+            return
+        if at is None:
             self.scale(f, f)
+            return
+        # remember the image point under the cursor for as long as it stays there, so the
+        # whole-pixel rounding of the scroll bars cannot add up over many small steps
+        a = self._zoom_anchor
+        if a is None or (a[0] - at).manhattanLength() > 1 or \
+                (self.viewportTransform().map(a[1]) - at).manhattanLength() > 3:
+            a = (QPointF(at), self.viewportTransform().inverted()[0].map(at))
+            self._zoom_anchor = a
+        anchor = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)
+        self.scale(f, f)
+        self.setTransformationAnchor(anchor)
+        d = self.viewportTransform().map(a[1]) - at
+        h, v = self.horizontalScrollBar(), self.verticalScrollBar()
+        h.setValue(h.value() + int(round(d.x())))
+        v.setValue(v.value() + int(round(d.y())))
 
     def mousePressEvent(self, e):
         pos = _pt(e)
@@ -307,7 +418,7 @@ class _View(QGraphicsView):
         self._moved = False
         if e.button() == Qt.MiddleButton:
             self._panning = True; self._pan_last = pos
-            self.setCursor(Qt.ClosedHandCursor); return
+            self.viewport().setCursor(Qt.ClosedHandCursor); return
         if e.button() == Qt.RightButton:
             self.owner._erase_at(self._press_scene); return
         if e.button() != Qt.LeftButton:
@@ -316,7 +427,7 @@ class _View(QGraphicsView):
         # started on it used to move the bar and mark the plate edited (CT-R2 N12)
         if self.owner.tool == TOOL_SELECT and self.owner._sb_hit(self._press_scene):
             self._sb_drag = True; self._sb_last = self._press_scene
-            self.setCursor(Qt.SizeAllCursor); return
+            self.viewport().setCursor(Qt.SizeAllCursor); return
         tool = self.owner.tool
         if tool == TOOL_SELECT:
             mods = e.modifiers()
@@ -326,7 +437,7 @@ class _View(QGraphicsView):
                 self.scene().addItem(self._temp)
                 self._temp.setRect(QRectF(self._press_scene, self._press_scene)); return
             self._panning = True; self._pan_last = pos
-            self.setCursor(Qt.ClosedHandCursor); return
+            self.viewport().setCursor(Qt.ClosedHandCursor); return
         if tool == TOOL_ERASE:
             self.owner._erase_at(self._press_scene); return
         if tool == TOOL_ADD:
@@ -377,9 +488,9 @@ class _View(QGraphicsView):
 
     def mouseReleaseEvent(self, e):
         if self._sb_drag and e.button() == Qt.LeftButton:
-            self._sb_drag = False; self.setCursor(Qt.ArrowCursor); return
+            self._sb_drag = False; self.show_tool_cursor(); return
         if self._panning and e.button() in (Qt.LeftButton, Qt.MiddleButton):
-            self._panning = False; self.setCursor(Qt.ArrowCursor)
+            self._panning = False; self.show_tool_cursor()
             if e.button() == Qt.LeftButton and not self._moved and self.owner.tool == TOOL_SELECT:
                 self.owner._toggle_select_at(self.mapToScene(_pt(e)))
             return
@@ -431,7 +542,10 @@ class _View(QGraphicsView):
         elif k in (Qt.Key_0, Qt.Key_Home):
             self.owner._reset_view()
         elif k == Qt.Key_Escape:
-            self.owner._clear_selection()
+            if self.cancel_in_progress():
+                self.owner._update_hint("cancelled")
+            else:
+                self.owner._clear_selection()
         else:
             super().keyPressEvent(e)
 
@@ -523,6 +637,7 @@ class PlaqueCanvas(QWidget):
         self.scene.addPixmap(pm)
         self.scene.setSceneRect(QRectF(pm.rect()))
         self.view = _View(self); self.view.setScene(self.scene)
+        self.view.show_tool_cursor()
         self.view.setMinimumHeight(170)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(6)
@@ -815,6 +930,7 @@ class PlaqueCanvas(QWidget):
             self._clear_calib_markers()
         if key in self._btns:
             self._btns[key].setChecked(True)
+        self.view.show_tool_cursor()
         if key == TOOL_DISH:
             self._update_hint("Set plate: click 3 points around the dish rim; the mm scale "
                               "re-calibrates to your circle.")
@@ -1268,10 +1384,8 @@ class PlaqueCanvas(QWidget):
             # colour and line style from the one class map the exports use (pgui.PLAQUE_CLASSES)
             _name, rgb, style = pgui.PLAQUE_CLASSES[pgui.plaque_class(p, bool(p.get("overlap")))]
             pen = QPen(_SEL if sel else QColor(*rgb), 2.4 if sel else 1.4); pen.setCosmetic(True)
-            if style == "dashed" and not sel:
-                pen.setStyle(Qt.DashLine)      # dashed + pink = "overlaps a neighbour"
-            elif style == "dotted" and not sel:
-                pen.setStyle(Qt.DotLine)       # dotted = counted, size not used (CT-R2 N3)
+            if not sel:                        # dashed = overlaps a neighbour, dotted = size
+                _set_line_type(pen, style)     # not used (CT-R2 N3)
             if p["kind"] == "circle":
                 r = float(p.get("radius", math.sqrt(max(p["area_pxl"], 1) / math.pi)))
                 cx, cy = p["center"]
@@ -1860,7 +1974,8 @@ class PlaqueCanvas(QWidget):
         dest = path or os.path.join(self.out_dir, f"{name}_fiji")
         try:
             info = fiji_export.save_bundle(self._plaques, self.orig_bgr, self.plate, self.ppm,
-                                           self.lawn_gray, dest, name, published=self._pub())
+                                           self.lawn_gray, dest, name, published=self._pub(),
+                                           key_on_figure=bool(self.key_on_figure))
         except Exception as e:
             self._update_hint("the Fiji bundle could not be written: %s" % e)
             self._info("Fiji bundle failed", str(e))
@@ -1895,7 +2010,8 @@ class PlaqueCanvas(QWidget):
                          "diam_mm": (round(float(dia_mm), 3) if self.ppm else None),
                          "source": p.get("source", "auto"), "kind": p["kind"]})
         meta = {"image": os.path.basename(self.image_path),
-                "image_path": os.path.abspath(self.image_path),
+                # L12 SEC-S7: the file NAME only, never the folder (it carries the user name)
+                "image_path": os.path.basename(self.image_path),
                 "mm_per_px": self.ppm, "n_plaques": len(recs),
                 "n_manual": sum(1 for r in recs if r["source"] not in pgui.DETECTOR_SOURCES),
                 "dish_diam_px": (self.plate or {}).get("diam_px"),
@@ -1906,8 +2022,9 @@ class PlaqueCanvas(QWidget):
         csv_path = os.path.splitext(path)[0] + ".csv"
         pd.DataFrame(recs).to_csv(csv_path, index=False)
         # Also file a copy + metadata into the persistent training-data store, so labels accumulate
-        # into a dataset for retraining. Best-effort: never let it block or break the export.
-        store_note = ""
+        # into a dataset for retraining. It never blocks the export, but a failure is SAID (L12
+        # ROB-F17: it used to be swallowed, and the user believed the store was growing).
+        store_note, store_failed = "", ""
         try:
             import label_store
             try:
@@ -1918,9 +2035,25 @@ class PlaqueCanvas(QWidget):
                                         source="app-editor", app_version=_appver)
             store_note = "\n\nAlso filed into your training store (for retraining):\n%s" \
                 % label_store.store_root()
-        except Exception:                                           # noqa: BLE001
-            pass
-        self._update_hint("saved %d labels → %s" % (len(recs), os.path.basename(path)))
+        except Exception as e:                                      # noqa: BLE001
+            reason = str(e)
+            if isinstance(e, OSError) and e.strerror:
+                reason = ("%s: %s. Set PLAQUE_TRAINING_DIR to a folder you can write to"
+                          % (e.strerror, e.filename))
+            try:
+                where = " (%s)" % label_store.store_root()
+            except Exception:                                       # noqa: BLE001
+                where = ""
+            store_failed = "; NOT filed into the training store"
+            store_note = ("\n\nThe labels were saved, but NOT filed into your training store%s:\n%s."
+                          % (where, reason))
+        self._update_hint("saved %d labels → %s%s" % (len(recs), os.path.basename(path), store_failed))
+        # L12 SEC-S1: ask the rule Validate uses whether it will find THIS photo from here
+        import label_store
+        found = label_store.find_image(path, meta)[0]
+        if not (found and os.path.samefile(found, self.image_path)):
+            store_note += ("\n\nTo score these labels on the Validate tab, keep a copy of %s in the "
+                           "same folder as the labels file." % meta["image"])
         self._info("Ground truth saved",
                    "Saved %d plaque labels (%d hand-edited):\n\n%s\n%s%s\n\n"
                    "Use these as the gold standard to score the engines (precision / recall) "

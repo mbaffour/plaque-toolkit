@@ -31,6 +31,12 @@ import sys
 import numpy as np
 import pandas as pd
 
+try:
+    import label_store
+except ImportError:  # run as a script from inside app/: the repo root is not on the path yet
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import label_store
+
 
 # Lazy / path-tolerant imports of the engine + GUI helpers. When run as a script we insert the
 # repo root on sys.path in __main__ first; when imported as app.validate the package is already
@@ -51,8 +57,6 @@ def _measure_fn():
         from .. import plaque_gui as pgui  # type: ignore
     return pgui.measure
 
-
-IMAGE_EXTS = (".tif", ".tiff", ".jpg", ".jpeg", ".png", ".heic", ".heif")
 
 # mode -> kwargs for engine_api.detect_single (precise is handled separately via detect_precise)
 # Current / Sensitive run the app's default plaque size (engine_api.DEFAULT_PLAQUE_SIZE)
@@ -191,32 +195,11 @@ def match_and_score(gt_pts, det_pts, match_frac=0.5, min_radius_px=4.0):
 #  Per-plate scoring against a label file
 # --------------------------------------------------------------------------- #
 def _resolve_image_path(label_json_path, meta, search_dir=None):
-    """Find the plate image: prefer meta['image_path'] (abs); fall back to a file named
-    meta['image'] next to the JSON, then in ``search_dir`` (the folder the user chose, CT-R3);
-    finally any file there with a matching stem + known extension."""
-    img = meta.get("image_path")
-    if img and os.path.exists(img):
-        return img
-    dirs = [os.path.dirname(os.path.abspath(label_json_path))]
-    if search_dir and os.path.isdir(search_dir) and os.path.abspath(search_dir) not in dirs:
-        dirs.append(os.path.abspath(search_dir))
-    name = meta.get("image")
-    for base_dir in dirs:
-        if name:
-            cand = os.path.join(base_dir, name)
-            if os.path.exists(cand):
-                return cand
-            stem = os.path.splitext(name)[0]
-            for ext in IMAGE_EXTS:
-                cand = os.path.join(base_dir, stem + ext)
-                if os.path.exists(cand):
-                    return cand
-        # last resort: original image_path basename there
-        if img:
-            cand = os.path.join(base_dir, os.path.basename(img))
-            if os.path.exists(cand):
-                return cand
-    return img  # may be None / nonexistent; caller will error informatively
+    """The plate image of a label file, or None: matched by file NAME next to the JSON, in
+    ``search_dir`` (the folder the user chose, CT-R3) and, for a label file in an ``out`` folder,
+    one folder up; a matching stem + known extension is the last resort. L12 SEC-S1: the path
+    written in the file is never followed."""
+    return label_store.find_image(label_json_path, meta, search_dir)[0]
 
 
 # CT-R3 F6: the engine a row was scored with, plaque size included ("Current, Auto")
@@ -302,14 +285,24 @@ def score_label_file(label_json_path, mode="precise", match_frac=0.5, progress=N
         raise ValueError("%d of %d labelled plaques have no x_px/y_px coordinates; re-export the "
                          "labels from the Measure tab" % (len(gt_plaques) - len(gt_pts), len(gt_plaques)))
 
-    image_path = _resolve_image_path(label_json_path, meta, search_dir)
-    if not image_path or not os.path.exists(image_path):
+    image_path, refused = label_store.find_image(label_json_path, meta, search_dir)
+    above = label_store.output_parent(label_json_path)
+    if refused:                                                    # L12 SEC-S1
+        searched = ("its own folder, the folder above it and the chosen folder" if above
+                    else "its own folder and the chosen folder")
+        raise FileNotFoundError(
+            "the label file points to %s outside %s, so it was not opened; put the photo next to "
+            "the label file and run again" % (refused, searched))
+    if not image_path:
         # CT-R3: say it plainly (the bundled validation/ground_truth labels name photos that
         # are not in the repository)
-        named = meta.get("image") or os.path.basename(str(meta.get("image_path") or "")) or "?"
+        named = (label_store.file_name(meta.get("image"))
+                 or label_store.file_name(meta.get("image_path")) or "?")
+        searched = ("next to it, in the folder above or in the chosen folder" if above
+                    else "next to it or in the chosen folder")
         raise FileNotFoundError(
-            "the image named in this label file (%s) was not found next to it or in the chosen "
-            "folder; put the photo there and run again" % named)
+            "the image named in this label file (%s) was not found %s; put the photo there and "
+            "run again" % (named, searched))
 
     plate_mm = _plate_mm_from_meta(meta)
     if plate_mm is None:
