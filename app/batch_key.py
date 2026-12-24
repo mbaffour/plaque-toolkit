@@ -2,46 +2,56 @@
 figure rule). Nothing is drawn or worded here: the outline classes, their colours and names are
 plaque_gui's, the key and its sentence plaque_stats/legend_key.py's.
 
-batch_measure writes each annotated image's own key beside it but does not return the keys, so
-they are rebuilt from the run's plaque table (all_df: SOURCE, OVERLAP and QC_FLAG are exactly what
-an outline's class is decided from). A key therefore always describes the run on screen."""
+batch_measure returns the key it built for each annotated image ({image file name: key}), and
+carries the same dict on the plaque table (all_df.attrs["keys"], which is what the tab keeps).
+A key therefore always describes the run on screen."""
 import os
 
 import plaque_gui as pgui
 
 
-def _rows(all_df, images):
-    if all_df is None or not len(all_df) or "SOURCE" not in getattr(all_df, "columns", ()):
-        return []
-    df = all_df[all_df["IMAGE"].isin(list(images))]
-    return [({"source": s, "qc_flag": f if isinstance(f, str) else ""}, o == "yes")
-            for s, f, o in zip(df["SOURCE"], df["QC_FLAG"], df["OVERLAP"])]
+def plate_keys(all_df):
+    """{image file name: key} of the run that made `all_df`; an image without plaques has none."""
+    return getattr(all_df, "attrs", {}).get("keys") or {}
 
 
-def run_key(all_df, images, precise=False):
+def run_key(all_df, images):
     """The key of every outline class present on the annotated images `images` together, or None
-    when they hold no plaque. For ONE image it is the key drawn on, and saved beside, that image
-    (plaque_gui.plate_key; pinned by tests/test_l12_ui.py)."""
-    rows = _rows(all_df, images)
-    present = {pgui.plaque_class(p, ov) for p, ov in rows}
+    when they hold no plaque. For ONE image it is that image's own key; for several, their keys'
+    rows merged in plaque_gui's class order."""
+    wanted = set(images)
+    keys = [k for image, k in plate_keys(all_df).items() if image in wanted]
+    if len(keys) < 2:
+        return keys[0] if keys else None
+    # a row's class is told by how it is drawn (colour + line style), in outline_key's own terms
+    ref = pgui.outline_key([(c, pgui.PLAQUE_CLASSES[c][1], pgui.PLAQUE_CLASSES[c][2])
+                            for c in pgui.CLASS_ORDER])
+    drawn = [(e["colour"], e["linestyle"]) for e in ref["entries"]]
+    names = [{} for _ in drawn]              # per class: the plates' row names, first seen first
+    for key in keys:
+        for e in key["entries"]:
+            names[drawn.index((e["colour"], e["linestyle"]))][e["label"]] = None
     spec = []
-    for k in pgui.CLASS_ORDER:
-        if k not in present:
+    for c, labels in zip(pgui.CLASS_ORDER, names):
+        if not labels:
             continue
-        _n, rgb, line = pgui.PLAQUE_CLASSES[k]
-        name = pgui.class_name(k, precise)
-        if k == "nosize":
-            why = [pgui._NOSIZE_REASON.get(pgui.size_note(p)) for p, _ov in rows]
-            name = "%s: %s" % (name, " / ".join(dict.fromkeys(w for w in why if w)))
+        labels = list(labels)
+        name = labels[0]
+        if c == "nosize":                    # "size not used: why / why": every plate's reasons
+            head = name.split(": ", 1)[0]
+            why = dict.fromkeys(w for x in labels for w in x.split(": ", 1)[1].split(" / "))
+            name = "%s: %s" % (head, " / ".join(why))
+        _n, rgb, line = pgui.PLAQUE_CLASSES[c]
         spec.append((name, rgb, line))
     return pgui.outline_key(spec)
 
 
 def run_text(all_df, images, precise=False):
     """The legend text starter of run_key ('' for no plaque). Also '' when the legend-key helper
-    cannot be imported: as on the Measure canvas, a key never blocks showing a run's results."""
+    cannot be imported: as on the Measure canvas, a key never blocks showing a run's results.
+    `precise` is not needed any more: the run's keys already carry their names."""
     try:
-        key = run_key(all_df, images, precise)
+        key = run_key(all_df, images)
         if not key:
             return ""
         from plaque_stats import legend_key
@@ -58,11 +68,11 @@ def save_keys(all_df, images, dest_dir, precise=False):
     out = []
     keyed = []
     for image in images:
-        key = run_key(all_df, [image], precise)
+        key = run_key(all_df, [image])
         if key:
             keyed.append(image)
             out += pgui.write_key_files_for(key, os.path.join(dest_dir, "out_" + image))
     if len(keyed) > 1:
-        out += legend_key.write_key_files(run_key(all_df, keyed, precise),
+        out += legend_key.write_key_files(run_key(all_df, keyed),
                                           os.path.join(dest_dir, "batch"), formats=("png", "svg", "pdf"))
     return out

@@ -348,7 +348,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     Returns
     -------
     dict with keys: summary_df, all_df, out_dir, n_images, errors, output_names, skipped, skipped_note, cancelled, plaque_size (the plaque size
-    that ran; None for Precise).
+    that ran; None for Precise), keys ({image file name: legend key of its annotated image};
+    also in all_df.attrs["keys"]).
     """
     # Imported here (not at module top) so importing this module stays cheap and
     # never drags in cv2 / the engine just to call find_images.
@@ -404,6 +405,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     all_frames = []     # list of per-image plaque DataFrames -> all_plaques.csv
     errors = []         # list of {"image", "error"} for failures
     det_info = {}       # image -> dish provenance (CT-R1 detection D2-D4)
+    keys = {}           # image -> legend key of its annotated image (none without plaques)
 
     # ---- mark the folder "not finished" before anything is measured (L12 ROB-F9) ------- #
     import uuid
@@ -537,6 +539,17 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
                 row["notes"] = "  ".join(notes)
             plate_rows.append(row)
 
+            # the legend key of this annotated image, from the same plaques, flags and builder
+            # as the files save_results wrote beside it (L12: one key implementation)
+            try:
+                key = plaque_gui.plate_key([dict(p, qc_flag=f)
+                                            for p, f in zip(plaques, df["QC_FLAG"])],
+                                           mode == "precise")
+            except Exception:                        # a key must never fail a plate
+                key = None
+            if key:
+                keys[os.path.basename(path)] = key
+
             # add the IMAGE column and stash for the combined all_plaques.csv
             df = df.copy()
             df.insert(0, "IMAGE", os.path.basename(path))
@@ -604,6 +617,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
         _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
 
+    all_df.attrs["keys"] = keys     # travels with the table the Batch tab keeps (batch_key)
+
     by_file = {os.path.basename(p): n for p, n in names.items()}
     # Provenance sibling: which engine, settings and toolkit version made these
     # CSVs (PT-9). Purely additive -- no measurement column changes. Written LAST: its
@@ -627,6 +642,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         "summary_df": summary_df,
         "all_df": all_df,
         "out_dir": out_dir,
+        "keys": keys,                   # image file name -> its legend key (plaque_gui.plate_key)
         "n_images": N,
         "skipped": skipped,             # [{"file", "reason"}]: pictures not measured
         "skipped_note": skipped_note(skipped),
