@@ -1,0 +1,145 @@
+"""L12 lane "stats3": a preset figure is never wider than its column; the legend text names the mark
+the key draws; a workbook that expands without limit is refused; the web app holds no pyplot state;
+one single-column hint; a figure does not depend on what else the process did."""
+import os
+import re
+import struct
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATS = os.path.join(ROOT, "plaque_stats")
+sys.path.insert(0, STATS)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+import matplotlib
+matplotlib.use("Agg")
+import numpy as np
+import pandas as pd
+from matplotlib.font_manager import FontProperties
+
+import app_py as A  # noqa: E402
+import plaque_stats as ps  # noqa: E402
+from test_l12_stats2 import _frame, _preset_cases, _sel, _svg_font_sizes  # noqa: E402
+
+LONG = "Mycobacterium smegmatis mc2155 pLAM12 phage BPsDelta33HTH_HRM10 "
+
+
+# ------------------------------------------------------------- item 1: the column is never exceeded
+def _widths_mm(fig, tmp_path, dpi=300):
+    """The widths of the files save_figure_file() writes, read from the files."""
+    out = {}
+    for fmt in ("png", "svg", "pdf"):
+        p = str(tmp_path / ("f." + fmt))
+        ps.save_figure_file(fig, p, dpi)
+        with open(p, "rb") as fh:
+            b = fh.read()
+        if fmt == "png":
+            out[fmt] = struct.unpack(">II", b[16:24])[0] / float(dpi) * 25.4
+        elif fmt == "svg":
+            out[fmt] = float(re.search(rb'<svg[^>]*width="([\d.]+)pt"', b)[1]) / 72 * 25.4
+        else:
+            out[fmt] = float(re.search(rb"/MediaBox \[ *0 0 ([\d.]+) ", b)[1]) / 72 * 25.4
+    return out
+
+
+def _with_hosts(names, hosts):
+    return pd.concat([_frame(groups=names).assign(host=h) for h in hosts], ignore_index=True)
+
+
+def _overflow_cases():
+    """Each was wider than its column here before the rule (measured: up to 362 mm)."""
+    unbroken = ["X" * 120 + c for c in "abc"]
+    g = dict(subgroup="host", control="K12")
+    return {"one-sample": (_frame(groups=(LONG * 2,)), {}),
+            "unbroken": (_frame(groups=unbroken), {}),
+            "unbroken-key-off": (_frame(groups=unbroken), dict(place_key=False)),
+            "coloured-unbroken": (_frame(groups=unbroken), dict(violin_fill="group")),
+            "grouped-long-key": (_with_hosts("ABC", ["K12", LONG * 2]), g)}
+
+
+def _check(df, kw, preset, tmp_path, dpi=300):
+    column = ps.SIZE_PRESETS[preset]["column_mm"]
+    a = A.compute(df, _sel(df, size_preset=preset, **kw))
+    a["opts"]["dpi"] = dpi
+    fig = A.make_figure(a)
+    w = _widths_mm(fig, tmp_path, dpi)
+    assert max(w.values()) <= column, w
+    assert min(w.values()) >= 0.94 * column, w
+    assert min(_svg_font_sizes((tmp_path / "f.svg").read_text(encoding="utf-8"))) >= 6.0
+    # the key on the figure and the stand-alone one name the same things (line breaks aside)
+    key, legend = ps._lk.from_figure(fig), fig.axes[0].get_legend()
+    if legend is not None:
+        alone = ps._lk.key_figure(key).legends[0]
+        squash = [re.sub(r"\s", "", t.get_text()) for t in legend.get_texts()]
+        assert squash == [re.sub(r"\s", "", t.get_text()) for t in alone.get_texts()]
+    return fig
+
+
+@pytest.mark.parametrize("preset", ["single", "double"])
+@pytest.mark.parametrize("case", sorted(_overflow_cases()))
+def test_a_preset_figure_with_overflowing_names_fits_its_column(case, preset, tmp_path):
+    df, kw = _overflow_cases()[case]
+    _check(df, kw, preset, tmp_path)
+
+
+@pytest.mark.parametrize("dpi", [100, 600])
+def test_the_column_holds_at_the_export_dpi_asked_for(dpi, tmp_path):
+    df, kw = _preset_cases()["long"]
+    _check(df, kw, "single", tmp_path, dpi)
+
+
+def _longer_text(monkeypatch, factor=1.05):
+    """Stand-in for another matplotlib: every text 5 % longer in every renderer."""
+    real = FontProperties.set_size
+
+    def set_size(self, size):
+        real(self, size)
+        self._size *= factor
+    monkeypatch.setattr(FontProperties, "set_size", set_size)
+
+
+@pytest.mark.parametrize("preset", ["single", "double"])
+@pytest.mark.parametrize("case", ["example", "long", "grouped"])
+def test_preset_figures_fit_when_text_is_5_percent_longer(monkeypatch, case, preset, tmp_path):
+    _longer_text(monkeypatch)
+    df, kw = _preset_cases()[case]
+    _check(df, kw, preset, tmp_path)
+
+
+@pytest.mark.parametrize("preset", ["single", "double"])
+@pytest.mark.parametrize("case", sorted(_overflow_cases()))
+def test_overflowing_names_fit_when_text_is_5_percent_longer(monkeypatch, case, preset, tmp_path):
+    _longer_text(monkeypatch)
+    df, kw = _overflow_cases()[case]
+    _check(df, kw, preset, tmp_path)
+
+
+def test_the_ci_case_fits_when_text_is_10_percent_longer(monkeypatch, tmp_path):
+    """long-double-174, the case CI failed on: 174.7 mm here with text 10 % longer before the rule."""
+    _longer_text(monkeypatch, 1.1)
+    df, kw = _preset_cases()["long"]
+    _check(df, kw, "double", tmp_path)
+
+
+def test_the_callers_options_are_not_changed_by_the_fitting():
+    d = ps.normalize(_frame(groups=(LONG * 2,)), "group", "diameter_mm", "replicate", "metric")[0]
+    p = ps.SIZE_PRESETS["single"]
+    o = dict(ps.DEFAULTS, width=p["width"], height=p["height"], size_scale=p["size_scale"])
+    before = dict(o)
+    ps.plot_violin(d, [LONG * 2], o, "diameter_mm", {})
+    assert o == before
+
+
+@pytest.mark.parametrize("dpi", [72, 100, 150, 600])
+@pytest.mark.parametrize("ext", ["png", "tiff"])
+def test_saving_at_another_dpi_than_fitted_for_still_holds_the_column(dpi, ext, tmp_path):
+    """long-single fits at 300 dpi and came out 85.09 mm at 100 dpi."""
+    from PIL import Image
+    df, kw = _preset_cases()["long"]
+    fig = A.make_figure(A.compute(df, _sel(df, size_preset="single", **kw)))
+    p = str(tmp_path / ("f." + ext))
+    ps.save_figure_file(fig, p, dpi)
+    with Image.open(p) as im:
+        assert 0.94 * 85 <= im.size[0] / float(dpi) * 25.4 <= 85
