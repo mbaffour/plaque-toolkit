@@ -100,9 +100,16 @@ def test_embedded_key_is_the_standalone_key_and_text_names_its_colours(web, tmp_
 def test_switch_off_serves_the_figure_and_on_serves_it_with_the_key(web, tmp_path, monkeypatch):
     path, key, img = _figure(web, tmp_path, BOTH, monkeypatch)
     assert web._figure_to_show(path, key, False) == path
-    with_key = cv2.imread(web._figure_to_show(path, key, True))
-    assert with_key.shape == web._engine().pgui.place_key(img, key)[0].shape
-    assert with_key.shape != img.shape
+    pgui = web._engine().pgui
+    written, real = [], pgui.write_figure
+    monkeypatch.setattr(pgui, "write_figure", lambda a, p: written.append(a) or real(a, p))
+    assert os.path.exists(web._figure_to_show(path, key, True))
+    placed, figure = written[0], web._read_bgr(path)     # the web path reads the saved figure
+    x, y = pgui.key_origin(figure.shape, pgui.key_image_for(figure.shape, key).shape)
+    patch = pgui.key_image_for(figure.shape, key)
+    assert np.array_equal(placed[y:y + patch.shape[0], x:x + patch.shape[1]], patch)
+    assert np.array_equal(placed[:figure.shape[0], :figure.shape[1]], figure)
+    assert placed.shape != figure.shape
 
 
 def test_no_plaques_means_no_key_and_no_key_files(web, tmp_path):
@@ -137,6 +144,18 @@ def test_run_precise_returns_the_keyed_figure_and_leaves_the_measurement(web, tm
     pd.testing.assert_frame_equal(df, pd.read_csv(csv))
     assert os.path.basename(figure) == web.FIGURE_NAME
     assert [e["label"] for e in summary["web_key"]["entries"]] == ["auto-detected"]
+
+
+def test_the_warning_pass_leaves_the_engine_switches_as_they_were(web, tmp_path, monkeypatch):
+    pst = web._engine().pst
+    csv = str(tmp_path / "precise.csv")
+    _df([(900, 900, 40, "plaqseg")]).to_csv(csv, index=False)
+    fake_pipeline(monkeypatch, csv)
+    names = ("small_plaques", "sensitive", "watershed_enabled", "use_published")
+    for name in names:
+        monkeypatch.setattr(pst, name, False)
+    web._run_precise(SAMPLE, 100, True, str(tmp_path))
+    assert [getattr(pst, n) for n in names] == [False] * 4
 
 
 def test_engine_loads_when_the_app_file_is_the_module_app():
@@ -175,7 +194,7 @@ def test_a_file_over_30_mb_is_refused(web, tmp_path, monkeypatch):
     big = tmp_path / "big.png"
     with open(str(big), "wb") as fh:
         fh.truncate(30 * 1024 * 1024 + 1)
-    assert _refusal(web, monkeypatch, big).startswith("This file is 30 MB; the limit is 30 MB. Resize")
+    assert _refusal(web, monkeypatch, big).startswith("This file is 30.1 MB; the limit is 30 MB. Resize")
 
 
 @pytest.mark.parametrize("side", [8000, 30000])     # our limit; Pillow's own refusal

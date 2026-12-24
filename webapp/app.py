@@ -12,6 +12,7 @@
 import atexit
 import html
 import importlib.util
+import math
 import os
 import sys
 import shutil
@@ -157,7 +158,14 @@ def _run_precise(image_path, plate_mm, clf, out_dir):
     df = pd.read_csv(csv) if csv and os.path.exists(csv) else pd.DataFrame()
     # AFTER the measurement, so it cannot change a number: the dish, the way the desktop app
     # gets it for a Precise run
-    base = _engine().detect_single(image_path, plate_mm=float(plate_mm), small=True, legacy=True)
+    eng = _engine()
+    flags = ("small_plaques", "sensitive", "watershed_enabled", "use_published")
+    before = [getattr(eng.pst, f) for f in flags]    # the next upload finds the engine as it was
+    try:
+        base = eng.detect_single(image_path, plate_mm=float(plate_mm), small=True, legacy=True)
+    finally:
+        for f, v in zip(flags, before):
+            setattr(eng.pst, f, v)
     figure, key = _plate_figure(_read_bgr(image_path), df, summary.get("mm_per_px"),
                                 base.get("plate"), out_dir)
     summary["web_key"] = key
@@ -207,8 +215,8 @@ def _check_upload(path):
         pass
     n = os.path.getsize(path)
     if n > MAX_UPLOAD_MB * 1024 * 1024:
-        raise UploadRejected("This file is %.0f MB; the limit is %d MB. Resize the photo or save it "
-                             "as a JPG, then upload it again." % (n / 1024.0 / 1024.0, MAX_UPLOAD_MB))
+        raise UploadRejected("This file is %.1f MB; the limit is %d MB. Resize the photo or save it "
+                             "as a JPG, then upload it again." % (math.ceil(n * 10 / 1024.0 / 1024.0) / 10.0, MAX_UPLOAD_MB))
     damaged = ("This file could not be read as an image (it may be damaged or incomplete): export "
                "the photo again as a JPG or PNG and upload that.")
     try:
