@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QTableWidget, QTableWidgetItem, QInputDialog,
 )
 
-from app import style
+from app import study_jobs, style
 from app.widgets import PandasTableModel
 
 
@@ -660,6 +660,8 @@ class StudyTab(QWidget):
         self._no_plate_source = None   # CT-R3 F9: the loaded file that had no plate column
         self._cmp_ref = None      # CT-R2 F11: the Compare reference, the SAMPLE itself (not its name)
         self._stats_ok = _stats_available()
+        self._job_running = False      # L12 SP-1: a job is running off the UI thread
+        self._pool = None
 
         intro = QLabel(
             "Compile your results, then analyze them without leaving the app. <b>Create a sample</b> and "
@@ -1969,7 +1971,7 @@ class StudyTab(QWidget):
         self._reanalyse_if_ready()
 
     def _reanalyse_if_ready(self, *_):
-        if not self._building and self._last is not None:
+        if not self._building and not self._job_running and self._last is not None:
             self._run_action(self._analyse)
 
     def _on_metric_changed(self, *_):
@@ -1983,7 +1985,7 @@ class StudyTab(QWidget):
         self._ylabels[self.metric_sel.currentData()] = self.ylabel_in.text().strip()
 
     def _on_cosmetic(self, *_):
-        if not self._building and self._last is not None:
+        if not self._building and not self._job_running and self._last is not None:
             self._clear_err()
             self._redraw()
 
@@ -2052,6 +2054,26 @@ class StudyTab(QWidget):
         finally:
             QApplication.restoreOverrideCursor()
 
+    def _off_thread(self, fn):
+        """L12 SP-1: run `fn` (no widgets) in a worker while the window stays responsive. The tab
+        is disabled meanwhile, so nothing it shows can change under the job; a second Analyze or
+        export is refused. Disabling the tab keeps each control's own enabled state."""
+        from PySide6.QtWidgets import QApplication
+        if self._pool is None:
+            self._pool = study_jobs.make_pool(self)
+        focus = QApplication.focusWidget()
+        focus = focus if focus is not None and self.isAncestorOf(focus) else None
+        self._job_running = True
+        try:
+            self.setEnabled(False)
+            return study_jobs.run_in_worker(self._pool, fn)
+        finally:
+            self.setEnabled(True)
+            if focus is not None:
+                focus.setFocus()
+            self._job_running = False
+            self._fit_canvas()                  # the window may have been resized meanwhile
+
     def _analyse_clicked(self):
         """The Analyze button: analyse, then bring the result into view (L12 UXA-3). A control
         that re-runs the analysis does not move the page."""
@@ -2075,6 +2097,8 @@ class StudyTab(QWidget):
         sa.verticalScrollBar().setValue(int(y))
 
     def _analyse(self):
+        if self._job_running:
+            return
         with self._busy("Analyzing… please wait."):
             self._analyse_now()
 
@@ -2184,14 +2208,17 @@ class StudyTab(QWidget):
         present = set(df["group"])
         order = self._ordered_groups(present) or list(dict.fromkeys(df["group"].tolist()))
         sc = self._stat_choices()
-        omni, posthoc, unit, have_rep = ps.run_stats(
-            df, order, "auto", sc["parametric"], equal_var=sc["equal_var"], posthoc=sc["posthoc"],
-            control=sc["control"], detect=sc.get("detect"))
-        sw = ps.size_warning(df["value"].values, metric_name)          # CT-R3 F8 (as the engine's ZIP)
-        if sw:
-            omni["warnings"].insert(0, sw)
-        summ = ps.group_summary(df, order, unit=unit)
-        rep = ps.replicate_means(df)
+
+        def compute():                                      # L12 SP-1: no widgets in here
+            omni, posthoc, unit, have_rep = ps.run_stats(
+                df, order, "auto", sc["parametric"], equal_var=sc["equal_var"], posthoc=sc["posthoc"],
+                control=sc["control"], detect=sc.get("detect"))
+            sw = ps.size_warning(df["value"].values, metric_name)      # CT-R3 F8 (as the engine's ZIP)
+            if sw:
+                omni["warnings"].insert(0, sw)
+            return (omni, posthoc, unit, have_rep, ps.group_summary(df, order, unit=unit),
+                    ps.replicate_means(df))
+        omni, posthoc, unit, have_rep, summ, rep = self._off_thread(compute)
         pairwise = pd.DataFrame(omni.get("pairwise") or [])
         empty = [s["group"] for s in self._samples if s["group"] not in present]
         if empty:          # a sample without plaques (of this metric) cannot be drawn or tested
@@ -2480,10 +2507,13 @@ class StudyTab(QWidget):
                        "compare against the control. Clear the 2nd-factor tags to analyze these as "
                        "single-factor samples instead." % control); return False
         parametric = self.param_sel.currentData()
-        summ, comp, unit, info = ps.grouped_stats(df, group_order, sub_order, control, parametric,
-                                                  return_info=True)
-        pm = ps._plate_means_gs(df)
-        sw = ps.size_warning(df["value"].values, metric_name)          # CT-R3 F8 (as the engine's ZIP)
+
+        def compute():                                      # L12 SP-1: no widgets in here
+            return (ps.grouped_stats(df, group_order, sub_order, control, parametric,
+                                     return_info=True),
+                    ps._plate_means_gs(df),
+                    ps.size_warning(df["value"].values, metric_name))   # CT-R3 F8 (as the engine's ZIP)
+        (summ, comp, unit, info), pm, sw = self._off_thread(compute)
         warns = ([sw] if sw else []) + list(info.get("warnings") or []) + list(self._plate_warns)
         if excluded:
             warns.append("%d plate(s) without a 2nd-factor tag were EXCLUDED (%d analyzed). Clear all "
@@ -2613,7 +2643,7 @@ class StudyTab(QWidget):
 
     def _fit_canvas(self):
         """Size the canvas to the figure's inches at the preview scale (no re-render)."""
-        if self.canvas is None or self._last_fig is None:
+        if self.canvas is None or self._last_fig is None or self._job_running:
             return
         fig = self._last_fig
         w_in, h_in = getattr(self, "_fig_size", None) or fig.get_size_inches()
@@ -2809,7 +2839,7 @@ class StudyTab(QWidget):
             fig.savefig(path, **kw)
 
     def _save_fig(self):
-        if self._last is None:
+        if self._last is None or self._job_running:
             return
         path, sel = QFileDialog.getSaveFileName(self, "Save figure", "plaque_figure.png", self._FIG_FILTERS)
         if not path:
@@ -2840,7 +2870,7 @@ class StudyTab(QWidget):
     def _save_key(self, path=None):
         """Save the legend key of the CURRENT figure (re-drawn from the current samples, names,
         palette and selection), in the figure's format -- the one last used in Save figure."""
-        if self._last is None:
+        if self._last is None or self._job_running:
             return None
         legend_key = _legend_key()
         if path is None:
@@ -2909,7 +2939,7 @@ class StudyTab(QWidget):
             self._status("Long-format data saved (drops into the standalone app): %s" % path, 6000)
 
     def _export_zip(self):
-        if self._last is None:
+        if self._last is None or self._job_running:
             return
         path, _ = QFileDialog.getSaveFileName(self, "Export everything (ZIP)", "plaque_analysis.zip", "ZIP (*.zip)")
         if not path:
@@ -2931,98 +2961,113 @@ class StudyTab(QWidget):
         labels, so the bundle's samples, tags and statistics are the screen's."""
         import shutil
         from datetime import datetime
-        import matplotlib.pyplot as plt
         ps = _engine()
+        _legend_key()                                       # imported on the UI thread
         kind, pl = self._last
         metric_key = pl["metric_key"]
         vcol = "diameter_mm" if metric_key == "diam" else "area_mm2"
         opts = self._opts(metric_key)
         formats = ["png", "svg", "pdf", "tiff"]
-        tmp = tempfile.mkdtemp(prefix="plaque_zip_")
-        try:
-            out = os.path.join(tmp, "out"); os.makedirs(out, exist_ok=True)
-            tidy = self._tidy_frame()
-            cols = ["group", "subgroup", "replicate", vcol] if kind == "grouped" else ["group", "replicate", vcol]
-            args = dict(opts)
-            args.update({"data": tidy[cols].copy(), "group": "group", "value": vcol,
-                         "replicate": "replicate", "metric": None, "unit": "auto",
-                         # CT-R2 F12: the statistics choices of the result ON SCREEN (a refused
-                         # change keeps the last good result, so the live controls may differ)
-                         "parametric": (pl.get("stat_choices") or {}).get(
-                             "parametric", self.param_sel.currentData()),
-                         "formats": formats, "dpi": int(opts["dpi"]),
-                         "stats_table": True, "out": out, "legend_key": True,
-                         "order": pl["group_order"] if kind == "grouped" else pl["order"],
-                         "_stamp": datetime.now().strftime("%Y-%m-%d %H:%M")})
-            if kind == "grouped":
-                args.update({"subgroup": "subgroup", "control": pl["control"],
-                             "sub_order": list(pl["sub_order"]), "_sublabel": "2nd factor",
-                             "posthoc": "auto"})
-            else:
-                sc = pl.get("stat_choices") or self._stat_choices()
-                args.update({"subgroup": None, "equal_var": sc["equal_var"], "posthoc": sc["posthoc"],
-                             "control": sc["control"], "detect": sc.get("detect")})
-            res = ps.run(args)
-            # the figure files: the screen's own figure, at the chosen size and Export DPI (F20)
-            base = os.path.join(out, ("grouped_%s" if kind == "grouped" else "violin_%s") % ps._safe(res["metric"]))
-            fig = self._render(opts)
+        # L12 SP-1: everything that reads a widget is taken here, on the UI thread
+        tidy = self._tidy_frame()
+        long_frame, study_frame = self._long_frame(), self._study_frame()
+        account = self._account_lines()
+        stat_choices = dict(pl.get("stat_choices") or {})
+        if "parametric" not in stat_choices:
+            stat_choices["parametric"] = self.param_sel.currentData()
+        if kind != "grouped" and "equal_var" not in stat_choices:
+            stat_choices = dict(self._stat_choices(), **stat_choices)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        def write():                                        # runs in the worker: no widgets
+            tmp = tempfile.mkdtemp(prefix="plaque_zip_")
             try:
-                zip_size = [round(float(x), 3) for x in fig.get_size_inches()]
-                for fmt in formats:
-                    self._save_figure_file(fig, "%s.%s" % (base, fmt), opts["dpi"])
-                fig_text = self._figure_text(fig)
+                out = os.path.join(tmp, "out"); os.makedirs(out, exist_ok=True)
+                cols = ["group", "subgroup", "replicate", vcol] if kind == "grouped" else ["group", "replicate", vcol]
+                args = dict(opts)
+                args.update({"data": tidy[cols].copy(), "group": "group", "value": vcol,
+                             "replicate": "replicate", "metric": None, "unit": "auto",
+                             # CT-R2 F12: the statistics choices of the result ON SCREEN (a refused
+                             # change keeps the last good result, so the live controls may differ)
+                             "parametric": stat_choices["parametric"],
+                             "formats": formats, "dpi": int(opts["dpi"]),
+                             "stats_table": True, "out": out, "legend_key": True,
+                             "order": pl["group_order"] if kind == "grouped" else pl["order"],
+                             "_stamp": stamp})
+                if kind == "grouped":
+                    args.update({"subgroup": "subgroup", "control": pl["control"],
+                                 "sub_order": list(pl["sub_order"]), "_sublabel": "2nd factor",
+                                 "posthoc": "auto"})
+                else:
+                    sc = stat_choices
+                    args.update({"subgroup": None, "equal_var": sc["equal_var"], "posthoc": sc["posthoc"],
+                                 "control": sc["control"], "detect": sc.get("detect")})
+                res = ps.run(args)
+                # the figure files: the screen's own figure, at the chosen size and Export DPI (F20)
+                base = os.path.join(out, ("grouped_%s" if kind == "grouped" else "violin_%s") % ps._safe(res["metric"]))
+                fig = self._build_fig(opts)
+                try:
+                    zip_size = [round(float(x), 3) for x in fig.get_size_inches()]
+                    for fmt in formats:
+                        self._save_figure_file(fig, "%s.%s" % (base, fmt), opts["dpi"])
+                    fig_text = self._figure_text(fig)
+                finally:
+                    ps.plt.close(fig)
+                # provenance: no temp paths; the Toolkit's version (CT-R1 F25)
+                for f in os.listdir(out):
+                    if f.startswith("run_config_") and f.endswith(".json"):
+                        fp = os.path.join(out, f)
+                        with open(fp, encoding="utf-8") as fh:
+                            cfg = json.load(fh)
+                        cfg["out"] = os.path.basename(path)
+                        cfg["data"] = "Analyze tab study (in-memory, %d plaque rows)" % len(tidy)
+                        cfg["source"] = "Plaque Toolkit — Analyze tab"
+                        cfg["toolkit_version"] = (cfg.get("versions") or {}).get("toolkit")
+                        cfg["figure_size_in"] = zip_size                       # CT-R2 F4: as saved
+                        cfg["figure_size_asked_in"] = [opts["width"], opts["height"]]
+                        cfg["figure_size_note"] = self._size_note(zip_size, opts)
+                        with open(fp, "w", encoding="utf-8") as fh:
+                            json.dump(cfg, fh, indent=2, default=str)
+                # CT-R2 F7/F8: the plates' left-out account and the plates without sizes
+                extra = (["- ⚠️ %s" % w for w in pl.get("plate_warns") or []]
+                         + ["- %s" % x.strip() for x in account])
+                for f in os.listdir(out):
+                    if f.startswith("report_") and f.endswith(".md"):
+                        fp = os.path.join(out, f)
+                        with open(fp, encoding="utf-8") as fh:
+                            md = fh.read()
+                        # CT-R2 F6/F14: the Figure section is the tab's own figure text (the caption)
+                        md = re.sub(r"(\n## Figure\n\n?)(.*?)(\n(?=## )|\Z)",
+                                    lambda m: m.group(1) + fig_text + "\n" + m.group(3), md, count=1,
+                                    flags=re.S)
+                        if extra:
+                            md = md.rstrip("\n") + "\n\n## Plates and plaques left out\n\n" + "\n".join(extra) + "\n"
+                        # CT-R2 F13: the tab's control names, not command-line flags
+                        with open(fp, "w", encoding="utf-8") as fh:
+                            fh.write(self._words(md))
+                for f in os.listdir(out):                  # CT-R3 F4: the key text starter, tab's words
+                    if f.endswith("_legend_text.txt"):
+                        fp = os.path.join(out, f)
+                        with open(fp, encoding="utf-8") as fh:
+                            txt = fh.read()
+                        with open(fp, "w", encoding="utf-8") as fh:
+                            fh.write(self._words(txt))
+                # also drop the standalone-ready long + wide CSVs and the study file in the bundle
+                _write_csv(long_frame, os.path.join(out, "compiled_long.csv"))
+                _write_csv(tidy, os.path.join(out, "compiled_wide.csv"))
+                _write_csv(study_frame, os.path.join(out, "study.csv"))
+                with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                    for root, _dirs, files in os.walk(out):
+                        for f in files:
+                            fp = os.path.join(root, f)
+                            z.write(fp, os.path.relpath(fp, out))
             finally:
-                plt.close(fig)
-            # provenance: no temp paths; the Toolkit's version (CT-R1 F25)
-            for f in os.listdir(out):
-                if f.startswith("run_config_") and f.endswith(".json"):
-                    fp = os.path.join(out, f)
-                    with open(fp, encoding="utf-8") as fh:
-                        cfg = json.load(fh)
-                    cfg["out"] = os.path.basename(path)
-                    cfg["data"] = "Analyze tab study (in-memory, %d plaque rows)" % len(tidy)
-                    cfg["source"] = "Plaque Toolkit — Analyze tab"
-                    cfg["toolkit_version"] = (cfg.get("versions") or {}).get("toolkit")
-                    cfg["figure_size_in"] = zip_size                       # CT-R2 F4: as saved
-                    cfg["figure_size_asked_in"] = [opts["width"], opts["height"]]
-                    cfg["figure_size_note"] = self._size_note(zip_size, opts)
-                    with open(fp, "w", encoding="utf-8") as fh:
-                        json.dump(cfg, fh, indent=2, default=str)
-            # CT-R2 F7/F8: the plates' left-out account and the plates without sizes
-            extra = (["- ⚠️ %s" % w for w in pl.get("plate_warns") or []]
-                     + ["- %s" % x.strip() for x in self._account_lines()])
-            for f in os.listdir(out):
-                if f.startswith("report_") and f.endswith(".md"):
-                    fp = os.path.join(out, f)
-                    with open(fp, encoding="utf-8") as fh:
-                        md = fh.read()
-                    # CT-R2 F6/F14: the Figure section is the tab's own figure text (the caption)
-                    md = re.sub(r"(\n## Figure\n\n?)(.*?)(\n(?=## )|\Z)",
-                                lambda m: m.group(1) + fig_text + "\n" + m.group(3), md, count=1,
-                                flags=re.S)
-                    if extra:
-                        md = md.rstrip("\n") + "\n\n## Plates and plaques left out\n\n" + "\n".join(extra) + "\n"
-                    # CT-R2 F13: the tab's control names, not command-line flags
-                    with open(fp, "w", encoding="utf-8") as fh:
-                        fh.write(self._words(md))
-            for f in os.listdir(out):                  # CT-R3 F4: the key text starter, tab's words
-                if f.endswith("_legend_text.txt"):
-                    fp = os.path.join(out, f)
-                    with open(fp, encoding="utf-8") as fh:
-                        txt = fh.read()
-                    with open(fp, "w", encoding="utf-8") as fh:
-                        fh.write(self._words(txt))
-            # also drop the standalone-ready long + wide CSVs and the study file in the bundle
-            _write_csv(self._long_frame(), os.path.join(out, "compiled_long.csv"))
-            _write_csv(tidy, os.path.join(out, "compiled_wide.csv"))
-            _write_csv(self._study_frame(), os.path.join(out, "study.csv"))
-            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-                for root, _dirs, files in os.walk(out):
-                    for f in files:
-                        fp = os.path.join(root, f)
-                        z.write(fp, os.path.relpath(fp, out))
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)     # never leak the working copy
+                shutil.rmtree(tmp, ignore_errors=True)     # never leak the working copy
+
+        def job():
+            with study_jobs.off_pyplot(ps):
+                write()
+        self._off_thread(job)
         return path
 
     def _copy_report(self):
