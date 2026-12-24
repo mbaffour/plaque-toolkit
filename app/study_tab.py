@@ -2645,8 +2645,9 @@ class StudyTab(QWidget):
             # CT-R2 F4/F19: the size the figure really has (a key below makes it taller), taken
             # BEFORE a canvas is attached (a Qt canvas resizes its figure)
             self._fig_size = tuple(float(x) for x in fig.get_size_inches())
-            self.size_lbl.setText(self._size_note(self._file_size(fig, opts), opts,
-                                                  "Saved figures will be"))
+            note = self._size_note(self._file_size(fig, opts), opts, "Saved figures will be")
+            hint = self._column_hint(opts)
+            self.size_lbl.setText(note + "\n" + hint if hint else note)
         except (Exception, SystemExit) as e:                      # noqa: BLE001 -- CT-R1 F1/F19
             # the old figure no longer matches the controls: take it off screen, keep the results
             self._clear_fig_area(restore_placeholder=True)
@@ -2664,6 +2665,23 @@ class StudyTab(QWidget):
         if self._last is not None and self.savesum_btn.isEnabled():
             for b in self._figure_buttons:
                 b.setEnabled(True)
+
+    def _column_hint(self, opts):
+        """L12 analyze3: known limits of the single column (the figure is drawn all the same): at
+        12 violins the n labels reach the y axis; with a 2nd factor and 6 or more violins the
+        value labels sit on the neighbouring violin."""
+        if self.size_sel.currentData() != "single" or not self._last:
+            return ""
+        kind, pl = self._last
+        grouped = kind == "grouped"
+        n = len(pl["group_order"]) * len(pl["sub_order"]) if grouped else len(pl["order"])
+        if n >= 12:
+            return "%d %s do not fit a single column: use the double column." % (
+                n, "violins" if grouped else "samples")
+        if grouped and n >= 6 and opts.get("show_value"):
+            return ("In a single column the value labels crowd the neighbouring violin: use the double "
+                    "column, or untick 'center value'.")
+        return ""
 
     @staticmethod
     def _file_size(fig, opts):

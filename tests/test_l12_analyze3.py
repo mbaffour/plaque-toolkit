@@ -294,3 +294,37 @@ def test_the_ref_label_never_falls_under_6_pt_in_a_preset_figure(preset):
     fig = ps.plot_violin(df, order, opts, "diameter_mm", posthoc)
     refs = [t.get_fontsize() for t in fig.axes[0].texts if t.get_text() == "ref."]
     assert len(refs) == 1 and refs[0] >= 6.0
+
+
+# --------------------------------------------------------------------------- 6: single-column limits
+def _many(samples, subs=()):
+    rng = np.random.default_rng(5)
+    rows = []
+    for i in range(samples):
+        for sub in subs or (None,):
+            for rep in ("1", "2", "3"):
+                for v in rng.normal(1 + 0.1 * i, 0.1, 6):
+                    r = {"group": "S%02d" % i, "replicate": rep, "diameter_mm": round(float(v), 3)}
+                    if sub:
+                        r["subgroup"] = sub
+                    rows.append(r)
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("samples,subs,hint", [
+    (12, (), "12 samples do not fit a single column: use the double column."),
+    (11, (), ""),
+    (6, ("hostA", "hostB"), "12 violins do not fit a single column: use the double column."),
+    (3, ("hostA", "hostB"), "In a single column the value labels crowd the neighbouring violin: use "
+                            "the double column, or untick 'center value'."),
+    (2, ("hostA", "hostB"), "")])
+def test_the_tab_says_when_a_single_column_is_too_narrow(tab, samples, subs, hint):
+    tab._load_frame(_many(samples, subs))
+    tab.analyse_btn.click()
+    assert tab.err.text() == ""
+    for preset, want in ((None, ""), ("single", hint), ("double", "")):
+        tab.size_sel.setCurrentIndex(tab.size_sel.findData(preset) if preset else 0)
+        tab._redraw()
+        lines = tab.size_lbl.text().split("\n")
+        assert lines[0].startswith("Saved figures will be")
+        assert lines[1:] == ([want] if want else []), (preset, lines)
