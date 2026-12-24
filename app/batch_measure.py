@@ -39,6 +39,49 @@ MODE_KWARGS = {
 }
 
 
+# L12 ROB-F10: picture formats that are not read; a folder holding one is told so.
+UNREAD_IMAGE_EXTS = (".bmp", ".webp")
+
+
+def _is_appledouble(name):
+    """macOS writes ._<name> beside every file on a FAT / exFAT drive: metadata, not an image
+    (L12 ROB-F11). Skipped everywhere, without a message."""
+    return name.startswith("._")
+
+
+def skipped_files(folder):
+    """[{"file", "reason"}] for the pictures directly in ``folder`` that Batch does NOT measure:
+    an unread format, or a name the toolkit takes for its own output (L12 ROB-F10)."""
+    if not folder or not os.path.isdir(folder):
+        return []
+    import plaque_size_tool as pst
+    out = []
+    for name in sorted(os.listdir(folder), key=natural_key):
+        ext = os.path.splitext(name)[1].lower()
+        if (_is_appledouble(name) or ext not in IMAGE_EXTS + UNREAD_IMAGE_EXTS
+                or not os.path.isfile(os.path.join(folder, name))):
+            continue
+        if ext in UNREAD_IMAGE_EXTS:
+            reason = "%s is not read; save it as TIFF, PNG or JPEG" % ext
+        elif pst.is_toolkit_output_file(name, folder):
+            prefix = next((p for p in pst.OUTPUT_FILE_PREFIXES if name.startswith(p)), None)
+            reason = ("names starting %s are taken for the toolkit's own output; rename it" % prefix
+                      if prefix else "a plate crop the toolkit exported (it has a .fiji.txt beside it)")
+        else:
+            continue
+        out.append({"file": name, "reason": reason})
+    return out
+
+
+def skipped_note(skipped):
+    """One sentence listing the skipped files and why, or ''."""
+    if not skipped:
+        return ""
+    return "%d file%s not measured: %s." % (
+        len(skipped), " was" if len(skipped) == 1 else "s were",
+        "; ".join("%s (%s)" % (s["file"], s["reason"]) for s in skipped))
+
+
 def find_images(folder):
     """Return a sorted list of absolute-ish image paths directly inside ``folder``
     (NON-recursive) whose extension is one of IMAGE_EXTS. Hidden/za matching is
@@ -48,7 +91,7 @@ def find_images(folder):
     out = []
     for name in os.listdir(folder):
         path = os.path.join(folder, name)
-        if not os.path.isfile(path):
+        if not os.path.isfile(path) or _is_appledouble(name):
             continue
         if os.path.splitext(name)[1].lower() in IMAGE_EXTS:
             try:
@@ -84,7 +127,8 @@ def unsearched_subfolders(folder):
         found = False
         for r, dirs, files in os.walk(sub):
             dirs[:] = [d for d in dirs if not is_out(d)]
-            if any(os.path.splitext(f)[1].lower() in IMAGE_EXTS for f in files):
+            if any(os.path.splitext(f)[1].lower() in IMAGE_EXTS and not _is_appledouble(f)
+                   for f in files):
                 found = True
                 break
         if found:
@@ -273,7 +317,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     Returns
     -------
-    dict with keys: summary_df, all_df, out_dir, n_images, errors, output_names, plaque_size (the plaque size
+    dict with keys: summary_df, all_df, out_dir, n_images, errors, output_names, skipped, skipped_note, plaque_size (the plaque size
     that ran; None for Precise).
     """
     # Imported here (not at module top) so importing this module stays cheap and
@@ -323,6 +367,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     images = find_images(folder)
     N = len(images)
+    skipped = skipped_files(folder)
     names = output_names(images)
 
     plate_rows = []     # one dict per image -> per_plate.csv
@@ -531,7 +576,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
                "tilt_flag": r.get("tilt_flag"), "error": r.get("error")},
               **det_info.get(r.get("image"), {}))
          for r in plate_rows],
-        {"run_id": run_id, "complete": True, "n_failed": len(errors)})
+        {"run_id": run_id, "complete": True, "n_failed": len(errors), "skipped_files": skipped})
     for leftover in COMBINED_FILES + ("run_metadata.json",):
         stale = os.path.join(out_dir, "stale_" + leftover)
         if os.path.exists(stale):
@@ -542,6 +587,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         "all_df": all_df,
         "out_dir": out_dir,
         "n_images": N,
+        "skipped": skipped,             # [{"file", "reason"}]: pictures not measured
+        "skipped_note": skipped_note(skipped),
         "output_names": by_file,        # image file name -> its result folder / file name
         "errors": errors,
         "plaque_size": scale_used,      # what ran (None for Precise): the tab's no-plaque hint
@@ -581,6 +628,9 @@ def main(argv=None):
         # an empty folder used to "succeed" with 0 images and two header-only CSVs
         print("No images found in %s (looked for %s). Nothing was written."
               % (args.folder, ", ".join(IMAGE_EXTS)))
+        note = skipped_note(skipped_files(args.folder))
+        if note:
+            print(note)
         return 1
 
     res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
@@ -591,6 +641,8 @@ def main(argv=None):
     print()
     print(summary.to_string(index=False))
     print()
+    if res["skipped_note"]:
+        print(res["skipped_note"])
     print("images: %d   errors: %d   out_dir: %s"
           % (res["n_images"], len(res["errors"]), res["out_dir"]))
     return 0

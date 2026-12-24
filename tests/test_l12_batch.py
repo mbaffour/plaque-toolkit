@@ -150,3 +150,29 @@ def test_f5_same_stem_images_get_their_own_folders_and_files(tmp_path):
     assert {m["file"]: m["output_name"] for m in meta["images"]} == names
     import summarize_plates                                              # one row per image
     assert len(summarize_plates._find_csvs(out, recursive=True)) == 5
+
+
+# =========================================================================== ROB-F11 / F10
+def test_f11_appledouble_files_are_skipped_silently(tmp_path):
+    folder = _folder(tmp_path, "a.tif")
+    open(os.path.join(folder, "._a.tif"), "wb").write(b"\x00\x05\x16\x07")
+    res = batch_measure.batch_measure(folder, out_dir=str(tmp_path / "o"))
+    assert res["n_images"] == 1 and res["errors"] == []
+    assert res["skipped"] == [] and res["skipped_note"] == ""
+
+
+def test_f10_files_skipped_for_their_name_or_type_are_listed(tmp_path, capsys):
+    folder = _folder(tmp_path, "a.tif", "out_x.tif", "overlay_y.png", "b.bmp", "c.webp")
+    open(os.path.join(folder, "notes.txt"), "w").write("not an image")
+    res = batch_measure.batch_measure(folder, out_dir=str(tmp_path / "o"))
+    assert res["n_images"] == 1
+    assert [s["file"] for s in res["skipped"]] == ["b.bmp", "c.webp", "out_x.tif", "overlay_y.png"]
+    assert res["skipped_note"] == (
+        "4 files were not measured: b.bmp (.bmp is not read; save it as TIFF, PNG or JPEG); "
+        "c.webp (.webp is not read; save it as TIFF, PNG or JPEG); "
+        "out_x.tif (names starting out_ are taken for the toolkit's own output; rename it); "
+        "overlay_y.png (names starting overlay_ are taken for the toolkit's own output; rename it).")
+    meta = json.load(open(tmp_path / "o" / "run_metadata.json"))
+    assert meta["skipped_files"] == res["skipped"]
+    assert batch_measure.main([folder, "--out", str(tmp_path / "o2")]) == 0
+    assert res["skipped_note"] in capsys.readouterr().out
