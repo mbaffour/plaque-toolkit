@@ -1201,7 +1201,7 @@ class MeasureTab(QWidget):
         e.ignore()
 
     def dropEvent(self, e):
-        if self.busy:
+        if self.busy or self.saving:           # a photo dropped while files are being written waits
             e.ignore(); return
         for u in e.mimeData().urls():
             p = u.toLocalFile()
@@ -3294,7 +3294,7 @@ class BatchTab(QWidget):
         self._refresh_key()
         self._set_busy(True); self.window().statusBar().showMessage("Batch running…")
         self.progress.setRange(0, max(1, self._n_run)); self.progress.setValue(0)
-        self.status.setText("Measuring plate 1 of %d…" % self._n_run)
+        self.status.setText("Measuring %d plate%s…" % (self._n_run, "" if self._n_run == 1 else "s"))
         # only what applies to this engine is passed on (and so recorded in run_metadata.json)
         w = Worker(batch_measure.batch_measure, folder, plate_mm=self.plate.value(), mode=key,
                    watershed=watershed, crops=self.crops.isChecked(), scale=scale,
@@ -3310,12 +3310,13 @@ class BatchTab(QWidget):
         return self._busy
 
     def cancel(self):
-        """Ask the running batch to stop before its next plate."""
+        """Ask the running batch to stop: no new plate is started; the plates being measured now
+        (one, or up to four when a large folder is measured side by side) are finished."""
         if not self._busy:
             return
         self._stop.set()
         self.cancel_btn.setEnabled(False)
-        self.status.setText("Stopping after the plate being measured now…")
+        self.status.setText("Stopping: no new plate is started; plates being measured now finish first…")
 
     def _on_progress(self, line):
         """One plate is finished: `line` = "2/6 Plate_2: 44 plaques" (batch_measure)."""
@@ -3326,9 +3327,11 @@ class BatchTab(QWidget):
             return
         k, n = int(k), self._n_run
         self.progress.setValue(k)
+        # true whether plates are measured one at a time or side by side (L12 SP-4: several are
+        # in progress at once and finish out of order), so no "plate k+1" is named
         now = ("Stopping…" if self._stop.is_set() else
-               "Measuring plate %d of %d…" % (k + 1, n) if k < n else "Writing the tables…")
-        self.status.setText("%s   (plate %d of %d done: %s)" % (now, k, n, rest))
+               "Measuring…" if k < n else "Writing the tables…")
+        self.status.setText("%s   %d of %d plates done   (latest: %s)" % (now, k, n, rest))
 
     def _set_busy(self, on):
         self._busy = bool(on)
@@ -4090,12 +4093,34 @@ class MainWindow(QMainWindow):
         self._set_prefs({tab: {k: _stored(s, "%s/%s" % (tab, k), v) for k, v in d.items()}
                          for tab, d in self._defaults.items()})
         self.last_folder = _stored(s, "window/last_folder", "")
+        note = self._remembered_note()
+        if note:                 # a remembered dish size or plaque size changes every mm value
+            self.statusBar().showMessage(note)
         try:
             w, h = int(s.value("window/width")), int(s.value("window/height"))
         except (TypeError, ValueError):
             return
         av = QApplication.primaryScreen().availableGeometry()
         self.resize(min(w, av.width() - 20), min(h, av.height() - 40))   # not below the minimum size
+
+    def _remembered_note(self):
+        """One line naming the measuring choices that differ from a first launch (dish size,
+        engine, plaque size), so a value carried over from last time is never used unseen."""
+        names = {"measure": "Measure", "batch": "Batch", "compare": "Compare"}
+        now, parts = self._prefs(), []
+        for tab, label in names.items():
+            diff = []
+            for k, v in now[tab].items():
+                if k == "key_on_figure" or v == self._defaults[tab].get(k):
+                    continue
+                diff.append({"dish_mm": "dish %g mm", "engine": "engine %s", "size_other": "plaque size %s",
+                             "size_published": "plaque size %s (Published engine)"}.get(k, k + " %s") % v)
+            if diff:
+                parts.append("%s: %s" % (label, ", ".join(diff)))
+        if not parts:
+            return ""
+        return ("Using your settings from last time  ·  %s  ·  View > Reset to defaults puts them back"
+                % "  ·  ".join(parts))
 
     def _save_settings(self):
         s = self.settings

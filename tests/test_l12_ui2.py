@@ -189,6 +189,9 @@ def gated_batch(window, qtbot, dialogs, tmp_path, neutral_plate_tif, monkeypatch
             assert gate.wait(60)
         return real(path, **kw)
     monkeypatch.setattr(engine_api, "detect_single", slow)
+    # one plate at a time, in this process: the gate above cannot reach plates measured in the
+    # process pool that folders of three or more images otherwise use (L12 SP-4)
+    monkeypatch.setattr(appui.batch_measure, "MIN_POOL_IMAGES", 10 ** 9)
     tab.folder.setText(str(folder))
     tab._run()
     qtbot.waitUntil(lambda: len(calls) == 2 and tab.progress.value() == 1, timeout=TIMEOUT)
@@ -199,11 +202,11 @@ def gated_batch(window, qtbot, dialogs, tmp_path, neutral_plate_tif, monkeypatch
 
 def test_u8_batch_shows_plate_k_of_n_and_can_be_cancelled(window, qtbot, gated_batch):
     tab, gate, calls, folder = gated_batch
-    assert tab.status.text() == "Measuring plate 2 of 3…   (plate 1 of 3 done: P1: 5 plaques)"
+    assert tab.status.text() == "Measuring…   1 of 3 plates done   (latest: P1: 5 plaques)"
     assert (tab.progress.maximum(), tab.progress.value()) == (3, 1)
     assert tab.cancel_btn.isVisible() and tab.cancel_btn.isEnabled()
     tab.cancel_btn.click()
-    assert not tab.cancel_btn.isEnabled() and tab.status.text().startswith("Stopping after the plate")
+    assert not tab.cancel_btn.isEnabled() and tab.status.text().startswith("Stopping: no new plate is started")
     gate.set()
     qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
     assert calls == ["P1.tif", "P2.tif"]
@@ -655,3 +658,17 @@ def test_sp3_a_save_does_not_wait_for_a_running_batch(gated_batch, window, qtbot
     tab.on_detected({"orig_bgr": img, "display_rgb": img[:, :, ::-1].copy(), "plaques": [], "n_plaques": 0})
     assert tab._save_results() is True                         # the batch is still at its gate
     assert (tmp_path / "m" / "out" / "data-green-neutral_plate.csv").exists()
+
+
+def test_u18_remembered_measuring_choices_are_named_at_launch(qtbot, ini):
+    """Supervisor follow-up: a dish size or plaque size carried over from the last session changes
+    every mm value, so the window says which ones it is using; a first launch says nothing."""
+    first = _new_window(qtbot, ini())
+    assert first._remembered_note() == ""
+    first.measure_tab.plate.setValue(60.0)
+    first.batch_tab.plate.setValue(55.0)
+    assert first.close() is True
+    again = _new_window(qtbot, ini())
+    note = again._remembered_note()
+    assert "Measure: dish 60 mm" in note and "Batch: dish 55 mm" in note and "Reset to defaults" in note
+    assert again.statusBar().currentMessage() == note
