@@ -33,7 +33,8 @@ been independently validated. The distinction matters for publication — see
   needed). See [INSTALL.md](docs/INSTALL.md).
 - **From source (any OS):** `conda env create -f environment.yml` then double-click
   **`Plaque Toolkit.bat`** (Windows) / **`Plaque Toolkit.command`** (macOS) /
-  **`Plaque Toolkit.sh`** (Linux).
+  **`Plaque Toolkit.sh`** (Linux). The environment includes SciPy, which the **Analyze** and
+  **Fiji agreement** tabs need.
 
 The app has seven tabs: **Measure** (engine dropdown, drag-and-drop, summary card, editable canvas,
 scale bar), **Batch**, **Compare turbidity**, **Analyze**, **Validate**, **Fiji agreement** and

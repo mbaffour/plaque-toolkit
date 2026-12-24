@@ -30,6 +30,8 @@ dependencies = [
 heic = ["pillow-heif>=0.13"]
 excel = ["openpyxl>=3.0"]
 test = ["pytest>=7"]
+# L12 DOC-D1: what plaque_app.py (run from a clone) needs on top of the CLIs.
+desktop = ["PySide6>=6.4,<6.8", "scipy>=1.11"]
 
 [project.urls]
 Homepage = "https://github.com/mbaffour/plaque-toolkit"

@@ -236,6 +236,9 @@ conda create -n plaque python=3.9 -y
 conda run -n plaque pip install -r requirements.txt
 ```
 
+Both routes include SciPy, which the desktop app's **Analyze** and **Fiji agreement** tabs need
+(see [INSTALL.md](INSTALL.md)).
+
 > **Important:** numpy must stay **< 2** (pinned in `requirements.txt`). The upstream tool used
 > an API that numpy 2.0 removed. Don't `pip install --upgrade numpy` in this env.
 

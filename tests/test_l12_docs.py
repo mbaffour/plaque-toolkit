@@ -98,3 +98,12 @@ def test_d13_stats_package_lists_its_guide():
     assert "GUIDE.html" in files
     for name in files:
         assert os.path.isfile(os.path.join(ROOT, "plaque_stats", name))
+
+
+def test_d1_documented_source_installs_include_scipy():
+    assert re.search(r"(?m)^\s*- scipy>=", _read("environment.yml"))
+    req = _read("requirements.txt")
+    assert re.search(r"(?m)^scipy>=", req) and re.search(r"(?m)^PySide6", req)
+    desktop = _toml("pyproject.toml")["project"]["optional-dependencies"]["desktop"]
+    assert {d.split(">")[0] for d in desktop} == {"PySide6", "scipy"}
+    assert "'desktop': [%s]" % ", ".join(repr(d) for d in desktop) in _read("setup.py")

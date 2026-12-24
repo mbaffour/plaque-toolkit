@@ -45,7 +45,18 @@ right-click → Open to clear Gatekeeper, or run `chmod +x setup.command` once).
 **Linux** — run **`./setup.sh`**.
 
 All of these create a conda env named **`plaque`** from `environment.yml`
-(Python 3.9, PySide6, OpenCV, pandas, matplotlib, pillow-heif, imutils, numpy<2).
+(Python 3.9, PySide6, OpenCV, pandas, matplotlib, SciPy, pillow-heif, imutils, numpy<2).
+
+SciPy is needed by the **Analyze** tab (statistics and violin plot) and the **Fiji agreement** tab.
+Without it, Analyze can still compile samples but runs no statistics, and Fiji agreement fails with
+`No module named 'scipy'`; the other tabs do not use it. If you created the environment before SciPy
+was listed, add it with `conda run -n plaque pip install "scipy>=1.11"`.
+
+### Installing with pip instead
+`pip install .` (from the clone) installs the measuring modules only. It adds no commands and not
+the desktop app: run them as `python -m plaque_size_tool ...`, `python -m plaque_turbidity ...` or
+`python -m plaque_gui ...`. To run the desktop app from the clone with pip-managed packages, use
+`pip install ".[desktop]"` (adds PySide6 and SciPy), then `python plaque_app.py`.
 
 ### Launch the app
 
@@ -64,7 +75,8 @@ to your env's `python` (or `pythonw.exe` on Windows).
 conda run -n plaque python plaque_app.py --smoke
 ```
 Prints the package versions and runs detection on the two bundled sample images.
-You should see `SMOKE OK`.
+You should see `SMOKE OK`. `SMOKE OK` does not mean SciPy is present: without it the statistics
+checks are printed as `not in this build (SciPy is not bundled)` and the test still passes.
 
 ---
 
