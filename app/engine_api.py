@@ -245,7 +245,7 @@ def measure_table(plaques, orig_bgr, ppm, lawn_gray, published=None, plate=None,
     import cv2
     import pandas as pd
     gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY)
-    means = [pst.mean_gray_in_mask(gray, pgui._plaque_mask(gray.shape, p)) for p in plaques]
+    means = [pgui.plaque_mean_gray(gray, p) for p in plaques]
     lg = lawn_gray if lawn_gray is not None else pst.estimate_lawn_gray(gray)
     turb = pst.turbidity_indices(means, lg)
     over = overlap_flags(plaques)

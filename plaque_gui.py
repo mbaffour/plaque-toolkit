@@ -540,6 +540,31 @@ def _plaque_mask(shape, p):
     return mask
 
 
+def plaque_mean_gray(gray, p):
+    """pst.mean_gray_in_mask(gray, _plaque_mask(gray.shape, p)) computed on the plaque's
+    bounding box, clipped to the image, instead of a full-image mask: the same pixels and the
+    same value (L12 SP-8)."""
+    height, width = gray.shape[:2]
+    if p["kind"] == "circle":
+        cx, cy = int(round(p["center"][0])), int(round(p["center"][1]))
+        r = max(int(round(p["radius"])), 1)
+        x0, y0, x1, y1 = cx - r, cy - r, cx + r + 1, cy + r + 1
+    else:
+        contour = np.asarray(p["contour"], dtype=np.int32)
+        x, y, w, h = cv2.boundingRect(contour)
+        x0, y0, x1, y1 = x, y, x + w, y + h
+    x0, y0 = max(0, x0 - 2), max(0, y0 - 2)          # 2 px of margin round the outline
+    x1, y1 = min(width, x1 + 2), min(height, y1 + 2)
+    if x1 <= x0 or y1 <= y0:                         # wholly off the image: an empty mask
+        return 0.0
+    mask = np.zeros((y1 - y0, x1 - x0), dtype="uint8")
+    if p["kind"] == "circle":
+        cv2.circle(mask, (cx - x0, cy - y0), r, 255, -1)
+    else:
+        cv2.drawContours(mask, [contour], -1, 255, -1, offset=(-x0, -y0))
+    return pst.mean_gray_in_mask(gray[y0:y1, x0:x1], mask)
+
+
 # --------------------------------------------------------------------------- #
 #  The plate figure: ONE style for the on-screen canvas and every exported image
 # --------------------------------------------------------------------------- #
@@ -548,13 +573,14 @@ def _plaque_mask(shape, p):
 # place a plaque class gets its name, colour and line style: app/plaque_canvas.py draws the
 # canvas from it, annotate_plaques() draws every exported image from it (Save results,
 # Export all, side-by-side, Batch overlays) and plate_key() builds the legend key from it.
-#   class key -> (plain name, RGB exactly as drawn, "solid" | "dashed")
+#   class key -> (plain name, RGB exactly as drawn, "solid" | "dashed" | "dotted" | "dashdot")
 PLAQUE_CLASSES = {
     "auto":      ("auto-detected",   (40, 220, 70),   "solid"),
     # (30, 144, 255), not the canvas's old (30, 170, 255): the legend text names that "cyan"
     "manual":    ("added by hand",   (30, 144, 255),  "solid"),
     "region":    ("detect-area",     (255, 170, 0),   "solid"),
-    "watershed": ("watershed split", (180, 120, 255), "solid"),
+    # L12 UX-U16: dash-dot, so it is not told from "added by hand" by colour alone
+    "watershed": ("watershed split", (180, 120, 255), "dashdot"),
     "overlap":   ("overlapping",     (255, 40, 150),  "dashed"),
     # CT-R2 N3: counted, but its size is not used (plaque_qc.size_ok False: CORE? / NO_SIZE).
     # Wins over "overlap": its size is left out whatever the overlap switch says.
@@ -912,35 +938,40 @@ def _outline_points(p):
     return np.asarray(p["contour"], dtype=float).reshape(-1, 2)
 
 
-def _draw_dashed(img, pts, bgr, thick, dotted=False):
+def _draw_dashed(img, pts, bgr, thick, dotted=False, dashdot=False):
     """Closed dashed polyline: evenly spaced dashes (an integer number round the outline).
-    ``dotted`` draws short dots instead of dashes (the "size not used" class, CT-R2 N3)."""
+    ``dotted`` draws short dots instead of dashes (the "size not used" class, CT-R2 N3);
+    ``dashdot`` draws a dash and then a dot in every period (L12 UX-U16)."""
     closed = np.vstack([pts, pts[:1]])
     seg = np.hypot(np.diff(closed[:, 0]), np.diff(closed[:, 1]))
     per = float(seg.sum())
     if per <= 0:
         return
     s = np.concatenate([[0.0], np.cumsum(seg)])
-    period = (3.0 if dotted else 8.0) * thick
-    n_dash = max(6 if dotted else 4, int(round(per / period)))
+    period = (13.0 if dashdot else 3.0 if dotted else 8.0) * thick
+    n_dash = max(3 if dashdot else 6 if dotted else 4, int(round(per / period)))
     period = per / n_dash
-    dash = (0.2 if dotted else 0.58) * period
+    # the drawn parts of one period, as (start, length) fractions of it
+    parts = ((0.0, 0.48), (0.70, 0.06)) if dashdot else ((0.0, 0.2 if dotted else 0.58),)
     lines = []
     for k in range(n_dash):
-        t = np.linspace(k * period, k * period + dash, max(2, int(dash) + 1))
-        x = np.interp(t, s, closed[:, 0])
-        y = np.interp(t, s, closed[:, 1])
-        lines.append(np.round(np.column_stack([x, y])).astype(np.int32).reshape(-1, 1, 2))
+        for start, length in parts:
+            a, dash = k * period + start * period, length * period
+            t = np.linspace(a, a + dash, max(2, int(dash) + 1))
+            x = np.interp(t, s, closed[:, 0])
+            y = np.interp(t, s, closed[:, 1])
+            lines.append(np.round(np.column_stack([x, y])).astype(np.int32).reshape(-1, 1, 2))
     cv2.polylines(img, lines, False, bgr, int(thick), cv2.LINE_AA)
 
 
 def draw_outline(img, p, rgb, style, thick):
-    """Draw one outline (plaque dict) in ``rgb`` with ``style`` 'solid' | 'dashed' | 'dotted'.
-    The ONE outline drawing of every exported figure: plate figures and the turbidity QC
+    """Draw one outline (plaque dict) in ``rgb`` with ``style`` 'solid' | 'dashed' | 'dotted' |
+    'dashdot'. The ONE outline drawing of every exported figure: plate figures and the turbidity QC
     overlays (CT-R2 N8)."""
     bgr = (int(rgb[2]), int(rgb[1]), int(rgb[0]))
-    if style in ("dashed", "dotted"):
-        _draw_dashed(img, _outline_points(p), bgr, thick, dotted=(style == "dotted"))
+    if style in ("dashed", "dotted", "dashdot"):
+        _draw_dashed(img, _outline_points(p), bgr, thick, dotted=(style == "dotted"),
+                     dashdot=(style == "dashdot"))
     elif p["kind"] == "circle":
         cv2.circle(img, (int(round(p["center"][0])), int(round(p["center"][1]))),
                    max(int(round(p["radius"])), 1), bgr, int(thick), cv2.LINE_AA)
@@ -954,7 +985,7 @@ def _draw_outline(img, p, cls, thick):
 
 
 # ---- legend key (the standing figure rule): built by plaque_stats/legend_key.py ------------
-_KEY_LINESTYLE = {"solid": "-", "dashed": "--", "dotted": ":"}
+_KEY_LINESTYLE = {"solid": "-", "dashed": "--", "dotted": ":", "dashdot": "-."}
 
 
 def outline_key(spec, title="Plaque outlines"):
@@ -1343,7 +1374,7 @@ def save_results(plaques, orig_bgr, image_path, out_dir, pxl_per_mm, lawn_gray=N
     gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY)
 
     # turbidity: mean grey inside each plaque (original image) + normalised index
-    means = [pst.mean_gray_in_mask(gray, _plaque_mask(gray.shape, p)) for p in plaques]
+    means = [plaque_mean_gray(gray, p) for p in plaques]
     if lawn_gray is None:
         lawn_gray = pst.estimate_lawn_gray(gray)
     turb = pst.turbidity_indices(means, lawn_gray)

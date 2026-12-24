@@ -306,12 +306,26 @@ PLAQUE_BGR, WATERSHED_BGR = (0, 255, 0), (255, 255, 0)
 RED_BGR, OTHER_BGR, DISH_BGR = (0, 0, 255), (100, 100, 100), (0, 128, 255)
 
 
+def _watershed_outline():
+    """(line style, drawing function) of a watershed-recovered outline (L12 UX-U16). Dash-dot
+    by plaque_gui's one outline drawing; solid (function None) when this script was copied
+    without plaque_gui. Only asked for when such a plaque exists, so a default run loads no
+    app module."""
+    try:
+        from plaque_gui import draw_outline
+    except ImportError:
+        return "solid", None
+    return "dashdot", draw_outline
+
+
 def draw_contours(image, green_df, red_df, other_df, plate_df):
     image_copy = image.copy()
     for index, green in green_df.iterrows():
-        # watershed-recovered plaques in cyan, normal detections in green
-        colour = WATERSHED_BGR if green.get('SOURCE', 'auto') == 'watershed' else PLAQUE_BGR
-        draw_one_contour(image_copy, green, colour)
+        # watershed-recovered plaques in cyan (dash-dot), normal detections in green
+        colour, draw_line = PLAQUE_BGR, None
+        if green.get('SOURCE', 'auto') == 'watershed':
+            colour, draw_line = WATERSHED_BGR, _watershed_outline()[1]
+        draw_one_contour(image_copy, green, colour, draw_line)
         if debug_mode:
             for index, red in red_df.iterrows():
                 draw_one_contour(image_copy, red, RED_BGR)
@@ -324,7 +338,7 @@ def draw_contours(image, green_df, red_df, other_df, plate_df):
     return image_copy
 
 
-def draw_one_contour(image, c_df, color):
+def draw_one_contour(image, c_df, color, draw_line=None):
     m = cv2.moments(c_df['CONTOURS'])
     if m["m00"] != 0:
         cx = int((m["m10"] / m["m00"]))
@@ -334,7 +348,11 @@ def draw_one_contour(image, c_df, color):
         cy = 0
 
     pd.set_option('display.precision', 2)
-    image_w_contours = cv2.drawContours(image, [c_df['HULL']], -1, color, 1)
+    if draw_line is None:
+        image_w_contours = cv2.drawContours(image, [c_df['HULL']], -1, color, 1)
+    else:                                          # L12 UX-U16: (rgb, style, thickness)
+        draw_line(image, {"kind": "contour", "contour": c_df['HULL']}, color[::-1], "dashdot", 1)
+        image_w_contours = image
     # cv2.putText(image, f"#{c_df['INDEX_COL']}:{c_df['ENCL_DIAMETER_MM']}", (cx, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
     #             color, 1)
 
@@ -362,7 +380,7 @@ def overlay_classes(green_df, red_df, other_df, plate_df):
     if (~recovered).any():
         spec.append(("detected plaque", rgb(PLAQUE_BGR), "solid"))
     if recovered.any():
-        spec.append(("plaque recovered by watershed", rgb(WATERSHED_BGR), "solid"))
+        spec.append(("plaque recovered by watershed", rgb(WATERSHED_BGR), _watershed_outline()[0]))
     if debug_mode:
         for df, name, bgr in ((red_df, "rejected: small irregular outline", RED_BGR),
                               (other_df, "rejected outline", OTHER_BGR),
@@ -393,8 +411,9 @@ def overlay_key(green_df, red_df, other_df, plate_df):
         spec = overlay_classes(green_df, red_df, other_df, plate_df)
         if not spec:
             return None
-        entries = [legend_key.entry(name, "#%02X%02X%02X" % rgb, kind="line", linestyle="-",
-                                    linewidth=2.0) for name, rgb, _style in spec]
+        entries = [legend_key.entry(name, "#%02X%02X%02X" % rgb, kind="line",
+                                    linestyle="-." if style == "dashdot" else "-",
+                                    linewidth=2.0) for name, rgb, style in spec]
         return legend_key.make_key(entries, title="Plaque outlines", fontsize=9.0, frameon=True)
     except Exception as exc:
         _no_key(exc)
@@ -619,12 +638,25 @@ def prepare_df(contours):
         contours_obj[_i] = contours[_i]
     df = pd.DataFrame({'CONTOURS': contours_obj})
     # df = pd.DataFrame(imutils.grab_contours(contours), columns=['CONTOURS'])
-    df['HULL'] = df.apply(lambda x: cv2.convexHull(x['CONTOURS']), axis=1)
-    df['AREA_PXL'] = df.apply(lambda x: cv2.contourArea(x['HULL']), axis=1)
-    encl_circle = df.apply(lambda x: cv2.minEnclosingCircle(x['HULL']), axis=1)
-    df['ENCL_CENTER'] = encl_circle.str[0]
-    df['ENCL_DIAMETER_PXL'] = encl_circle.str[1] * 2
-    df['PERIMETER_PXL'] = df.apply(lambda x: f"{cv2.arcLength(x['HULL'], True):.2f}", axis=1)
+    # L12 SP-7: a plain loop, not DataFrame.apply(axis=1) (which builds a Series per row). The
+    # same cv2 calls and expressions per contour; the columns keep their order and dtypes.
+    n = len(contours_obj)
+    hulls = np.empty(n, dtype=object)
+    centers = np.empty(n, dtype=object)
+    areas, diameters, perimeters = [], [], []
+    for _i, contour in enumerate(contours_obj):
+        hull = cv2.convexHull(contour)
+        hulls[_i] = hull
+        areas.append(cv2.contourArea(hull))
+        center, radius = cv2.minEnclosingCircle(hull)
+        centers[_i] = center
+        diameters.append(radius * 2)
+        perimeters.append(f"{cv2.arcLength(hull, True):.2f}")
+    df['HULL'] = hulls
+    df['AREA_PXL'] = areas
+    df['ENCL_CENTER'] = centers
+    df['ENCL_DIAMETER_PXL'] = diameters
+    df['PERIMETER_PXL'] = perimeters
 
     return df
 
@@ -645,13 +677,23 @@ def filter_contours(contours, image_size):
     if sensitive:                       # catch very small plaques (more, but noisier)
         green_min_size = 25
         green_diam_min = 5
-    filter_green = df.apply(lambda x: x['AREA_PXL'] < 100000 and x['AREA_PXL'] > green_min_size
-                            and calc_AREA_PXL_diff(x) < 0.21 and x['ENCL_DIAMETER_PXL'] > green_diam_min, axis=1)
+    # L12 SP-7: each gate is the same scalar expression, run on one plain dict per row (the
+    # Python floats DataFrame.apply(axis=1) handed the lambdas). An empty frame keeps apply.
+    rows = [{'AREA_PXL': a, 'ENCL_DIAMETER_PXL': d}
+            for a, d in zip(df['AREA_PXL'].tolist(), df['ENCL_DIAMETER_PXL'].tolist())]
+
+    def gate(test):
+        if not rows:
+            return df.apply(test, axis=1)
+        return pd.Series([test(x) for x in rows], index=df.index, dtype=bool)
+
+    filter_green = gate(lambda x: x['AREA_PXL'] < 100000 and x['AREA_PXL'] > green_min_size
+                            and calc_AREA_PXL_diff(x) < 0.21 and x['ENCL_DIAMETER_PXL'] > green_diam_min)
 
     #filter_green = df.apply(lambda x: x['AREA_PXL'] < 100000 and x['AREA_PXL'] > 100 and calc_AREA_PXL_diff(x) < 0.21, axis=1)
-    filter_plate = df.apply(lambda x: x['AREA_PXL'] > 100000 and calc_AREA_PXL_diff(x) < 0.21, axis=1)
-    filter_red = df.apply(lambda x: x['AREA_PXL'] > plaque_minimum_size and calc_AREA_PXL_diff(x) > 0.21 and x['ENCL_DIAMETER_PXL'] < 30, axis=1)
-    filter_other = df.apply(lambda x: x['AREA_PXL'] < plaque_minimum_size or calc_AREA_PXL_diff(x) > 0.21, axis=1)
+    filter_plate = gate(lambda x: x['AREA_PXL'] > 100000 and calc_AREA_PXL_diff(x) < 0.21)
+    filter_red = gate(lambda x: x['AREA_PXL'] > plaque_minimum_size and calc_AREA_PXL_diff(x) > 0.21 and x['ENCL_DIAMETER_PXL'] < 30)
+    filter_other = gate(lambda x: x['AREA_PXL'] < plaque_minimum_size or calc_AREA_PXL_diff(x) > 0.21)
     #filter_other = df.apply(lambda x: calc_AREA_PXL_diff(x) > 0.23, axis=1)
     #filter_other = df.copy()
     # filter_plate = filter_plate.apply(lambda x: calc_AREA_PXL_diff(x) < 0.21, axis=1)
