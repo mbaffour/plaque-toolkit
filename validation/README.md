@@ -15,6 +15,10 @@ archived, reproducible evidence.
 the Plaque Toolkit and by independent manual tracing in Fiji/ImageJ. One row per plaque; these are pairs
 only — plaque identity/coordinates are not needed for a method comparison.
 
+**What the file does not record:** which plate each plaque came from, the engine, the Plaque size, the
+mm per pixel, or the dish diameter used. It therefore cannot show which of those settings the agreement
+applies to, and it does not support a per-plate analysis.
+
 | column | meaning |
 |---|---|
 | `plaque_id` | row id (1–100) |
@@ -33,7 +37,19 @@ only — plaque identity/coordinates are not needed for a method comparison.
 | Lin's CCC | 0.974 | 0.973 |
 | regression slope | 0.985 | 0.951 |
 
-Strong agreement (ICC 0.97); a small **constant** ~1.8 % offset with no size dependence; tight limits.
+Strong agreement (ICC 0.97). The offset and scatter are roughly constant **in mm** (bias −0.028 mm, SD
+of the differences 0.060 mm; regression of the difference on the mean: slope +0.006), so the
+**percentage** error grows as plaques get smaller. By quarter of this file (25 plaques each, sorted by
+Fiji diameter; range 0.84–2.20 mm):
+
+| mean Fiji diameter | mean difference | mean absolute difference | mean absolute % difference |
+|---:|---:|---:|---:|
+| 1.15 mm | −0.015 mm | 0.063 mm | 5.8 % |
+| 1.57 mm | −0.036 mm | 0.054 mm | 3.5 % |
+| 1.69 mm | −0.028 mm | 0.034 mm | 2.0 % |
+| 1.88 mm | −0.035 mm | 0.045 mm | 2.4 % |
+
+Do not carry the 1.8 % figure to plaques smaller than these.
 
 ### `figures/`
 Regenerated from `paired_toolkit_vs_fiji.csv` with the repo's own tool

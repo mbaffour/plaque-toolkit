@@ -211,3 +211,17 @@ def test_d14_relative_links_in_help_docs_stay_inside_docs():
             if "://" not in target:
                 assert not target.startswith(".."), (rel, target)
                 assert os.path.exists(os.path.join(ROOT, "docs", target)), (rel, target)
+
+
+def test_acc9_validation_readme_matches_the_paired_file():
+    import pandas as pd
+    d = pd.read_csv(os.path.join(ROOT, "validation", "paired_toolkit_vs_fiji.csv"), comment="#")
+    assert list(d.columns) == ["plaque_id", "area_tool_mm2", "area_fiji_mm2", "diam_tool_mm",
+                               "diam_fiji_mm"]
+    text = _plain("validation/README.md")
+    assert "What the file does not record" in text
+    e = d.diam_tool_mm - d.diam_fiji_mm
+    assert "SD of the differences %.3f mm" % e.std() in text
+    pct = (e.abs() / d.diam_fiji_mm * 100).groupby(pd.qcut(d.diam_fiji_mm, 4), observed=True).mean()
+    for value in pct:
+        assert "%.1f %%" % value in text
