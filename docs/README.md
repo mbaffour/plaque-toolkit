@@ -1,5 +1,10 @@
 # Documentation index
 
+**New here? [START_HERE.md](START_HERE.md)**
+
+Counting accuracy (what is not yet shown, and the labelling protocol):
+[COUNT_GROUND_TRUTH.md](COUNT_GROUND_TRUTH.md).
+
 Everything documenting the **Plaque Toolkit** lives in this folder. It is intentionally kept
 **flat** — the desktop app opens several of these files by name from its Help menu, and the
 installers bundle the whole `docs/` folder, so files are not moved into subfolders. Use this

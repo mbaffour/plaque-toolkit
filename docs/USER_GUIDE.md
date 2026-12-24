@@ -1,6 +1,7 @@
 # Plaque Toolkit — User Guide
 
-> **New here?** Start with the top-level [README](../README.md). For the four detection
+> **New here?** Start with [START_HERE.md](START_HERE.md), or the project
+> [README](https://github.com/mbaffour/plaque-toolkit/blob/main/README.md). For the four detection
 > engines and which one to cite, see [ENGINES.md](ENGINES.md); to publish, see
 > [PUBLICATION.md](PUBLICATION.md); to install, see [INSTALL.md](INSTALL.md). This page is the
 > **how-to-do-each-task** guide.
@@ -50,7 +51,7 @@ iPhone/HEIC support, overlap (watershed) segmentation, and quality control — a
 **`Output\PlaqueToolkitFullSetup.exe`**), double‑click the built **`dist\PlaqueToolkit.exe`**, or run the
 app from source with **`Plaque Toolkit.bat`** (see [INSTALL.md](INSTALL.md)). One window does it all:
 - **Measure tab** — pick the **engine** (Published / Current / Sensitive / Precise) → open an image →
-  auto‑detect → edit by hand (drag to add, Trace‑click, right‑click remove) → live size + turbidity table →
+  set **Plaque size** → auto‑detect → edit by hand (drag to add, Trace‑click, right‑click remove) → live size + turbidity table →
   scale bar → Save.
 - **Compare turbidity tab** — pick a folder of phages (+ optional blank/flat references) → optical‑density
   turbidity, clarity class, count/PFU titer, per‑phage stats table, and box/histogram figures.
@@ -58,7 +59,20 @@ app from source with **`Plaque Toolkit.bat`** (see [INSTALL.md](INSTALL.md)). On
   **replicate**), then get the violin **SuperPlot** + statistics *inside the app* — one‑way ANOVA/Tukey (or
   t‑test), or a control‑comparison when you use the 2nd factor. Stats treat the **plate** as the
   experimental unit (no pseudoreplication). Save the study, figure, summary and a copy‑paste report.
+  Its controls: **Test** (Auto / Parametric / Non-parametric); **Variances** (Auto / Equal =
+  ANOVA + Tukey / Unequal = Welch + Games-Howell, for 3+ samples); **Compare** (All pairs, or each
+  sample against one reference with Dunnett's test, which needs a parametric test and similar
+  variances); **Difference to detect** (optional; the report says how many plates per sample that
+  difference needs for 80 % power); brackets **Letters** (samples sharing a letter are not
+  significantly different).
 - **About tab** — versions and engine/validation notes.
+
+**Plaque size** (Measure, Batch and Compare tabs): **Standard** is the default and does not find
+plaques under about 2.5 mm; **Small (< ~2.5 mm)** is for plates of small plaques and outlines large or
+haloed plaques at their dark centre only; **Auto (both scales)** merges both passes and is
+provisional. Published offers Standard and Small; Precise ignores the choice. Details:
+[ENGINES.md](ENGINES.md).
+**Do not mix Small and Standard sizes in one dataset.** Small outlines run systematically smaller than Standard outlines of the same plaque: a reviewer measured per-plate median differences of 9–17 % on the bundled small-plaque plates and 25–51 % on the bundled haloed plates.
 
 iPhone **HEIC works directly**. (Rebuilding the installers is covered in
 [DEVELOPER.md](DEVELOPER.md).)
@@ -236,6 +250,9 @@ conda create -n plaque python=3.9 -y
 conda run -n plaque pip install -r requirements.txt
 ```
 
+Both routes include SciPy, which the desktop app's **Analyze** and **Fiji agreement** tabs need
+(see [INSTALL.md](INSTALL.md)).
+
 > **Important:** numpy must stay **< 2** (pinned in `requirements.txt`). The upstream tool used
 > an API that numpy 2.0 removed. Don't `pip install --upgrade numpy` in this env.
 
@@ -287,9 +304,10 @@ Once an image is detected, the **Measure** tab's editor lets you correct and mea
 - **Set plate** — click 3 points on the agar rim, type its mm diameter → sets the scale.
 - **Erase** — click a detection to remove it (or right‑click anything, any tool).
 
-**Measuring irregular shapes.** Size is always contour‑based: a plaque's `AREA_MM2` is its real
-outline area and `DIAMETER_MM` is the area‑equivalent `2·√(A/π)`, so odd shapes are measured
-faithfully. The **`CIRCULARITY`** column (1 = round, lower = irregular) flags comet/elongated
+**Measuring irregular shapes.** `DIAMETER_MM` is the area‑equivalent `2·√(A/π)`. For plaques found
+by the Published / Current / Sensitive detectors or traced with a click, `A` is the area of the
+outline's **convex hull**, so notches and concave edges are filled in (a slight upper bound). For a
+**Draw shape** outline or a drawn circle, `A` is the area inside the line you drew. The **`CIRCULARITY`** column (1 = round, lower = irregular) flags comet/elongated
 plaques. For shapes the auto‑trace can't follow, use **Draw shape**.
 
 **Overlapping plaques.** Confluent/touching plaques can't be sized reliably. The app flags them:
@@ -305,7 +323,7 @@ so a plaque and its measurement stay linked. **View → Text size** enlarges the
 re‑detects; it writes `out/<stem>_oriented.png` and the editor works on that copy, so exported
 labels and crops match the orientation you see. Do it *before* exporting.
 
-**Fiji / ImageJ integration.** **Export ▾ → Fiji registration bundle** writes a calibrated crop +
+**Fiji / ImageJ integration.** **More ▾ → Fiji registration bundle** writes a calibrated crop +
 an ImageJ ROI set (numbered to match) + a numbered map + a registration CSV; **Compare vs Fiji…**
 pairs your Fiji measurements to the app's plaques **by position** (any rotation/flip) and reports
 per‑plaque differences. Full walkthrough: **[FIJI_TUTORIAL.html](FIJI_TUTORIAL.html)**.
@@ -336,7 +354,7 @@ plaque_size_tool.py  (-i IMAGE | -d FOLDER)  [-p MM] [-small] [--watershed] [--p
 | `-small` | plaques < 2.5 mm / low‑res images |
 | `--watershed` | also split touching/merged plaques ([§10](#10-special-modes)) |
 | `--published` | reproduce the *exact* published tool output ([§10](#10-special-modes)) |
-| `-o`, `--out PATH` | output folder (default `out\` next to the image / inside the batch folder) |
+| `-o`, `--out PATH` | output folder (default `out` inside the folder you run the command from) |
 | `--version` | print the toolkit version |
 
 Output → `out\data-green-<name>.csv` and `out\out_<name>.<ext>`. Same‑named images in different
@@ -392,6 +410,11 @@ heic_to_tiff.py  -d FOLDER  [-o OUTFOLDER]
 ## 7. Output files & data dictionary
 
 ### Size tool / GUI → `out\`
+The command-line tools write under the folder you run them from (`out`, `out_turbidity`) unless you
+give `-o`. The desktop app writes to `out` next to the image: **Save results** writes
+`data-green-<stem>.csv` + `out_<stem>.<ext>`, **Export all** writes `data_<stem>.csv` +
+`figure_<stem>.png` + the legend key.
+
 - **`data-green-<name>.csv`** — one row per plaque:
 
 | Column | Unit | Meaning |
@@ -405,7 +428,8 @@ heic_to_tiff.py  -d FOLDER  [-o OUTFOLDER]
 | `TURBIDITY_REL` | 0–1 | **within‑plate** clarity index (0 = clearest plaque here, 1 = lawn). *Not* cross‑plate comparable — see [§8](#8-understanding-turbidity-important). |
 | `CIRCULARITY` *(app)* | 0–1 | shape roundness `4·π·area/perimeter²`; 1 = perfect circle, lower = irregular / comet / elongated |
 | `OVERLAP` *(app)* | yes/no | `yes` = touches/overlaps another plaque, so its size is unreliable (see the Exclude‑overlaps toggle) |
-| `SOURCE` *(GUI / app / `--watershed` only)* | – | `auto` / `manual` / `freehand` / `region` (added by the app's **Detect area** box) / `watershed` |
+| `SOURCE` *(GUI / app / `--watershed` / `--multiscale`)* | – | `auto` / `manual` / `freehand` / `region` (app's **Detect area** box) / `watershed` / `small`, `split`, `standard-relaxed` (Auto) |
+| `QC_FLAG`, `QC_REASON` *(app, `--qc`, `--multiscale`)* | – | see **QC flags** below |
 
 `CIRCULARITY` and `OVERLAP` exist only in the app's measurement table, its **Export all** CSV
 (`data_<stem>.csv`) and the Batch tab's `all_plaques.csv` — **not** in `data-green-*.csv`.
@@ -423,6 +447,29 @@ fix the sample order; `measure_samples.py` and `run_viralplaque.py` take `--no-s
 `run_viralplaque.py --plate <mm>`).
 
 - **`out_<name>.<ext>`** — annotated image (plaques circled + numbered; watershed‑recovered in cyan).
+
+### QC flags: which plaques to look at again
+`QC_FLAG` is `OK` or one or more flags joined with `|`; `QC_REASON` says what triggered them. Flags
+never change a measurement. The app's table and its exports carry `QC_FLAG`; on the command line add
+`--qc` (`--multiscale` always writes both columns).
+
+| Flag | Meaning | What to do |
+|---|---|---|
+| `EDGE` | touches the image border or reaches 0.93 of the dish radius (lawn edge) | check the outline is complete |
+| `LARGE?` | area over 2.5× the plate's median sized plaque, normal shape | check it is one plaque |
+| `MERGED?` | not one convex shape (solidity < 0.9, outlines ≥ 25 px) or elongated (> 1.5 : 1) | split or redraw if it is two |
+| `NESTED` | its centre lies inside a larger plaque | check it is not counted twice |
+| `TINY` | under 12 px across | do not rely on the single size |
+| `BRIGHT` | brighter inside than around it | check for a bubble or glare |
+| `OVERLAP` | its disk overlaps another plaque's | sizes of both are less reliable |
+| `LOW_CONF` | Precise classifier score under 0.6 | check it is a plaque |
+| `SPLIT` | Auto only: separated from a touching neighbour | size is less certain |
+| `CORE?` | Auto only: only the dark centre is outlined | counted; **left out of size summaries** |
+| `NO_SIZE` | Auto only: split piece too cut to size | counted; **left out of size summaries** |
+
+Batch `per_plate.csv` adds, per image: `n_plaques`, `n_sized` (plaques in the size summary),
+`tilt_flag` (dish axis ratio > 1.03), `n_edge`, `n_overlap`, `n_merged`, `n_split`, `n_core`,
+`n_no_size`, and `notes` (plate warnings; only when there are any).
 
 ### Turbidity batch tool → `out_turbidity\`
 - **`plaques_all.csv`** — every plaque, every plate: `PHAGE, PLATE, PLATE_INDEX, AREA_PXL,
@@ -474,6 +521,21 @@ For the cross‑phage comparison you actually want, run **`Compare Turbidity.bat
 `plaque_turbidity.py`, ideally with a `--blank` reference. Without `--blank` it reports only a
 relative `TRANSMITTANCE` (qualitative).
 
+Read the columns with these limits:
+
+- **`TRANSMITTANCE` is two different quantities.** With `--blank`, on a plate where the dish is found, it is
+  I/I₀ (plaque against clear agar). Otherwise it is I/I_lawn (plaque against the lawn; above 1 means clearer than the
+  lawn), and `OD`, `TURBIDITY` and `CLARITY` are empty. `ABSOLUTE_OD` in `qc.csv` says which. Do not
+  combine the two.
+- **`OD` is an apparent optical density and depends on exposure.** Keep exposure the same for the
+  blank and every plate. In a reviewer's synthetic test with the blank held fixed, a ±10 % exposure
+  change in the plate image changed `OD` by about ±40 %.
+- **`--flat` without `--dark` does not remove a dark offset** (the camera's signal with no light).
+  A reviewer's test found `OD` off by up to 0.22 without `--dark`, and `--flat` alone changing nothing
+  when the blank and plate dishes are in the same place. Give `--dark` as well.
+- **`CLARITY` cuts are this tool's defaults,** not a published standard: clear below 0.33,
+  intermediate 0.33 to 0.66, turbid above 0.66 (`TURBIDITY`).
+
 ---
 
 ## 9. Imaging protocol for publishable turbidity
@@ -521,14 +583,16 @@ can keep a slightly different surviving contour) — below imaging resolution. I
 
 - **Report `OD` as the primary turbidity metric** (a relative optical density — call it *absorbance*
   only with linear/RAW input, see §8); `TURBIDITY` (0–1) is an interpretable secondary scale;
-  `CLARITY` gives categorical clear/turbid.
+  `CLARITY` gives categorical clear/turbid (cuts at 0.33 / 0.66 are tool defaults; state them).
 - **Statistics — avoid pseudoreplication.** The **plate is the biological replicate, not the
   plaque.** Use the `*_PLATE_MEAN` / `*_PLATE_SD` columns in `per_phage.csv`, with ≥3 plates per
-  phage; compare phages on the per‑plate means with the bundled `plaque_stats` (default `auto`: a
-  parametric test on plate means — Welch t, or one‑way ANOVA + Tukey / Welch ANOVA + Games‑Howell
-  under unequal variances — whenever any group has < 8 plates; at ≥ 8 plates per group it checks
-  Shapiro–Wilk + Levene and switches to Mann–Whitney / Kruskal–Wallis + Dunn if either fails;
-  `--parametric` overrides), or a mixed model with plate as a random effect.
+  phage; compare phages on the per‑plate means with the bundled `plaque_stats`. Its default (`auto`)
+  is a parametric test on plate means (Welch t for two samples, one‑way ANOVA for more).
+  A rank-based test is chosen only when every sample has at least 8 plates and Shapiro–Wilk rejects
+  normality (smallest p < 0.05 / m, m = samples tested); Levene's test at 0.05 only chooses classic
+  ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test.
+  The rank tests are Mann–Whitney (two samples) and Kruskal–Wallis + Dunn (more);
+  `--parametric` overrides. A mixed model with plate as a random effect is also defensible.
 - **State these caveats in Methods:** (1) plaque size is **convex‑hull area**, a slight *upper*
   bound that includes any halo (inherited from the published method); (2) image plates **straight‑on
   (orthographic)** — a tilted phone shot makes the dish elliptical and biases the mm scale (the size
@@ -570,7 +634,7 @@ can keep a slightly different surviving contour) — below imaging resolution. I
 | numpy errors after a `pip upgrade` | reinstall `numpy<2` (`conda run -n plaque pip install "numpy<2"`). |
 | Touching plaques missed | add `--watershed`. |
 | Precise mode says it's "not available" | the PlaqSeg env or `_plaqseg/models/small.pt` is missing — use the all‑in‑one installer, or create the `plaqseg` env ([INSTALL.md](INSTALL.md)). Other modes keep working. |
-| One bad image kills a batch | the turbidity tool skips it and logs `errors.csv`; the size CLI stops — run that image separately. |
+| One image in a batch fails | both tools skip it and go on. The turbidity tool logs `errors.csv`; the size CLI records it in `run_metadata.json`, prints `N of M image(s) FAILED` and exits with code 1. |
 
 ---
 

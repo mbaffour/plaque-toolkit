@@ -79,10 +79,11 @@ independent replicates inflates your n and your significance.
   `*_PLATE_SD`** columns of `per_phage.csv`, **not** the pooled `*_PLAQUE_MEAN`.
 - Compare conditions on the **per-plate means**. The bundled `plaque_stats` does this: its default
   `auto` rule is a **parametric** test on plate means (Welch t for two groups; one-way ANOVA +
-  Tukey HSD for more, or Welch's ANOVA + Games-Howell when Levene rejects equal variances)
-  whenever any group has fewer than 8 plates; with ≥ 8 plates per group it consults Shapiro–Wilk
-  + Levene and switches to Mann–Whitney / Kruskal–Wallis + Dunn if either fails. Override with
-  `--parametric parametric|nonparametric`. A **mixed model with plate as a random effect** is the
+  Tukey HSD for more, or Welch's ANOVA + Games-Howell when Levene rejects equal variances).
+  A rank-based test is chosen only when every sample has at least 8 plates and Shapiro–Wilk rejects
+  normality (smallest p < 0.05 / m, m = samples tested); Levene's test at 0.05 only chooses classic
+  ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test.
+  Override with `--parametric parametric|nonparametric`. A **mixed model with plate as a random effect** is the
   other defensible option.
 - The bundled plotting scripts keep the experimental unit visible: `make_figure.py` draws the
   pooled violin **plus per-plate medians** (white dots); `plot_sensitive_violin.py` draws the

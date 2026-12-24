@@ -308,7 +308,7 @@ Tools and interactions (`_View`, `app/plaque_canvas.py`):
   grabbed and repositioned anywhere on the image, and is reproduced exactly in exports
   (`_draw_scalebar`, `app/plaque_canvas.py`; `_sb_hit`/`_move_scalebar`).
 
-Exports (the `Export ▾` menu, `app/plaque_canvas.py`):
+Exports (the `More ▾` menu, `app/plaque_canvas.py`):
 
 - **Data table (CSV)** — the per-plaque measurement rows (`export_csv`).
 - **Annotated figure (PNG)** — outlines + numbers + scale bar (`export_figure`).

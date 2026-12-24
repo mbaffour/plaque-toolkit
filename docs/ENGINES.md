@@ -102,7 +102,7 @@ Current with the **size gates lowered** to catch sub-0.4 mm plaques the standard
 keep it out of citable runs, and report sensitive-vs-normal counts separately.
 
 **How to get it:**
-- App: tick **Sensitive** (or pick the Sensitive engine), or use the live toggle in the editor.
+- App: pick **Sensitive (tiny plaques)** in the **Engine** list.
 - Launcher: answer `[Y]es` to the "catch tiny plaques" prompt in **`Edit Plaques (GUI).bat`**.
 - CLI: `plaque_gui.py … --sensitive` (the editor live-toggles it; `--published` overrides it off).
 
@@ -226,6 +226,8 @@ The Measure, Batch and Compare tabs share one **Plaque size** choice for Current
   which gives exactly the app's result. Plaques whose size is not reliable (`CORE?`, `NO_SIZE`)
   are counted but left out of every size summary. Treat Auto sizes as provisional: see
   CHANGELOG → "Known limits of Auto".
+
+**Do not mix Small and Standard sizes in one dataset.** Small outlines run systematically smaller than Standard outlines of the same plaque: a reviewer measured per-plate median differences of 9–17 % on the bundled small-plaque plates and 25–51 % on the bundled haloed plates. Pick one choice for every plate you compare.
 
 **Published** offers only Standard (its default) and Small, and its Small is the CLI's
 `--published -small`. Precise has its own fixed detection and ignores the choice. Say which

@@ -107,7 +107,7 @@
 
   <section id="prep">
     <h2>1 · Prepare the image</h2>
-    <div class="step"><div class="n">1</div><div class="b"><b>Open:</b> <span class="path">File → Open…</span>. Best is the Plaque Toolkit export <span class="path">Export ▾ → Cropped plate for Fiji</span> — a TIFF with the <b>mm scale baked in</b> (skip step 2). Verify with <span class="path">Image → Properties…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).</div></div>
+    <div class="step"><div class="n">1</div><div class="b"><b>Open:</b> <span class="path">File → Open…</span>. Best is the Plaque Toolkit export <span class="path">More ▾ → Cropped plate for Fiji</span> — a TIFF with the <b>mm scale baked in</b> (skip step 2). Verify with <span class="path">Image → Properties…</span> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>).</div></div>
     <div class="step"><div class="n">2</div><div class="b"><b>Make it single‑channel for gray‑value work.</b> Gray value is only well‑defined on one channel: <span class="path">Image → Type → 8‑bit</span> (RGB→gray), <b>or</b> <span class="path">Image → Color → Split Channels</span> and measure the channel with the best plaque contrast (often the one matching your lawn's colour). Keep a copy of the original for size/figures.</div></div>
     <div class="step"><div class="n">3</div><div class="b"><b>Flatten uneven lighting</b> (optional, big help on phone photos): <span class="path">Process → Subtract Background…</span> — rolling‑ball radius a bit larger than the biggest plaque; tick <i>Light background</i> if plaques are darker than the lawn. Do this on a <b>duplicate</b> so your raw pixels stay intact for the record.</div></div>
     <div class="note"><b>Transmitted vs reflected light.</b> On a light box (transmitted), a <i>clear</i> plaque is <b>bright</b>; on
@@ -311,7 +311,7 @@ saveAs("Results", getDirectory("home") + "fiji_results.csv");</pre>
     <p class="lead">The app numbers plaques 1→N top‑down; Fiji's ROI Manager numbers them in click
     order — so “#7” is a different plaque in each. Plaque Toolkit gives you three ways to line them up.
     Start with one export:</p>
-    <div class="step"><div class="n">1</div><div class="b">In Plaque Toolkit: <span class="path">Export ▾ → Fiji registration bundle</span>. It writes, into an <code>out/&lt;name&gt;_fiji/</code> folder: a calibrated crop <code>_plate.tif</code>, an ImageJ ROI set <code>_RoiSet.zip</code> (numbered top‑down), a numbered <code>_map.png</code>, and a <code>_registration.csv</code> (each plaque's X/Y in px &amp; mm).</div></div>
+    <div class="step"><div class="n">1</div><div class="b">In Plaque Toolkit: <span class="path">More ▾ → Fiji registration bundle</span>. It writes, into an <code>out/&lt;name&gt;_fiji/</code> folder: a calibrated crop <code>_plate.tif</code>, an ImageJ ROI set <code>_RoiSet.zip</code> (numbered top‑down), a numbered <code>_map.png</code>, and a <code>_registration.csv</code> (each plaque's X/Y in px &amp; mm).</div></div>
 
     <div class="note"><b>Orientation.</b> The exported crop and ROIs are in the plate's <b>current
     orientation in the app</b> — so if you rotate/flip with <b>Orient ▾</b> to match your Fiji plates,

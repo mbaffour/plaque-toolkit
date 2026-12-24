@@ -82,9 +82,9 @@ For each run (both tools produce the same things):
   **plate means as large outlined markers**, and the summary drawn as **mean ± SEM of the plate
   means** (the value the statistics actually use). **No boxes.** Colour‑blind‑safe, minimal
   Nature‑style axes (only left/bottom spines), and fully customizable.
-- **`summary_by_group.csv`** — n plaques, n plates, mean, SD, SEM, 95% CI, median, Q1/Q3, IQR,
+- **`summary_by_group_<metric>.csv`** — n plaques, n plates, mean, SD, SEM, 95% CI, median, Q1/Q3, IQR,
   min/max, CV%.
-- **`summary_by_replicate.csv`** — the per‑plate means (what the stats use).
+- **`summary_by_replicate_<metric>.csv`** — the per‑plate means (what the stats use).
 - **`stats_table_<metric>.{png,svg,pdf}`** — a rendered, slide‑ready **descriptive‑statistics table**
   (n, plates, Mean ± SD, mean, SD, SEM, 95% CI, median, IQR, CV%).
 - **`pairwise_table_<metric>.{png,svg,pdf}`** + **`pairwise_tests_<metric>.csv`** — every pairwise
@@ -93,6 +93,8 @@ For each run (both tools produce the same things):
 **Everything — the violin *and* both tables — is written in every format you pass to `--formats`
 (default `png,svg,pdf`). SVG and PDF keep text as real, editable text**, so in **Inkscape / Illustrator**
 you can select and change any colour, label, number or font. (Add `tiff` for a 300‑dpi LZW raster.)
+- **`omnibus_test_<metric>.csv`** — the overall test.
+- **`<figure>_legend_key.<fmt>`, `<figure>_legend_text.txt`** — the legend key and legend text.
 - **Statistics** — an omnibus test + pairwise post‑hoc (see §4), with effect sizes.
 - **`report.md`** — a plain‑language summary **and a paste‑ready Methods/Results sentence**.
 - **`run_config.json`** — every setting + package versions, for reproducibility.
@@ -128,12 +130,15 @@ Common options (everything is also settable from a JSON `--config`):
 | `--value diameter_mm` | which measurement to analyse (WIDE) / which `metric` (LONG) |
 | `--replicate replicate` | the plate column (omit if you truly have no replicates) |
 | `--unit auto\|replicate\|plaque` | statistical unit (default `auto` → per‑plate when replicates exist) |
-| `--parametric auto\|parametric\|nonparametric` | force a test family (default `auto`: parametric on plate means whenever any group has < 8 replicates; normality + Levene decide only at ≥ 8 per group — see §4) |
+| `--parametric auto\|parametric\|nonparametric` | force a test family (default `auto`: parametric on plate means; rank tests only with ≥ 8 per group and rejected normality — see §4) |
 | `--subgroup col --control LEVEL` | second factor (e.g. host): each non‑control level is tested against `LEVEL` **within every group**; the p‑values are **Holm‑adjusted within each group** and the raw p is kept in the CSV as `p_raw` |
 | `--order T4,T7,lambda` | x‑axis order |
 | `--palette okabe\|set2\|tab10\|warm\|cool\|grays` or `"#hex,#hex,…"` | a named colour theme, or your own per‑sample colours |
 | `--equal-var auto\|yes\|no` | 3+ samples, parametric: `auto` lets Levene decide, `no` forces Welch's ANOVA + Games–Howell, `yes` forces ANOVA + Tukey |
 | `--posthoc auto\|dunnett` with `--control NAME` | `dunnett`: compare every sample with one control (simultaneous 95 % intervals) instead of all pairs |
+| `--detect 0.2` | report the plates per sample needed to detect this difference (unit of the measurement) with 80 % power; at least 3 |
+| `--legend-key` / `--no-legend-key` | write (default) or skip `<figure>_legend_key.<fmt>` and `<figure>_legend_text.txt` beside the figure |
+| `--no-legend` | keep the key off the figure itself |
 | `--equivalence-margin 0.5` | adds a TOST equivalence test per pair for the margin you give (in the unit of the measurement) |
 | `--annotate auto\|all\|adjacent\|letters\|none` | which pairs get significance brackets; `letters` draws a compact letter display instead (samples sharing a letter do not differ); with more than 5 samples `auto` shows only the significant comparisons against the first sample |
 | `--violin-fill auto\|neutral\|group` | violin fill (default `auto`: neutral grey in SuperPlot mode; use `group` + `--palette` to colour each sample differently) |
@@ -262,8 +267,11 @@ with `--unit plaque` (the report will flag it).
 **How `auto` chooses.** With **fewer than 8 replicates (plates) in any group** — the usual case —
 `auto` is **always parametric on the plate means**: Shapiro–Wilk is unreliable at that *n* and the rank
 tests are underpowered (Mann–Whitney cannot reach p < 0.05 at 3 vs 3). Only when **every group has
-≥ 8 replicates** does it consult Shapiro–Wilk (per group) and switch to the non‑parametric family
-if normality fails. Unequal variances alone do not send normal data to a rank test: in the parametric
+≥ 8 replicates** does it consult Shapiro–Wilk (per group, Bonferroni‑corrected) and switch to the
+non‑parametric family if normality is rejected.
+A rank-based test is chosen only when every sample has at least 8 plates and Shapiro–Wilk rejects
+normality (smallest p < 0.05 / m, m = samples tested); Levene's test at 0.05 only chooses classic
+ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test. In the parametric
 >2‑group case, a failed Levene test switches ANOVA + Tukey to **Welch's ANOVA + Games–Howell**
 (`--equal-var no` forces that choice, `--equal-var yes` forces ANOVA + Tukey; Levene cannot detect
 unequal spread at 3 plates per sample, so choose it yourself when you expect it).

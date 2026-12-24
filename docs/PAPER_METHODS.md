@@ -19,7 +19,7 @@ specifics (camera, illumination, host/phage, engine used, number of plates).
 > a desktop application built on the adaptive‑local plaque‑detection algorithm of the peer‑reviewed
 > Plaque Size Tool (Trofimova & Jaschke, 2021). Each image was spatially calibrated to millimetres
 > `[from the dish diameter / from the in‑frame ruler]`. Plaques were detected `[with the Published
-> engine / with the in‑house Precise engine]` and then visually inspected; missed or merged plaques
+> engine / with the in‑house Precise engine]` `[for Published / Current / Sensitive, state the Plaque size used: Standard (the default), Small or Auto; use one choice for all compared plates]` and then visually inspected; missed or merged plaques
 > were corrected manually (auto‑trace, freehand outline, or watershed splitting), and
 > touching/overlapping plaques were flagged and excluded from size statistics. For each plaque the
 > software reports its area and the **area‑equivalent diameter**, *d* = 2·√(*A*/π).
