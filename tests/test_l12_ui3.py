@@ -456,3 +456,68 @@ def test_v5_as_the_only_message_it_is_the_flag_line(window, qtbot, dialogs, neut
     tab._set_flags([(tab._INFO, tab._small_msg, tab._small_head)])
     assert tab.flag_head.text() == LINE and tab.flag_head.isVisible() and not tab.flag_small.isVisible()
     assert tab.flag_more.text() == "Details ▾"
+
+
+# =========================================================================== V-desktop-6
+@pytest.fixture
+def second_launch(qtbot, dialogs, tmp_path):
+    """A window opened with values left by an earlier session, in a settings file of the test."""
+    from PySide6.QtCore import QSettings
+    s = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
+    for k, v in {"measure/dish_mm": 85.0, "measure/engine": "published", "measure/size_published": "small",
+                 "batch/dish_mm": 90.5, "batch/size_other": "auto", "compare/dish_mm": 60.0,
+                 "window/width": 780, "window/height": 700}.items():
+        s.setValue(k, v)
+    win = appui.MainWindow(settings=s)
+    qtbot.addWidget(win)
+    win.show()
+    qtbot.wait(50)
+    return win
+
+
+def test_v6_each_tab_names_its_own_remembered_values(themed, second_launch, qtbot):
+    win = second_launch
+    said = {"measure": "dish 85 mm, engine Published, plaque size Small with the Published engine",
+            "batch": "dish 90.5 mm, plaque size Auto", "compare": "dish 60 mm"}
+    for _round in range(2):                              # going to another tab and back loses nothing
+        for i, (name, values) in enumerate(said.items()):
+            win.tabs.setCurrentIndex(i)
+            qtbot.wait(50)
+            line = getattr(win, name + "_tab").remembered
+            assert line.isVisible() and line.text.text() == (
+                "Using your settings from last time: %s. View > Reset to defaults puts them back." % values)
+            # all of it is drawn in a window 780 px wide, and inside the tab
+            assert line.text.height() >= line.text.heightForWidth(line.text.width())
+            assert line.geometry().right() <= line.parentWidget().width()
+    assert "last time" not in win.statusBar().currentMessage()
+
+
+def test_v6_the_line_goes_when_a_value_changes_it_is_dismissed_or_something_runs(
+        second_launch, qtbot, dialogs, tmp_path, neutral_plate_tif):
+    win = second_launch
+    win.measure_tab.plate.setValue(86)
+    assert not win.measure_tab.remembered.isVisibleTo(win.measure_tab)
+    win.compare_tab.remembered.close_btn.click()
+    assert not win.compare_tab.remembered.isVisibleTo(win.compare_tab) and win.compare_tab.plate.value() == 60
+    assert win.batch_tab.remembered.isVisibleTo(win.batch_tab)              # its own tab's only
+    _copy(neutral_plate_tif, tmp_path / "in")
+    win.batch_tab.folder.setText(str(tmp_path / "in"))
+    win.batch_tab._run()
+    assert not win.batch_tab.remembered.isVisibleTo(win.batch_tab)
+    qtbot.waitUntil(lambda: not win.batch_tab.busy, timeout=TIMEOUT)
+    assert not win.batch_tab.remembered.isVisibleTo(win.batch_tab)
+
+
+def test_v6_opening_an_image_and_reset_hide_the_line(second_launch, qtbot, dialogs, neutral_plate_tif):
+    win = second_launch
+    dialogs.open_path = str(neutral_plate_tif)
+    win.measure_tab.open_btn.click()
+    assert not win.measure_tab.remembered.isVisibleTo(win.measure_tab)
+    qtbot.waitUntil(lambda: not win.measure_tab.busy, timeout=TIMEOUT)
+    dialogs.question = QMessageBox.Yes
+    win.reset_to_defaults()
+    assert not any(t.remembered.isVisibleTo(t) for t in (win.measure_tab, win.batch_tab, win.compare_tab))
+
+
+def test_v6_a_first_launch_has_no_line(window):
+    assert not any(t.remembered.isVisibleTo(t) for t in (window.measure_tab, window.batch_tab, window.compare_tab))

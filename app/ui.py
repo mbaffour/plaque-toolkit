@@ -281,6 +281,33 @@ def _set_engine_prefs(tab, prefs):
     tab.plate.setValue(prefs["dish_mm"])
 
 
+class _RememberedLine(QFrame):
+    """The tab's own "these values are from last time" line, beside the boxes that hold them (L12
+    V-desktop-6: the status bar said it once, cut off in a narrow window, and lost it at the first
+    change of tab). It goes when one of `signals` says a value was changed, when it is dismissed, or
+    when something is run."""
+
+    def __init__(self, *signals):
+        super().__init__()
+        self.setObjectName("Remembered")
+        self.text = QLabel(""); self.text.setObjectName("RememberedText")
+        self.text.setTextFormat(Qt.PlainText); self.text.setWordWrap(True)
+        self.close_btn = QToolButton(); self.close_btn.setText("Dismiss")
+        self.close_btn.setToolTip("Hide this line. The values stay as they are.")
+        self.close_btn.clicked.connect(lambda _=False: self.hide())
+        row = QHBoxLayout(self); row.setContentsMargins(10, 4, 6, 4); row.setSpacing(8)
+        row.addWidget(self.text, 1); row.addWidget(self.close_btn, 0, Qt.AlignTop)
+        self.hide()
+        for s in signals:
+            s.connect(lambda *_a: self.hide())
+
+    def tell(self, values):
+        """`values` = ["dish 60 mm", ...], [] for none."""
+        self.text.setText("Using your settings from last time: %s. View > Reset to defaults puts "
+                          "them back." % ", ".join(values))
+        self.setVisible(bool(values))
+
+
 def _stored(settings, name, default):
     """One stored value in the type of `default`; `default` when it is absent or not usable (a
     settings file can be edited by hand)."""
@@ -717,6 +744,9 @@ class MeasureTab(QWidget):
         lay.addWidget(params_box)
         lay.addLayout(strip)
         self._params_box, self._right, self._strip = params_box, right, strip
+        self.remembered = _RememberedLine(self.plate.valueChanged, self.mode.currentIndexChanged,
+                                          self.scale_box.currentIndexChanged)
+        lay.insertWidget(1, self.remembered)
         lay.addWidget(split, 1)
         self._split = split
         split.splitterMoved.connect(lambda *_a: self._sync_min_height())
@@ -909,6 +939,7 @@ class MeasureTab(QWidget):
                        else cl.minimumSize().height())
         need = (m.top() + m.bottom() + 2 * lay.spacing()
                 + h4w(self._params_box, inner) + h4w(self._strip, inner)
+                + (0 if self.remembered.isHidden() else h4w(self.remembered, inner) + lay.spacing())
                 + max(canvas_need, 0 if self._right.isHidden() else self._right.minimumSizeHint().height()))
         if need > 0 and need != self.minimumHeight():
             self.setMinimumHeight(need)
@@ -1253,6 +1284,8 @@ class MeasureTab(QWidget):
 
     def _set_busy(self, on, message=""):
         self.busy = on
+        if on:
+            self.remembered.hide()
         self.progress.setVisible(on)
         self.busy_label.setText(message if on else "")
         # CT-R3 N10: an empty status line takes no height (the folded window needs it)
@@ -2415,7 +2448,9 @@ class CompareTab(QWidget):
         self._top.addWidget(inputs_box, 3); self._top.addWidget(opts_box, 2)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12); lay.setSpacing(10)
+        self.remembered = _RememberedLine(self.plate.valueChanged, self.scale_box.currentIndexChanged)
         lay.addLayout(self._top)
+        lay.addWidget(self.remembered)
         lay.addLayout(runrow)
         lay.addWidget(self.results, 1)
 
@@ -2535,6 +2570,8 @@ class CompareTab(QWidget):
 
     def _set_busy(self, on):
         self.busy = bool(on)
+        if on:
+            self.remembered.hide()
         self.run_btn.setEnabled(not on)
         self.scale_box.setEnabled(not on)
         self.key_cb.setEnabled(not on)
@@ -3212,7 +3249,10 @@ class BatchTab(QWidget):
         cl.addWidget(cap); cl.addWidget(self.old_label); cl.addWidget(self.table); cl.addLayout(keyrow)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12); lay.setSpacing(10)
-        lay.addWidget(inputs); lay.addLayout(runrow); lay.addWidget(self.status); lay.addWidget(card, 1)
+        self.remembered = _RememberedLine(self.plate.valueChanged, self.mode.currentIndexChanged,
+                                          self.scale_box.currentIndexChanged)
+        lay.addWidget(inputs); lay.addWidget(self.remembered); lay.addLayout(runrow)
+        lay.addWidget(self.status); lay.addWidget(card, 1)
 
     def hideEvent(self, e):
         super().hideEvent(e)
@@ -3385,6 +3425,8 @@ class BatchTab(QWidget):
 
     def _set_busy(self, on):
         self._busy = bool(on)
+        if on:
+            self.remembered.hide()
         self.progress.setVisible(on)
         self.cancel_btn.setVisible(on); self.cancel_btn.setEnabled(on)
         for x in (self.run_btn, self.mode, self.plate, self.crops, self.key_cb):
@@ -4151,9 +4193,9 @@ class MainWindow(QMainWindow):
         self._set_prefs({tab: {k: _stored(s, "%s/%s" % (tab, k), v) for k, v in d.items()}
                          for tab, d in self._defaults.items()})
         self.last_folder = _stored(s, "window/last_folder", "")
-        note = self._remembered_note()
-        if note:                 # a remembered dish size or plaque size changes every mm value
-            self.statusBar().showMessage(note)
+        for tab in ("measure", "batch", "compare"):
+            # a remembered dish size or plaque size changes every mm value: each tab says its own
+            getattr(self, tab + "_tab").remembered.tell(self._remembered(tab))
         try:
             w, h = int(s.value("window/width")), int(s.value("window/height"))
         except (TypeError, ValueError):
@@ -4161,24 +4203,19 @@ class MainWindow(QMainWindow):
         av = QApplication.primaryScreen().availableGeometry()
         self.resize(min(w, av.width() - 20), min(h, av.height() - 40))   # not below the minimum size
 
-    def _remembered_note(self):
-        """One line naming the measuring choices that differ from a first launch (dish size,
+    def _remembered(self, tab):
+        """The measuring choices of `tab` that differ from a first launch, in words (dish size,
         engine, plaque size), so a value carried over from last time is never used unseen."""
-        names = {"measure": "Measure", "batch": "Batch", "compare": "Compare"}
-        now, parts = self._prefs(), []
-        for tab, label in names.items():
-            diff = []
-            for k, v in now[tab].items():
-                if k == "key_on_figure" or v == self._defaults[tab].get(k):
-                    continue
-                diff.append({"dish_mm": "dish %g mm", "engine": "engine %s", "size_other": "plaque size %s",
-                             "size_published": "plaque size %s (Published engine)"}.get(k, k + " %s") % v)
-            if diff:
-                parts.append("%s: %s" % (label, ", ".join(diff)))
-        if not parts:
-            return ""
-        return ("Using your settings from last time  ·  %s  ·  View > Reset to defaults puts them back"
-                % "  ·  ".join(parts))
+        now, out = self._prefs()[tab], []
+        for k, say in (("dish_mm", "dish %g mm"), ("engine", "engine %s"), ("size_other", "plaque size %s"),
+                       ("size_published", "plaque size %s with the Published engine")):
+            v = now.get(k)
+            if v == self._defaults[tab].get(k):
+                continue
+            if k == "engine":
+                v = next(label for label, key, _h in MODES if key == v).split(" (")[0]
+            out.append(say % (v if k == "dish_mm" else str(v)[:1].upper() + str(v)[1:]))
+        return out
 
     def _save_settings(self):
         s = self.settings
@@ -4207,6 +4244,8 @@ class MainWindow(QMainWindow):
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self._set_prefs(self._defaults)
+        for tab in (self.measure_tab, self.batch_tab, self.compare_tab):
+            tab.remembered.hide()
         self.last_folder = ""
         self.resize(self._default_size)
         if self.settings is not None:

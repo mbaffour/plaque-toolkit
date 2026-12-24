@@ -658,14 +658,17 @@ def test_u18_remembered_measuring_choices_are_named_at_launch(qtbot, ini):
     """Supervisor follow-up: a dish size or plaque size carried over from the last session changes
     every mm value, so the window says which ones it is using; a first launch says nothing."""
     first = _new_window(qtbot, ini())
-    assert first._remembered_note() == ""
+    assert not first.measure_tab.remembered.isVisibleTo(first.measure_tab)
     first.measure_tab.plate.setValue(60.0)
     first.batch_tab.plate.setValue(55.0)
     assert first.close() is True
     again = _new_window(qtbot, ini())
-    note = again._remembered_note()
-    assert "Measure: dish 60 mm" in note and "Batch: dish 55 mm" in note and "Reset to defaults" in note
-    assert again.statusBar().currentMessage() == note
+    # V-desktop-6: each tab names its own, on the tab (the status bar said it once, cut off)
+    for tab, mm in ((again.measure_tab, 60), (again.batch_tab, 55)):
+        assert tab.remembered.isVisibleTo(tab)
+        assert tab.remembered.text.text() == ("Using your settings from last time: dish %d mm. "
+                                              "View > Reset to defaults puts them back." % mm)
+    assert not again.compare_tab.remembered.isVisibleTo(again.compare_tab)
 
 
 def test_acc3_the_background_check_can_be_switched_off(window, qtbot, dialogs, neutral_plate_tif,

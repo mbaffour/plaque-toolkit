@@ -369,6 +369,15 @@ QLabel#FlagLine[level="info"] {{
 QLabel#FlagLine[level="action"] {{
     color: {c['text']};
 }}
+QFrame#Remembered {{
+    background: {c['accent_soft']};
+    border: 1px solid {c['border']};
+    border-radius: 7px;
+}}
+QLabel#RememberedText {{
+    color: {c['text']};
+    font-size: 12px;
+}}
 QLabel#FlagDetails {{
     color: {c['text']};
     font-size: 12px;
