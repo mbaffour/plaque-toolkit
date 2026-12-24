@@ -194,6 +194,8 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   named as the cause on Measure, Batch and Compare instead of the "choose Small or Auto" hint.
   The toolbar takes two rows instead of three at the default window size (plate image
   21 % -> 29 % of the window); labels, scale bar and Select / Deselect all moved under More.
+  (Measured with the macOS fonts. With the wider fonts of the Linux test machines a small
+  window, 1024 x 700, needs a third row; nothing is cut off.)
 * **Remembered between launches:** window size, last folder, dish size, engine, plaque size and
   the key switches. Because a remembered dish size or plaque size changes every mm value, the
   window names the remembered measuring settings at launch; View > Reset to defaults clears them.
