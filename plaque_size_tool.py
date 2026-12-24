@@ -236,6 +236,32 @@ def check_out_links(out_dir, image_paths):
                      "points to; remove the link or choose another folder with -o." % path)
 
 
+LARGE_IMAGE_MP, TOO_LARGE_IMAGE_MP = 100, 1000
+
+
+def check_image_size(image_path):
+    """L12 S5: a file of a few KB can declare gigabytes of pixels. Read the size from the
+    header, before anything is decoded: warn above 100 megapixels (large flatbed scans are
+    real) and raise above 1000 megapixels. An unreadable header is left to the reader."""
+    limit = Image.MAX_IMAGE_PIXELS
+    try:
+        Image.MAX_IMAGE_PIXELS = None            # only the header is read here
+        with Image.open(image_path) as im:
+            width, height = im.size
+    except Exception:
+        return
+    finally:
+        Image.MAX_IMAGE_PIXELS = limit
+    mp = width * height / 1e6
+    if mp > TOO_LARGE_IMAGE_MP:
+        raise ValueError("it declares %d x %d pixels (%.0f megapixels), above the limit of %d; "
+                         "measure a smaller copy of the image"
+                         % (width, height, mp, TOO_LARGE_IMAGE_MP))
+    if mp > LARGE_IMAGE_MP:
+        print("  WARNING: large image, %d x %d pixels (%.0f megapixels); measuring it needs a lot "
+              "of memory and time." % (width, height, mp))
+
+
 def debug_info(file_path, img):
     if debug_mode:
         cv2.imwrite(file_path, img)
@@ -1121,6 +1147,7 @@ def _process_one(image_path, plate_size, run_images, args):
     """Measure one image and write its CSV, annotated image and provenance row."""
     if True:
         # read + dim (see read_and_dim / read_and_dim_upstream_exact)
+        check_image_size(image_path)
         image, orig_image, image_brightness = read_and_dim(image_path)
 
         binary_image, high_contrast, clr_high_contrast = process_image(image, 2.5)

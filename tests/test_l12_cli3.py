@@ -271,3 +271,50 @@ def test_vsec1_a_dangling_link_is_refused_and_a_linked_out_folder_is_not(tmp_pat
     r = _cli("plaque_size_tool.py", *args, cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     assert (tmp_path / "real" / "data-green-Plate_10.csv").is_file()
+
+
+# --------------------------------------------------------------------------- #
+#  S5: the declared size of an image is read before it is decoded
+# --------------------------------------------------------------------------- #
+def _png_header(path, width, height):
+    """A PNG of a few bytes that declares width x height (its pixel data is missing)."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(b"\0")) + chunk(b"IEND", b""))
+
+
+@pytest.mark.parametrize("width, height, decoded, message", [
+    (10000, 10000, True, None),
+    (10001, 10000, True, "  WARNING: large image, 10001 x 10000 pixels (100 megapixels); measuring "
+                         "it needs a lot of memory and time."),
+    (20000, 10000, True, "  WARNING: large image, 20000 x 10000 pixels (200 megapixels)"),
+    (40000, 30000, False, "(ValueError: it declares 40000 x 30000 pixels (1200 megapixels), above "
+                          "the limit of 1000; measure a smaller copy of the image); skipping it")])
+def test_s5_declared_size_is_checked_before_decoding(width, height, decoded, message, tmp_path,
+                                                     monkeypatch, capsys):
+    from PIL import Image
+    _png_header(tmp_path / "big.png", width, height)
+    calls = []
+
+    def no_decode(path):
+        calls.append(path)
+        raise RuntimeError("decode stubbed out")
+
+    limit = Image.MAX_IMAGE_PIXELS
+    monkeypatch.setattr(pst, "read_and_dim", no_decode)
+    monkeypatch.setattr(pst, "out_dir_path", pst.out_dir_path)
+    monkeypatch.setattr(sys, "argv", ["plaque_size_tool.py", "-i", str(tmp_path / "big.png"),
+                                      "-o", str(tmp_path / "out")])
+    with pytest.raises(SystemExit) as stop:
+        pst.main()
+    out = capsys.readouterr().out
+    assert stop.value.code == 1 and bool(calls) == decoded
+    assert ("WARNING: large image" in out) == (decoded and message is not None)
+    assert message is None or message in out
+    assert Image.MAX_IMAGE_PIXELS == limit
