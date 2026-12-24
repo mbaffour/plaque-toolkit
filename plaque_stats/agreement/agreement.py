@@ -1336,10 +1336,20 @@ def main(argv=None):
         build_args().error("provide a DATA file (or --make-example).")
     args = vars(ns)
     args["formats"] = [x.strip() for x in ns.formats.split(",") if x.strip()]
+    import sys
+    # L12 ROB-F12: a wrong path is one sentence, not a traceback
+    if os.path.isdir(ns.data):
+        raise SystemExit("agreement.py: error: %s is a folder, not a data file. Give the CSV / TSV / "
+                         "XLSX file with the two columns." % ns.data)
+    if not os.path.exists(ns.data):
+        raise SystemExit("agreement.py: error: there is no file %s. Check the name and the folder."
+                         % ns.data)
     try:
         run(args)
+    except OSError as e:                 # L12 ROB-F12: unreadable input, unwritable output
+        raise SystemExit("agreement.py: error: cannot use %s: %s." % (e.filename or ns.data,
+                                                                     e.strerror or e))
     except ColumnError as e:             # a usage error: one line, exit code 2 (like argparse)
-        import sys
         print("agreement.py: error: %s" % e, file=sys.stderr)
         raise SystemExit(2)
     except ValueError as e:              # a plain message, not a traceback
