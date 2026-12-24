@@ -52,7 +52,10 @@ def main(argv=None):
             ok += 1
         except Exception as e:                                       # noqa: BLE001
             print("  SKIP   %-40s (%s)" % (os.path.basename(fp), e))
-    n, tot, by = ls.catalog_summary()
+    try:
+        n, tot, by = ls.catalog_summary()
+    except ls.LabelStoreError as e:                                  # L12 ROB-F17
+        raise SystemExit(str(e))
     print("\nIngested %d/%d files. Store now: %d labelled plates, %d plaques. By sample: %s"
           % (ok, len(files), n, tot, by))
 

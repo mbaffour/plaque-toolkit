@@ -195,9 +195,10 @@ def match_and_score(gt_pts, det_pts, match_frac=0.5, min_radius_px=4.0):
 #  Per-plate scoring against a label file
 # --------------------------------------------------------------------------- #
 def _resolve_image_path(label_json_path, meta, search_dir=None):
-    """The plate image of a label file, or None: matched by file NAME next to the JSON, then in
-    ``search_dir`` (the folder the user chose, CT-R3), with a matching stem + known extension
-    as the last resort. L12 SEC-S1: the path written in the file is never followed."""
+    """The plate image of a label file, or None: matched by file NAME next to the JSON, in
+    ``search_dir`` (the folder the user chose, CT-R3) and, for a label file in an ``out`` folder,
+    one folder up; a matching stem + known extension is the last resort. L12 SEC-S1: the path
+    written in the file is never followed."""
     return label_store.find_image(label_json_path, meta, search_dir)[0]
 
 
@@ -285,18 +286,23 @@ def score_label_file(label_json_path, mode="precise", match_frac=0.5, progress=N
                          "labels from the Measure tab" % (len(gt_plaques) - len(gt_pts), len(gt_plaques)))
 
     image_path, refused = label_store.find_image(label_json_path, meta, search_dir)
+    above = label_store.output_parent(label_json_path)
     if refused:                                                    # L12 SEC-S1
+        searched = ("its own folder, the folder above it and the chosen folder" if above
+                    else "its own folder and the chosen folder")
         raise FileNotFoundError(
-            "the label file points to %s outside its own folder and the chosen folder, so it was "
-            "not opened; put the photo next to the label file and run again" % refused)
+            "the label file points to %s outside %s, so it was not opened; put the photo next to "
+            "the label file and run again" % (refused, searched))
     if not image_path:
         # CT-R3: say it plainly (the bundled validation/ground_truth labels name photos that
         # are not in the repository)
         named = (label_store.file_name(meta.get("image"))
                  or label_store.file_name(meta.get("image_path")) or "?")
+        searched = ("next to it, in the folder above or in the chosen folder" if above
+                    else "next to it or in the chosen folder")
         raise FileNotFoundError(
-            "the image named in this label file (%s) was not found next to it or in the chosen "
-            "folder; put the photo there and run again" % named)
+            "the image named in this label file (%s) was not found %s; put the photo there and "
+            "run again" % (named, searched))
 
     plate_mm = _plate_mm_from_meta(meta)
     if plate_mm is None:

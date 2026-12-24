@@ -46,9 +46,13 @@ def file_name(path):
     return "" if name in (".", "..") else name
 
 
-def _inside(path, folder):
-    real, base = os.path.realpath(path), os.path.realpath(folder)
-    return real.startswith(os.path.join(base, ""))
+def output_parent(label_json_path):
+    """The folder above a label file that sits in one of the toolkit's output folders (``out`` or
+    ``out_*``, any case), else None. Measure saves labels into ``out/`` and the photo stays one
+    folder up, so that one folder is searched too (L12 SEC-S1, supervisor decision)."""
+    folder = os.path.dirname(os.path.abspath(label_json_path))
+    name = os.path.basename(folder).lower()
+    return os.path.dirname(folder) if (name == "out" or name.startswith("out_")) else None
 
 
 def find_image(label_json_path, meta, search_dir=None):
@@ -56,21 +60,27 @@ def find_image(label_json_path, meta, search_dir=None):
 
     L12 SEC-S1: a label file is data from anywhere, so the paths written in it are never followed.
     Only the file NAME is used, and only for an image file that really lies in the label file's
-    own folder or in ``search_dir`` (the folder the user chose). The second value names a file
-    that exists where the label file points but outside those folders, so callers can say so."""
+    own folder, in ``search_dir`` (the folder the user chose) or, for a label file in an output
+    folder, in the folder above it. The second value names a file that exists where the label
+    file points but outside those folders, so callers can say so."""
     dirs = [os.path.dirname(os.path.abspath(label_json_path))]
     if search_dir and os.path.isdir(search_dir):
         dirs.append(os.path.abspath(search_dir))
+    if output_parent(label_json_path):
+        dirs.append(output_parent(label_json_path))
+    # where a photo may really be: a symlink that leads anywhere else is not followed
+    allowed = {os.path.realpath(d) for d in dirs}
     name, recorded = file_name(meta.get("image")), str(meta.get("image_path") or "")
     stem = os.path.splitext(name)[0]
-    names = [name] + [stem + ext for ext in IMAGE_EXTS if stem] + [file_name(recorded)]
-    for base in dirs:
-        for n in names:
-            if os.path.splitext(n)[1].lower() not in IMAGE_EXTS:
-                continue
-            cand = os.path.join(base, n)
-            if os.path.isfile(cand) and _inside(cand, base):
-                return cand, None
+    # the exact name in every folder first, then look-alikes (same stem, other extension)
+    for names in ([name], [stem + ext for ext in IMAGE_EXTS if stem] + [file_name(recorded)]):
+        for base in dirs:
+            for n in names:
+                if os.path.splitext(n)[1].lower() not in IMAGE_EXTS:
+                    continue
+                cand = os.path.join(base, n)
+                if os.path.isfile(cand) and os.path.dirname(os.path.realpath(cand)) in allowed:
+                    return cand, None
     # a network path (UNC) is not even looked at: on Windows that alone contacts the server
     if (os.path.isabs(recorded) and not recorded.startswith(("//", "\\\\"))
             and os.path.isfile(recorded)):
@@ -239,8 +249,9 @@ def ingest_label_file(path, *, source="import", notes="", copy_image=True, root=
     plaques = d.get("plaques", d.get("records", []))
     img, refused = find_image(path, meta)                                # L12 SEC-S1
     if refused:
-        print("%s: %s is outside the label file's folder, so it was not copied; the labels were "
-              "filed without the photo" % (os.path.basename(path), refused), file=sys.stderr)
+        where = "folder and the one above it" if output_parent(path) else "folder"
+        print("%s: %s is outside the label file's %s, so it was not copied; the labels were "
+              "filed without the photo" % (os.path.basename(path), refused, where), file=sys.stderr)
     return file_into_store(meta, plaques, img, source=source, engine=meta.get("engine"),
                            app_version=meta.get("app_version"), notes=notes,
                            copy_image=copy_image, root=root)

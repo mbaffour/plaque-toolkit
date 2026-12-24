@@ -139,7 +139,9 @@ def _plaque_stats_as_the_app_imports_it(monkeypatch):
     inner = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plaque_stats")
     monkeypatch.setattr(sys, "path", [p for p in sys.path if os.path.abspath(p or ".") != inner])
     if not hasattr(sys.modules.get("plaque_stats"), "__path__"):
-        monkeypatch.delitem(sys.modules, "plaque_stats", raising=False)
+        # set, then delete: afterwards sys.modules is as it was found, also when it had no entry
+        monkeypatch.setitem(sys.modules, "plaque_stats", None)
+        monkeypatch.delitem(sys.modules, "plaque_stats")
 
 
 @pytest.fixture
@@ -165,7 +167,7 @@ def editor(qtbot, tmp_path, monkeypatch, neutral_plate_tif):
 
 # --------------------------------------------------------------------------- SEC-S7
 def test_s7_exported_labels_name_the_photo_without_its_folder(editor, tmp_path, training_dir):
-    out = tmp_path / "plates" / "out"
+    out = tmp_path / "plates" / "elsewhere"      # not the photo's folder, not an out folder
     out.mkdir()
     editor.export_groundtruth(str(out / "labels_P.json"))
     text = (out / "labels_P.json").read_text()
@@ -466,3 +468,117 @@ def test_u16_the_canvas_draws_the_line_type_the_class_map_names(editor, monkeypa
     outlines = [i for i in editor._overlay
                 if isinstance(i, (QGraphicsEllipseItem, QGraphicsPolygonItem))]
     assert outlines and {i.pen().style() for i in outlines} == {getattr(Qt, pen)}
+
+
+# --------------------------------------------------------------------------- out folders (SEC-S1)
+def _layout(tmp_path, neutral_plate_tif, folder, **meta):
+    plates = tmp_path / "plates"
+    plates.mkdir(exist_ok=True)
+    shutil.copy(neutral_plate_tif, plates / "P.tif")
+    meta.setdefault("image", "P.tif")
+    return plates, _write_label(plates / folder / "labels_P.json", **meta)
+
+
+@pytest.mark.parametrize("folder", ["out", "OUT", "out_batch", "Out_Turbidity"])
+def test_a_label_in_an_output_folder_finds_the_photo_one_folder_up(
+        tmp_path, training_dir, neutral_plate_tif, folder):
+    plates, lab = _layout(tmp_path, neutral_plate_tif, folder, image_path="P.tif")
+    meta = json.load(open(lab))["meta"]
+    assert V._resolve_image_path(str(lab), meta) == str(plates / "P.tif")
+    assert V.score_label_file(str(lab), mode="current")["image"] == "P.tif"
+    label_store.ingest_label_file(str(lab))
+    assert len(_images(training_dir)) == 1
+
+
+@pytest.mark.parametrize("folder", ["sub", "output", "out-1", "about", "out/deeper"])
+def test_any_other_layout_stays_refused(tmp_path, training_dir, neutral_plate_tif, folder):
+    plates, lab = _layout(tmp_path, neutral_plate_tif, folder, image_path=str(tmp_path / "plates" / "P.tif"))
+    meta = json.load(open(lab))["meta"]
+    assert V._resolve_image_path(str(lab), meta) is None
+    with pytest.raises(FileNotFoundError, match="outside its own folder and the chosen folder"):
+        V.score_label_file(str(lab), mode="current")
+    label_store.ingest_label_file(str(lab))
+    assert _images(training_dir) == []
+
+
+@pytest.mark.parametrize("where", ["two levels up", "sibling"])
+def test_an_output_folder_opens_nothing_beyond_its_parent(
+        tmp_path, training_dir, monkeypatch, neutral_plate_tif, where):
+    hidden = (tmp_path if where == "two levels up" else tmp_path / "plates" / "elsewhere-private")
+    hidden.mkdir(parents=True, exist_ok=True)
+    secret = hidden / "secret.tif"
+    secret.write_bytes(b"PRIVATE")
+    rel = "../../secret.tif" if where == "two levels up" else "../elsewhere-private/secret.tif"
+    for meta in ({"image": rel}, {"image": "gone.tif", "image_path": str(secret)}):
+        _plates, lab = _layout(tmp_path, neutral_plate_tif, "out", **meta)
+        seen = _spy_open(monkeypatch)
+        monkeypatch.setattr(V, "_engine", lambda: pytest.fail("the engine was given an outside image"))
+        assert V._resolve_image_path(str(lab), json.load(open(lab))["meta"]) is None
+        with pytest.raises(FileNotFoundError) as err:
+            V.score_label_file(str(lab), mode="current")
+        label_store.ingest_label_file(str(lab), notes=meta["image"])
+        assert str(secret) not in seen and _images(training_dir) == []
+    assert str(err.value) == (
+        "the label file points to secret.tif outside its own folder, the folder above it and the "
+        "chosen folder, so it was not opened; put the photo next to the label file and run again")
+
+
+@pytest.mark.parametrize("target", ["outside", "sibling"])
+def test_a_symlink_in_the_parent_that_leads_elsewhere_is_refused(tmp_path, training_dir, target):
+    hidden = tmp_path / "elsewhere-private" if target == "outside" else tmp_path / "plates" / "private"
+    hidden.mkdir(parents=True)
+    (hidden / "secret.tif").write_bytes(b"PRIVATE")
+    lab = _write_label(tmp_path / "plates" / "out" / "labels_P.json", image="P.tif")
+    try:
+        os.symlink(hidden / "secret.tif", tmp_path / "plates" / "P.tif")
+    except (OSError, NotImplementedError):
+        pytest.skip("no symlinks here")
+    assert V._resolve_image_path(str(lab), {"image": "P.tif"}) is None
+    label_store.ingest_label_file(str(lab))
+    assert _images(training_dir) == []
+
+
+def test_the_exact_name_one_folder_up_beats_a_look_alike_beside_the_labels(tmp_path, neutral_plate_tif):
+    plates, lab = _layout(tmp_path, neutral_plate_tif, "out")
+    (plates / "out" / "P.png").write_bytes(b"a figure saved as P.png")
+    assert V._resolve_image_path(str(lab), {"image": "P.tif"}) == str(plates / "P.tif")
+
+
+def test_a_missing_photo_names_the_folders_that_were_searched(tmp_path):
+    lab = _write_label(tmp_path / "out" / "labels_P.json", image="gone.tif")
+    with pytest.raises(FileNotFoundError) as err:
+        V.score_label_file(str(lab), mode="current")
+    assert str(err.value) == (
+        "the image named in this label file (gone.tif) was not found next to it, in the folder above "
+        "or in the chosen folder; put the photo there and run again")
+
+
+def test_the_default_export_into_out_scores_and_asks_for_no_copy(editor, tmp_path):
+    out = tmp_path / "plates" / "out"
+    out.mkdir()
+    editor.export_groundtruth(str(out / "labels_P.json"))
+    assert "keep a copy" not in editor.said[-1][1]
+    assert V.validate(str(out), modes=("current",))["per_plate_df"]["recall"].iloc[0] > 0.9
+    for folder in (tmp_path / "plates" / "sub", tmp_path / "out"):      # elsewhere: still asked for
+        folder.mkdir()
+        editor.export_groundtruth(str(folder / "labels_P.json"))
+        assert "keep a copy of P.tif" in editor.said[-1][1]
+
+
+# --------------------------------------------------------------------------- the labelling scripts
+@pytest.mark.parametrize("script", ["ingest_labels.py", "fiji_import.py"])
+def test_a_labelling_script_says_a_corrupt_catalog_in_one_sentence(tmp_path, training_dir, script):
+    import subprocess
+    training_dir.mkdir()
+    (training_dir / "catalog.csv").write_bytes(b"\xff\xfe")
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "labelling", script)
+    if script == "ingest_labels.py":
+        args = [str(_write_label(tmp_path / "in" / "labels_P.json", image="P.tif"))]
+    else:
+        results = tmp_path / "plaque_labels_P.csv"
+        results.write_text("Area,X,Y\n100,10,10\n")
+        args = ["--results", str(results)]
+    r = subprocess.run([sys.executable, "-B", path] + args, capture_output=True, text=True)
+    assert r.returncode == 1 and "Traceback" not in r.stderr
+    assert "catalog.csv is not a readable label catalog" in r.stderr
+    assert sorted(os.listdir(training_dir)) == ["catalog.csv"]

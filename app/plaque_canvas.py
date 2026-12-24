@@ -2048,8 +2048,10 @@ class PlaqueCanvas(QWidget):
             store_note = ("\n\nThe labels were saved, but NOT filed into your training store%s:\n%s."
                           % (where, reason))
         self._update_hint("saved %d labels → %s%s" % (len(recs), os.path.basename(path), store_failed))
-        # L12 SEC-S1: Validate finds the photo by name next to the labels, nowhere else
-        if not os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(path)), meta["image"])):
+        # L12 SEC-S1: ask the rule Validate uses whether it will find THIS photo from here
+        import label_store
+        found = label_store.find_image(path, meta)[0]
+        if not (found and os.path.samefile(found, self.image_path)):
             store_note += ("\n\nTo score these labels on the Validate tab, keep a copy of %s in the "
                            "same folder as the labels file." % meta["image"])
         self._info("Ground truth saved",
