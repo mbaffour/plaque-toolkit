@@ -50,7 +50,16 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 * **New files beside outputs.** Every command-line overlay gets `out_<name>_legend_key.*` and
   `out_<name>_legend_text.txt`; the Fiji bundle's map gets its key and text; Batch writes
   `stale_*` copies of the previous combined tables until a run completes, and
-  `run_metadata.json` gains `complete`, `cancelled`, `skipped_files`.
+  `run_metadata.json` gains `complete`, `cancelled`, `skipped_files`. When a plate is measured
+  again, its earlier per-image files are renamed `stale_<file>` first and removed once the new
+  ones are written, so a plate that fails no longer leaves an old CSV looking current.
+* **Watershed outlines are dash-dot.** Plaques recovered by the watershed split were solid cyan;
+  they are now cyan dash-dot in the app, in saved overlays, in the `--watershed` command-line
+  overlay and in every key and legend text, so they can be told apart without colour. Default
+  overlays are byte-identical.
+* **Batch progress counts finished plates.** Folders of three or more images are measured up to
+  four at a time (see Speed), so plates finish out of order: the status reads "k of N plates
+  done (latest: ...)", and a script reading `progress` lines sees names out of order.
 * **CSV text cells.** A sample or plate name starting with `=`, `+`, `-` or `@` is written with
   a leading apostrophe in the statistics CSVs, `summary.csv` and the compiled Excel workbook, so
   a spreadsheet cannot run it as a formula (`+phage` -> `'+phage`). Numbers are untouched.
@@ -96,8 +105,46 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 * The Dish box accepts a decimal comma (`9,5` was read as 95), refuses over-long entries instead
   of dropping digits, and hints when the size is outside 30-200 mm.
 
+### Speed (identical results)
+
+* **Batch measures up to four plates side by side** (folders of three or more images; not
+  Precise, not the packaged app yet). `per_plate.csv` and `all_plaques.csv` are byte-identical
+  to measuring one at a time on the 17 bundled plates in Current Standard, Current Auto and
+  Published. Wall time on a busy 11-core machine: Standard 35-49 s -> 15-24 s, Auto
+  81-134 s -> 33-51 s. It uses about twice the memory while running (1.2-2.0 GB against
+  0.5-0.9 GB on these plates). `--workers 1` (or `workers=1`) measures one at a time. A script
+  that calls `batch_measure()` needs the usual `if __name__ == "__main__":` guard.
+* **Small and Auto detection** no longer spend their time in pandas row functions: the contour
+  filter runs the same expressions in a plain loop (17 plates, CPU seconds: command-line
+  `-small` 64.8 -> 56.2, app Auto 111.4 -> 100.2; default and Published unchanged within
+  noise). 246 outputs compared byte for byte, plus the frozen baseline.
+* **Plaque brightness in the app** is computed on each plaque's bounding box instead of a
+  full-image mask (727 plaques: 1.39 s -> 0.01 s; values identical).
+* **Analyze** runs the statistics, and "Export everything (ZIP)" the statistics, figures and
+  files, off the UI thread; the ZIP draws the figure once and reuses the statistics on screen
+  (shipped example, CPU: 9.3 s -> 6.4 s, one measurement each).
+* **Save results / Export all** write in the background under a wait cursor.
+
 ### Desktop app
 
+* **Batch:** progress by plate, a Cancel button (no new plate is started; plates being measured
+  finish; the combined tables are not written), and when the results folder cannot be written
+  the app says so before measuring and offers another folder (Batch and Compare). Results of an
+  earlier run are cleared by a new run and marked as old when the folder or settings change.
+* **Measure:** after a Standard detection a background Small pass adds one information line when
+  it finds at least twice as many plaques and 10 or more extra (on large haloed plaques the Small
+  pass also outlines dark centres, so more is not always better). A dark, bright or flat photo is
+  named as the cause on Measure, Batch and Compare instead of the "choose Small or Auto" hint.
+  The toolbar takes two rows instead of three at the default window size (plate image
+  21 % -> 29 % of the window); labels, scale bar and Select / Deselect all moved under More.
+* **Remembered between launches:** window size, last folder, dish size, engine, plaque size and
+  the key switches. Because a remembered dish size or plaque size changes every mm value, the
+  window names the remembered measuring settings at launch; View > Reset to defaults clears them.
+* **Analyze:** "Figure size" presets for a single column (85 mm) and a double column (174 mm),
+  drawn at final size so text stays readable (6.0-7.5 pt at 85 mm on the cases checked; with 12
+  samples use the double column); a "Statistical unit" control (Auto / Per plate / Per plaque),
+  as the web apps have. Auto is the default and changes nothing.
+* Help starts with "Start here". The editor's menu is called "More" everywhere.
 * Closing or quitting with unsaved Measure edits asks Save / Discard / Cancel.
 * Flagged rows are tinted, the diameter is the second column, plate warnings are one short line
   with the rest behind "more", and a damaged image gets one plain sentence (details on request).
@@ -149,6 +196,14 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   them in one dataset.
 * Count accuracy cannot be claimed from this repository (`docs/COUNT_GROUND_TRUTH.md`).
 * "Place key on figure" starts off on Measure and Batch and on elsewhere.
+* The dish size is remembered between launches (named at launch). Whether it should be is the
+  owner's call.
+* The packaged app measures Batch plates one at a time until a real build is tested with the
+  process pool (`multiprocessing.freeze_support()` in `plaque_app.py`).
+* Analyze draws off-thread by swapping a few statistics-engine functions while a job runs
+  (`app/study_jobs.py`); the engine should offer this directly.
+* One test run crashed once inside Qt (`QSortFilterProxyModel` event) and did not recur; cause
+  not found.
 
 ---
 
