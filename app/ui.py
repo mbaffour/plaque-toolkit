@@ -395,6 +395,46 @@ def _small_count_job(stop, path, published):
     return stop, engine_api.small_pass_count(path, published=published)
 
 
+def _combo_submenu(menu, title, combo, again):
+    """`combo`'s choices as a submenu that sets it. `again(i)` runs when the current one is picked
+    once more (the scale bar's "Custom…" then asks again; the box itself would say nothing)."""
+    sub = menu.addMenu(title)
+    group = QActionGroup(sub)
+    for i in range(combo.count()):
+        a = sub.addAction(combo.itemText(i)); a.setCheckable(True); group.addAction(a)
+        a.triggered.connect(lambda _=False, i=i: again(i) if i == combo.currentIndex()
+                            else combo.setCurrentIndex(i))
+    sub.aboutToShow.connect(lambda: sub.actions()[combo.currentIndex()].setChecked(True))
+
+
+def _compact_toolbar(ed):
+    """L12 UX-U4: the editor's toolbar on two rows instead of three (the plate had a fifth of the
+    window). What is set once or rarely -- the labels, the scale bar's length and colour, Select
+    all / Deselect all (they have keys) -- moves into its "More" menu. The controls stay the
+    editor's own and keep working; they are only taken out of the row."""
+    flow = ed.scale_combo.parentWidget().layout()
+    moved = {}
+    for i in reversed(range(flow.count())):
+        w = flow.itemAt(i).widget()
+        name = w.text().strip() if hasattr(w, "text") else ""
+        if (w in (ed.scale_combo, ed.label_combo)
+                or name in ("Select all", "Deselect all", "Labels:", "Scale bar:", "Colour")):
+            moved[name] = w
+            flow.takeAt(i)
+            w.hide()
+    menu = ed.more_menu
+    menu.addSeparator()
+    _combo_submenu(menu, "Labels on the plaques", ed.label_combo, lambda _i: None)
+    _combo_submenu(menu, "Scale bar length", ed.scale_combo, ed._scale_changed)
+    for name, text in (("Colour", "Scale bar colour…"), ("Select all", "Select all plaques"),
+                       ("Deselect all", "Deselect all")):
+        if name in moved:
+            menu.addAction(text, moved[name].click)
+    more = next((b for b in ed.findChildren(QPushButton) if b.menu() is menu), None)
+    if more is not None:
+        more.setToolTip("Single exports, plaque labels, scale bar, select all.")
+
+
 class MeasureTab(QWidget):
     _SEL_HINT = ("Tip: click a plaque on the image to highlight its row here (and vice-versa). "
                  "Select rows and press Ctrl+C to copy them for Excel.")
@@ -477,7 +517,10 @@ class MeasureTab(QWidget):
             self.mode.setItemText(3, MODES[3][0] + "   (not installed)")
             self.mode.setItemData(3, "The Precise engine needs PyTorch + the PlaqSeg model, which "
                                      "are not installed on this computer.", Qt.ToolTipRole)
-        self.mode.setToolTip("Detection engine / mode. Hover an option or read the line below.")
+        for i, (_label, _key, text) in enumerate(MODES):
+            if not self.mode.itemData(i, Qt.ToolTipRole):
+                self.mode.setItemData(i, text, Qt.ToolTipRole)
+        self.mode.setToolTip("Detection engine. " + MODES[self._def_mode][2])
         self.mode.currentIndexChanged.connect(self._mode_changed)
 
         self.watershed = QCheckBox("Split touching plaques")
@@ -525,7 +568,7 @@ class MeasureTab(QWidget):
             "Each replaces its own files from an earlier save; run_metadata.json describes "
             "whichever was used last.")
 
-        params_box = QGroupBox("Parameters")
+        params_box = QGroupBox()
         # FlowLayout so the toolbar WRAPS onto more rows on narrow windows instead of overflowing
         pl = FlowLayout(params_box, margin=4, hspacing=10, vspacing=6)
 
@@ -567,6 +610,12 @@ class MeasureTab(QWidget):
         self._results_auto = True          # follows the window size until the user clicks
         pl.addWidget(self.results_toggle)
 
+        # loaded-photo info (name · dimensions · camera · date · size) — filled on load
+        self.img_info = QLabel(""); self.img_info.setVisible(False)
+        self.img_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.img_info.setStyleSheet("font-family:Consolas,monospace;font-size:12px;color:#33413c;"
+                                    "background:#eef4f1;border:1px solid #d7e2dc;border-radius:7px;padding:2px 9px;")
+
         # mode helper + progress strip
         self.mode_help = QLabel(MODES[self._def_mode][2]); self.mode_help.setObjectName("ModeHelp")
         self.mode_help.setWordWrap(True)
@@ -578,7 +627,9 @@ class MeasureTab(QWidget):
         self.stale_label = QLabel(""); self.stale_label.setVisible(False)
         self.stale_label.setStyleSheet(f"font-weight:700; color:{style.LIGHT['warn']};")
         strip = QHBoxLayout(); strip.setContentsMargins(2, 0, 2, 0)
-        strip.addWidget(self.mode_help, 1)
+        # L12 UX-U4: one line under the parameters: what the engine does until a plate is open,
+        # then which photo it is (that had a row of its own above the toolbar)
+        strip.addWidget(self.mode_help, 1); strip.addWidget(self.img_info); strip.addStretch()
         strip.addWidget(self.plate.hint)           # L12 ROB-F7: refused or unusual Dish entry
         strip.addWidget(self.stale_label)
         strip.addWidget(self.busy_label); strip.addWidget(self.progress)
@@ -587,12 +638,6 @@ class MeasureTab(QWidget):
         self.canvas_holder = QFrame(); self.canvas_holder.setObjectName("Card")
         self.canvas_layout = QVBoxLayout(self.canvas_holder)
         self.canvas_layout.setContentsMargins(6, 6, 6, 6)
-        # loaded-photo info strip (name · dimensions · camera · date · size) — filled on load
-        self.img_info = QLabel(""); self.img_info.setVisible(False)
-        self.img_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.img_info.setStyleSheet("font-family:Consolas,monospace;font-size:12px;color:#33413c;"
-                                    "background:#eef4f1;border:1px solid #d7e2dc;border-radius:7px;padding:4px 9px;")
-        self.canvas_layout.addWidget(self.img_info)
         self.placeholder = QLabel(self._DROP_TEXT)
         self.placeholder.setObjectName("Placeholder")
         self.placeholder.setAlignment(Qt.AlignCenter)
@@ -773,15 +818,15 @@ class MeasureTab(QWidget):
         self._params_collapsed = bool(on)
         for w in self._param_rows:
             w.setVisible(not on)
-        self.mode_help.setVisible(not on)
+        self.mode_help.setVisible(not on and self.editor is None)
         self._update_params_summary()
         self.params_summary.setVisible(on or getattr(self, "_results_collapsed", False))
         self.params_toggle.setText("Parameters ▾" if on else "Fold ▴")
         self.params_toggle.setChecked(on)
-        self._params_box.setTitle("" if on else "Parameters")
-        # one line means one line: no room for the (empty) title, and the photo's info strip
-        # (its name is in the summary) folds away too
-        self._params_box.setStyleSheet("QGroupBox{margin-top:0px; padding-top:2px;}" if on else "")
+        # no title: its band was 30 px of the plate's height (L12 UX-U4). Folded, one line means
+        # one line: the photo's info (its name is in the summary) folds away too
+        self._params_box.setStyleSheet("QGroupBox{margin-top:0px; padding-top:2px;}" if on else
+                                       "QGroupBox{margin-top:0px; padding:4px 8px;}")
         if self.image_path:
             self.img_info.setVisible(not on)
         self._params_box.updateGeometry()
@@ -997,6 +1042,7 @@ class MeasureTab(QWidget):
 
     def _mode_changed(self, idx):
         self.mode_help.setText(MODES[idx][2])
+        self.mode.setToolTip("Detection engine. " + MODES[idx][2])
         key = MODES[idx][1]
         if key == "published" and self.watershed.isChecked():
             # CT-R1 F25: the box was greyed out but stayed ticked, as if it still applied
@@ -1317,6 +1363,8 @@ class MeasureTab(QWidget):
                                    os.path.join(os.path.dirname(self.image_path), "out"),
                                    on_change=self.refresh_table,
                                    face=style.LIGHT["surface"])
+        _compact_toolbar(self.editor)
+        self.mode_help.setVisible(False)           # its line now names the photo (UX-U4)
         self.editor.key_cb.setChecked(key_on)
         self.editor._update_hint()                 # the normal hint, not "legend key placed on"
         self.editor.selection_changed.connect(self._on_canvas_selection)
@@ -2634,7 +2682,7 @@ class AboutTab(QWidget):
             "<li><b>Erase</b> (or right-click) — remove a false positive.</li>"
             "<li><b>Set plate</b> — click 3 points on the real agar rim, type its diameter (mm) → recalibrates.</li>"
             "<li><b>Select / Remove selected / Undo</b> — click or box-select plaques; delete; step back.</li>"
-            "<li><b>Scale bar</b> — pick a length + colour; drag it to reposition.</li>"
+            "<li><b>Scale bar</b> — pick a length + colour under <b>More ▾</b>; drag it to reposition.</li>"
             "<li><b>⬇ Export all</b> — one click writes the CSV + annotated figure to an <code>out/</code> folder "
             "and opens it. <b>More ▾</b> has the individual exports (CSV, side-by-side, Fiji-calibrated crop, "
             "ground-truth labels).</li></ul>"
@@ -4004,15 +4052,15 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Text size set to {int(round(scale * 100))}%", 3000)
 
     def _build_header(self):
-        bar = QFrame(); bar.setObjectName("HeaderBar"); bar.setFixedHeight(64)
-        hl = QHBoxLayout(bar); hl.setContentsMargins(18, 8, 18, 8)
+        bar = QFrame(); bar.setObjectName("HeaderBar"); bar.setFixedHeight(40)
+        hl = QHBoxLayout(bar); hl.setContentsMargins(18, 4, 18, 4)
         ic = QLabel()
         icon_path = engine_api.resource_path("icon.png")
         if os.path.exists(icon_path):
             pm = QPixmap(icon_path)
             if not pm.isNull():
-                ic.setPixmap(pm.scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        tbox = QVBoxLayout(); tbox.setSpacing(0)
+                ic.setPixmap(pm.scaled(28, 28, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        tbox = QHBoxLayout(); tbox.setSpacing(12)
         title = QLabel("Plaque Toolkit"); title.setObjectName("HeaderTitle")
         sub = QLabel("“Frankenstein’s Plaque Lab” · measure plaque size & turbidity")
         sub.setObjectName("HeaderSubtitle")

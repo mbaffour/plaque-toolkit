@@ -455,3 +455,51 @@ def test_u18_reset_waits_for_a_running_job(window, dialogs):
     window.batch_tab._set_busy(False)
     names = [a.text() for m in window.menuBar().actions() for a in m.menu().actions()]
     assert "Reset to defaults…" in names
+
+
+# =========================================================================== UX-U4
+def test_u4_the_plate_gets_more_of_the_window(window, qtbot, dialogs, tmp_path, themed):
+    tab = _open(window, qtbot, dialogs, _copy(PLATE_6, tmp_path / "a"))
+    window.resize(1320, 880)
+    qtbot.wait(300)
+    vp = tab.editor.view.viewport()
+    share = 100.0 * vp.width() * vp.height() / (1320 * 880)
+    assert share > 26 and vp.height() > 400                   # it was 21.3 % and 326 px
+    assert tab.img_info.isVisible() and "Plate_6.tif" in tab.img_info.text()
+    assert not tab.mode_help.isVisible() and "maintained engine" in tab.mode.toolTip()
+    page = window.tabs.widget(0)
+    assert page.verticalScrollBar().maximum() == 0
+
+
+def test_u4_what_left_the_toolbar_is_in_the_more_menu(window, qtbot, dialogs, neutral_plate_tif, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    ed = _open(window, qtbot, dialogs, neutral_plate_tif).editor
+    acts = {a.text(): a for a in ed.more_menu.actions()}
+    acts["Select all plaques"].trigger()
+    assert len(ed.selected) == len(ed.plaques) == 5
+    acts["Deselect all"].trigger()
+    assert not ed.selected
+
+    def sub(name):
+        m = acts[name].menu()
+        m.aboutToShow.emit()
+        return {a.text(): a for a in m.actions()}
+    assert sub("Labels on the plaques")["numbers"].isChecked()
+    sub("Labels on the plaques")["none"].trigger()
+    assert ed.label_mode == "none" and sub("Labels on the plaques")["none"].isChecked()
+    assert sub("Scale bar length")["Auto"].isChecked()
+    sub("Scale bar length")["5 mm"].trigger()
+    assert ed._scalebar_mm == 5.0 and ed.scale_combo.currentText() == "5 mm"
+    for mm in (7.0, 8.0):                                      # "Custom…" asks every time
+        monkeypatch.setattr(QInputDialog, "getDouble", staticmethod(lambda *a, **k: (mm, True)))
+        sub("Scale bar length")["Custom…"].trigger()
+        assert ed._scalebar_mm == mm
+    picked = []
+    monkeypatch.setattr("app.plaque_canvas.QColorDialog.getColor",
+                        staticmethod(lambda *a, **k: picked.append(1) or a[0]))
+    acts["Scale bar colour…"].trigger()
+    assert picked == [1]
+    # every tool and the everyday buttons are still in the row
+    qtbot.wait(100)
+    assert all(b.isVisible() for b in ed._btns.values())
+    assert ed.rm_btn.isVisible() and ed.undo_btn.isVisible() and ed.trace_tol.isVisible()
