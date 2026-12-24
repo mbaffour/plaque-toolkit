@@ -288,3 +288,22 @@ def test_importing_the_label_store_still_loads_no_pandas():
     code = "import sys; import label_store; print('pandas' in sys.modules)"
     out = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, capture_output=True, text=True)
     assert out.stdout.strip() == "False", out.stderr
+
+
+# ------------------------------------------------------------ the width box (analyze3's report)
+def test_the_width_box_steps_like_the_height_box(tab):
+    from PySide6.QtCore import Qt
+    assert (tab.width_in.decimals(), tab.width_in.singleStep()) == (1, 0.2)
+    assert tab.width_in.value() == 8.0
+    tab.width_in.stepUp()
+    assert tab.width_in.value() == pytest.approx(8.2)
+    tab.width_in.stepDown(); tab.width_in.stepDown()
+    assert tab.width_in.value() == pytest.approx(7.8)
+    assert tab._opts("diam")["width"] == pytest.approx(7.8)
+    assert tab.width_in.text() == "7.8"
+    for key, preset in (("single", 83 / 25.4), ("double", 174 / 25.4)):
+        tab.size_sel.setCurrentIndex(tab.size_sel.findData(key))
+        assert tab.width_in.value() == pytest.approx(preset, abs=0.05)     # shown to 1 decimal
+        assert tab._opts("diam")["width"] == preset                        # used exactly
+    tab.size_sel.setCurrentIndex(0)
+    assert tab.width_in.value() == pytest.approx(7.8)                      # the user's own, back

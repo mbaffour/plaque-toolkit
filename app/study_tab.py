@@ -1045,7 +1045,8 @@ class StudyTab(QWidget):
         self.alpha = QDoubleSpinBox(); self.alpha.setRange(0.05, 1.0); self.alpha.setValue(0.55); self.alpha.setSingleStep(0.05); self.alpha.setDecimals(2)
         self.alpha.setToolTip("Violin opacity: higher = more solid (0.55 is the default look).")
         # L12 UXA-2: down to a journal's single column (the preset is 83 mm = 3.27 in); the engine has no minimum
-        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.2, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
+        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.2, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web
+        self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)      # as the height box (L12)
         self.height_in = QDoubleSpinBox(); self.height_in.setRange(3, 12); self.height_in.setValue(5.2); self.height_in.setSingleStep(0.2); self.height_in.setDecimals(1)
         self.size_sel = QComboBox()
         # L12 analyze3: the NUMBERS are the engine's (ps.SIZE_PRESETS, read when a preset is used).
