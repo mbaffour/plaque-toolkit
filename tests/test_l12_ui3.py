@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -521,3 +522,86 @@ def test_v6_opening_an_image_and_reset_hide_the_line(second_launch, qtbot, dialo
 
 def test_v6_a_first_launch_has_no_line(window):
     assert not any(t.remembered.isVisibleTo(t) for t in (window.measure_tab, window.batch_tab, window.compare_tab))
+
+
+# =========================================================================== V-desktop-8
+def _compared(window, qtbot, folder):
+    tab = window.compare_tab
+    tab.folder["edit"].setText(str(folder))
+    tab.scale_box.set_scale("standard")
+    tab.run()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    return tab
+
+
+def _nothing_shown(tab):
+    return (tab.model.rowCount(), tab.plate_model.rowCount(), tab._figures, tab._fig_labels, tab.qc.text(),
+            tab.last_out, tab.open_btn.isEnabled(), tab.key_btn.isEnabled()) == (0, 0, [], [], "—", None, False, False)
+
+
+def test_v8_compare_marks_old_results_and_clears_them_for_a_new_run(window, qtbot, dialogs, tmp_path,
+                                                                    neutral_plate_tif, monkeypatch):
+    window.tabs.setCurrentIndex(2)
+    folder = tmp_path / "in"
+    _copy(neutral_plate_tif, folder, "T4_1.tif")
+    tab = _compared(window, qtbot, folder)
+    assert tab.plate_model.rowCount() == 1 and tab._figures and not tab.old_label.isVisible()
+    tab.plate.setValue(50)
+    assert tab.old_label.isVisible() and tab.old_label.text() == (
+        "⚠ These results are from an earlier run: %s (Standard, dish 100 mm). Press Run comparison to "
+        "measure with the settings above." % folder)
+    tab.plate.setValue(100)
+    assert not tab.old_label.isVisible()                       # back to what they were made with
+    for change, back in (
+            (lambda: tab.folder["edit"].setText(str(tmp_path)), lambda: tab.folder["edit"].setText(str(folder))),
+            (lambda: tab.scale_box.set_scale("small"), lambda: tab.scale_box.set_scale("standard")),
+            (lambda: tab.core.setValue(0.8), lambda: tab.core.setValue(1.0)),
+            (lambda: tab.watershed.setChecked(True), lambda: tab.watershed.setChecked(False)),
+            (lambda: tab.group.setChecked(False), lambda: tab.group.setChecked(True)),
+            (lambda: tab.dilution.setText("1e6"), lambda: tab.dilution.clear()),
+            (lambda: tab.blank["edit"].setText("/x/blank.tif"), lambda: tab.blank["edit"].clear())):
+        change()
+        assert tab.old_label.isVisible()
+        back()
+        assert not tab.old_label.isVisible()
+    # the key switch re-draws this run's figures: still this run's results
+    tab.key_cb.setChecked(False)
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert tab._figures and not tab.old_label.isVisible()
+
+    tab.plate.setValue(50)
+    during = []
+    real = appui._compare_job
+    gate = threading.Event()
+    monkeypatch.setattr(appui, "_compare_job", lambda *a, **k: gate.wait(60) and real(*a, **k))
+    tab.run()
+    during.append((_nothing_shown(tab), tab.old_label.isVisible(), tab.figs_placeholder.text()))
+    gate.set()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert during == [(True, False, "The figures of this run will appear here.")]
+    assert tab.plate_model.rowCount() == 1 and tab._figures and not tab.old_label.isVisible()
+
+    # a run that fails leaves nothing of the one before it
+    def fails(*a, **k):
+        raise SystemExit("no")
+    monkeypatch.setattr(appui, "_compare_job", fails)
+    tab.run()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert _nothing_shown(tab) and "did not finish" in tab.figs_placeholder.text()
+    tab.plate.setValue(60)
+    assert not tab.old_label.isVisible()
+
+
+def test_v8_compare_with_an_unwritable_folder_and_another_one_accepted(window, qtbot, dialogs, tmp_path,
+                                                                       neutral_plate_tif, ask_folder, read_only):
+    folder, mine = tmp_path / "stick", tmp_path / "mine"
+    _copy(neutral_plate_tif, folder, "T4_1.tif")
+    mine.mkdir()
+    read_only(folder)
+    ask_folder.answer, dialogs.folder = True, str(mine)
+    tab = _compared(window, qtbot, folder)
+    assert len(ask_folder.asked) == 1 and str(folder / "out_turbidity") in ask_folder.asked[0]
+    assert tab.last_out == str(mine) and {"per_phage.csv", "qc.csv"} <= set(os.listdir(mine))
+    assert os.listdir(folder) == ["T4_1.tif"]
+    assert tab.plate_model.rowCount() == 1 and all(os.path.dirname(f["png"]) == str(mine) for f in tab._figures)
+    assert tab._figures and tab.open_btn.isEnabled() and not tab.old_label.isVisible() and dialogs.seen == []

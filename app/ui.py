@@ -2329,6 +2329,7 @@ class CompareTab(QWidget):
         self.last_out = None       # output folder of the last finished run
         self._image_warnings = {}  # {plate: [warning about the photo itself]} of that run
         self._last_df = None       # its plaque table (re-drawn when the key switch changes)
+        self._ran = self._running = None     # what _settings_now() was for the results on screen
         self._figures = []         # records of the figures the last run wrote (and nothing else)
         self._overlays = []        # records of its QC overlays (re-drawn by the key switch, N8)
         self._fig_labels = []      # (QLabel, full-size QPixmap) of the figures on screen
@@ -2452,7 +2453,17 @@ class CompareTab(QWidget):
         lay.addLayout(self._top)
         lay.addWidget(self.remembered)
         lay.addLayout(runrow)
+        # V-desktop-8: as on the Batch tab, results say so when they are not from the inputs above
+        self.old_label = QLabel(""); self.old_label.setObjectName("FlagLine")
+        self.old_label.setTextFormat(Qt.PlainText); self.old_label.setWordWrap(True)
+        self.old_label.setVisible(False)
+        lay.addWidget(self.old_label)
         lay.addWidget(self.results, 1)
+        for s in (self.folder["edit"].textChanged, self.blank["edit"].textChanged,
+                  self.flat["edit"].textChanged, self.dilution.textChanged, self.volume.textChanged,
+                  self.plate.valueChanged, self.core.valueChanged, self.scale_box.currentIndexChanged,
+                  self.watershed.toggled, self.group.toggled):
+            s.connect(lambda *_a: self._mark_old())
 
     # -- layout ------------------------------------------------------------- #
     def hideEvent(self, e):
@@ -2497,6 +2508,41 @@ class CompareTab(QWidget):
         self.scale_box.set_choices(prefs, "current")
         self.plate.setValue(prefs["dish_mm"])
         self.key_cb.setChecked(prefs["key_on_figure"])
+
+    def _settings_now(self):
+        """What decides the numbers of a run, as the tab stands now."""
+        def path(row):
+            p = row["edit"].text().strip()
+            return os.path.normpath(p) if p else ""
+        return (path(self.folder), self.scale_box.scale(), round(self.plate.value(), 3),
+                self.watershed.isChecked(), round(self.core.value(), 3), self.group.isChecked(),
+                path(self.blank), path(self.flat),
+                self.dilution.text().strip(), self.volume.text().strip())
+
+    def _mark_old(self):
+        """V-desktop-8: say so when the results are not from the inputs and options above them."""
+        old = self._ran is not None and not self.busy and self._settings_now() != self._ran
+        if old:
+            folder, size, mm, split, core, group, blank, flat, dil, vol = self._ran
+            what = [size.capitalize(), "dish %g mm" % mm, "watershed" if split else "",
+                    "core fraction %g" % core if core != 1 else "",
+                    "" if group else "replicates not grouped",
+                    "blank %s" % os.path.basename(blank) if blank else "",
+                    "flat field %s" % os.path.basename(flat) if flat else "",
+                    "titer %s, %s µL" % (dil, vol) if dil else ""]
+            self.old_label.setText("⚠ These results are from an earlier run: %s (%s). Press Run comparison to "
+                                   "measure with the settings above." % (folder, ", ".join(w for w in what if w)))
+        self.old_label.setVisible(old)
+
+    def _clear_results(self):
+        """Nothing of an earlier run stays on screen beside a new one, or after it failed."""
+        self._ran = self._last_df = self.last_out = None
+        self._image_warnings, self._figures, self._overlays = {}, [], []
+        self.model.set_dataframe(pd.DataFrame())
+        self.plate_model.set_dataframe(pd.DataFrame())
+        self.qc.setText("—")
+        self.open_btn.setEnabled(False)
+        self._show_placeholder("The figures of this run will appear here.")
 
     # -- run ---------------------------------------------------------------- #
     def _check_inputs(self):
@@ -2561,6 +2607,8 @@ class CompareTab(QWidget):
             return
         kw["out_dir"] = out_dir
         self._run_dir = directory
+        self._clear_results()
+        self._running = self._settings_now()
         self._set_busy(True)
         self.window().statusBar().showMessage("Running turbidity comparison…")
         w = Worker(_compare_job, directory, **kw)
@@ -2577,10 +2625,12 @@ class CompareTab(QWidget):
         self.key_cb.setEnabled(not on)
         self.key_btn.setEnabled(not on and bool(self._figures))
         self.progress.setVisible(on)
+        self._mark_old()
         _measuring(self, on)
 
     def on_done(self, res):
         out_dir = res["out_dir"]
+        self._ran, self._running = self._running, None
         self.last_out = out_dir
         self._last_df = res.get("df")
         self._image_warnings = res.get("image_warnings") or {}
@@ -2594,6 +2644,8 @@ class CompareTab(QWidget):
 
     def on_error(self, msg):
         self._set_busy(False)
+        if self._ran is None:                    # (re-drawing the figures of a run can fail too)
+            self._show_placeholder("The comparison did not finish, so there are no figures.")
         self.window().statusBar().showMessage("Comparison failed.")
         text, details = messages.job_error(msg, "The comparison")
         if not details:
