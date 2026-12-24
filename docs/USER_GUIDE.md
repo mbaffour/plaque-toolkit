@@ -513,7 +513,9 @@ A script can rely on these (0 = the run did what was asked; a plate with zero pl
 | Size tool: a file it would write is a symbolic link (checked before measuring) | 1 |
 | `summarize_plates.py`: folder missing or holding no plaque CSVs; with `-i`, an input image without a CSV (the table is still written) | 1 |
 | `summarize_plates.py --strict`: a Batch run did not finish, or plates in different folders share a name (nothing is written; without `--strict` the table is written with a NOTE, exit 0) | 3 |
-| `python -m app.batch_measure`: no images, output folder cannot be written, or any image failed | 1 |
+| `python -m app.batch_measure`: no images, output folder cannot be written, a symbolic link inside the output folder, or any image failed | 1 |
+| `python -m app.batch_measure`: `--plate-mm` that is not a positive number | 2 |
+| `python -m app.batch_measure` stopped by Ctrl-C / by SIGTERM (the run is marked unfinished) | 130 / 143 |
 | `plaque_app.py` with an unknown option | 2 |
 | `make_figure.py` without a CSV to read, or with nothing to plot (no figure is written) | 1 |
 | `make_figure.py`: the CSV lacks a column it needs (the message names them) | 2 |

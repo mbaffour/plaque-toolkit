@@ -398,13 +398,14 @@ def _ask_other_folder(parent, sentence):
     return box.clickedButton() is other
 
 
-def _writable_folder(parent, out_dir):
+def _writable_folder(parent, out_dir, folder=None):
     """`out_dir`, or a folder the user picks when nothing can be written there (photos on a
-    read-only stick or share; L12 ROB-F13). None = the user gave up. Checked before the run
-    starts: it used to fail with a traceback."""
+    read-only stick or share; L12 ROB-F13) or when a symbolic link in it leads elsewhere
+    (with `folder`, the per-plate folders of that folder's photos are looked at too). None =
+    the user gave up. Checked before the run starts: it used to fail with a traceback."""
     while True:
         try:
-            batch_measure.check_output_folder(out_dir)
+            batch_measure.check_output_folder(out_dir, folder)
             return out_dir
         except batch_measure.OutputFolderError as e:
             if not _ask_other_folder(parent, str(e)):
@@ -3420,7 +3421,7 @@ class BatchTab(QWidget):
             QMessageBox.information(self, "Heads-up",
                                     "Precise runs the deep model on every image (~1 min each). "
                                     "For a large folder, Current is far faster.")
-        out_dir = _writable_folder(self, os.path.join(folder, "out_batch"))
+        out_dir = _writable_folder(self, os.path.join(folder, "out_batch"), folder)
         if out_dir is None:
             self.status.setText("Nothing was measured: the results need a folder that can be written to.")
             return
@@ -3438,7 +3439,8 @@ class BatchTab(QWidget):
         self.progress.setRange(0, max(1, self._n_run)); self.progress.setValue(0)
         self.status.setText("Measuring %d plate%s…" % (self._n_run, "" if self._n_run == 1 else "s"))
         # only what applies to this engine is passed on (and so recorded in run_metadata.json)
-        w = Worker(batch_measure.batch_measure, folder, plate_mm=self.plate.value(), mode=key,
+        # Dish 0 = "report pixels only": batch_measure takes None for that and refuses 0
+        w = Worker(batch_measure.batch_measure, folder, plate_mm=self.plate.value() or None, mode=key,
                    watershed=watershed, crops=self.crops.isChecked(), scale=scale,
                    key_on_figure=self.key_cb.isChecked(), out_dir=out_dir,
                    should_cancel=self._stop.is_set)

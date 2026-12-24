@@ -617,3 +617,16 @@ def test_help_has_what_changed_for_my_results_next_to_start_here(window, monkeyp
     assert (first.text(), second.text()) == ("Start here", "What changed for my results")
     second.trigger()
     assert opened == ["UPGRADING.md"] and os.path.isfile(appui._resolve_doc("UPGRADING.md")[0])
+
+
+# =========================================================================== batch3 x ui (supervisor)
+def test_batch_tab_dish_0_still_means_pixels_only(window, qtbot, dialogs, tmp_path, neutral_plate_tif):
+    """batch_measure refuses a dish size of 0 since L12 batch3 (V-cli-4); the tab's "0 = report
+    pixels only" is passed on as None, so the run measures and writes its tables."""
+    import pandas as pd
+    _copy(neutral_plate_tif, tmp_path / "in")
+    window.batch_tab.plate.setValue(0)
+    tab = _run_batch(window, qtbot, tmp_path / "in")
+    assert "failed" not in tab.status.text().lower(), tab.status.text()
+    table = pd.read_csv(tmp_path / "in" / "out_batch" / "per_plate.csv")
+    assert len(table) == 1 and int(table["n_plaques"].iloc[0]) > 0

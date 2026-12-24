@@ -126,6 +126,15 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   library's own limit of about 179 megapixels for JPEG and HEIC is unchanged; above it the
   user now gets one plain line.
 * A Batch that is stopped or fails no longer leaves combined tables that look finished.
+* **Killing a command-line Batch left its four worker processes running and writing files**
+  (new with this month's parallel Batch; found by verification). Workers now end with the
+  parent; SIGTERM and Ctrl-C act as Cancel (no new plate, the run is marked unfinished, exit
+  143 / 130, no traceback; a second signal stops at once).
+* `python -m app.batch_measure --plate-mm` refuses nan, inf, zero and negative sizes (exit 2);
+  it used to write wrong mm values with exit 0. In the Batch tab, Dish 0 still means "report
+  pixels only".
+* After a cancelled or failed re-run in the same results folder, the earlier run's per-plate
+  files are set aside as `stale_...` at the start, so they cannot be taken for the new run's.
 * macOS `._name` files on USB drives no longer fail a whole folder run; pictures that are not
   measured because of their name or format are listed.
 * The Dish box accepts a decimal comma (`9,5` was read as 95), refuses over-long entries instead
@@ -236,6 +245,16 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   and are pinned to commit SHAs. Four committed records no longer carry a local path.
   Precise does not go online or install packages by itself. The photo web app deletes photo
   copies after measuring.
+* **Batch no longer writes, renames or deletes through symbolic links inside its results
+  folder** (found by verification: a link planted there made Batch overwrite the file it
+  pointed to). Such a link is refused before anything is written, temporary files have
+  unpredictable names, and the tab offers another folder. A results folder that is itself a
+  link still works. Not covered: hard links, a link planted while a run is in progress, and
+  the Fiji bundle export.
+* File names that a spreadsheet would run as a formula (`=...`, `+...`, `-...`, `@...`) are
+  written as text (leading apostrophe) in `per_plate.csv` and `all_plaques.csv`; folder and
+  file names on disk keep the real name. A photo named like one of Batch's own files
+  (`per_plate.csv.tif`) no longer breaks the run: it gets its own folder name and a note.
 * The size tool refuses to write when a file it would write in the output folder is a symbolic
   link (it wrote through the link before, changing the file it points to). The output folder
   itself may be a link: it is the folder you chose. Not covered: `-debug` step pictures and
