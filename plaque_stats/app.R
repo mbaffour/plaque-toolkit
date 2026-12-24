@@ -66,6 +66,17 @@ THEME_CHOICES <- c("Okabe-Ito (default)" = "", "Okabe-Ito" = "okabe", "Set2" = "
 BASE_SIZE_RANGE <- c(4, 40)
 AXIS_LW_RANGE <- c(0.1, 5)
 
+# L12 UXA-2: journal figure sizes. A preset sets width, height, base font size, axis line width and the
+# scale of the other lines and marks (`msc`) together, at the final printed size; no text goes below
+# MIN_PT. ggsave() writes exactly width x height, so these are the column widths themselves.
+# "Custom" (the default) leaves every input as it is.
+MIN_PT <- 6
+SIZE_PRESETS <- list(
+  single = list(w = 85 / 25.4, h = 80 / 25.4, base_size = 9, axis_line_width = 0.4, msc = 0.65),
+  double = list(w = 174 / 25.4, h = 115 / 25.4, base_size = 10, axis_line_width = 0.45, msc = 0.75))
+SIZE_CHOICES <- c("Custom" = "custom", "Single column (85 mm)" = "single", "Double column (174 mm)" = "double")
+size_preset <- function(name) if (length(name) == 1 && name %in% names(SIZE_PRESETS)) SIZE_PRESETS[[name]] else NULL
+
 # ---------------------------------------------------------------------------------------------
 # One style for the whole paper (the same semantics as CFU Plot Studio 0.4.0, whose
 # paper_style.json this app reads): colours keyed by sample NAME, one font family for every
@@ -1378,7 +1389,7 @@ key_size <- function(e, base_size = 14, max_width = NULL, family = "") {
 }
 # the key as a ggplot: section headers in bold, the figure's font (theme_classic base_size and
 # family) -- used stand-alone and placed beside the figure alike
-key_plot <- function(e, base_size = 14, family = "", max_width = NULL) {
+key_plot <- function(e, base_size = 14, family = "", max_width = NULL, msc = 1) {
   geo <- key_geometry(e, base_size, max_width, family); rows <- geo$rows
   tsize <- base_size * 0.8 / ggplot2::.pt
   hdr <- rows[rows$kind == "header", ]; pat <- rows[rows$kind == "patch", ]
@@ -1391,10 +1402,10 @@ key_plot <- function(e, base_size = 14, family = "", max_width = NULL) {
               family = family)
   if (nrow(pat)) p <- p + geom_tile(data = pat, aes(x = x0 + 0.22, y = y), width = 0.3, height = 0.55,
                                     fill = pat$colour, alpha = pat$alpha, colour = NA)
-  if (nrow(pt)) p <- p + geom_point(data = pt, aes(x = x0 + 0.22, y = y), shape = 19, size = 1.5,
+  if (nrow(pt)) p <- p + geom_point(data = pt, aes(x = x0 + 0.22, y = y), shape = 19, size = 1.5 * msc,
                                     alpha = 0.45, colour = pt$colour)
-  if (nrow(mk)) p <- p + geom_point(data = mk, aes(x = x0 + 0.22, y = y), shape = mk$shape, size = 4.2,
-                                    stroke = 0.9, fill = mk$colour, colour = mk$edge)
+  if (nrow(mk)) p <- p + geom_point(data = mk, aes(x = x0 + 0.22, y = y), shape = mk$shape, size = 4.2 * msc,
+                                    stroke = 0.9 * msc, fill = mk$colour, colour = mk$edge)
   # x is in inches of the saved key (key_size), so the names never clip
   p + scale_x_continuous(limits = c(0, geo$width), expand = c(0, 0)) +
     scale_y_continuous(limits = c(0.4, geo$nrows + 0.6)) +
@@ -1446,8 +1457,9 @@ save_pdf <- function(file, plot_for, family, width, height) {
 }
 # the stand-alone key in every format + the text starter. One format that fails does not lose
 # the others; attr "notes" says what happened.
-write_key_files <- function(e, base, dpi = 300, base_size = 14, family = "", annotation = "", figure_note = "") {
-  sz <- key_size(e, base_size); kp <- key_plot(e, base_size, family)
+write_key_files <- function(e, base, dpi = 300, base_size = 14, family = "", annotation = "", figure_note = "",
+                            msc = 1) {
+  sz <- key_size(e, base_size); kp <- key_plot(e, base_size, family, msc = msc)
   out <- c(png = paste0(base, "_legend_key.png"), svg = paste0(base, "_legend_key.svg"),
            pdf = paste0(base, "_legend_key.pdf"), txt = paste0(base, "_legend_text.txt"))
   notes <- character(0)
@@ -1455,7 +1467,7 @@ write_key_files <- function(e, base, dpi = 300, base_size = 14, family = "", ann
     notes <<- c(notes, sprintf("The %s key could not be written (%s).", what, conditionMessage(err))); NULL })
   attempt("PNG", ggsave(out[["png"]], kp, width = sz[["width"]], height = sz[["height"]], dpi = dpi))
   attempt("SVG", ggsave(out[["svg"]], kp, width = sz[["width"]], height = sz[["height"]], device = svglite::svglite))
-  pdf_note <- attempt("PDF", save_pdf(out[["pdf"]], function(fam) key_plot(e, base_size, fam), family,
+  pdf_note <- attempt("PDF", save_pdf(out[["pdf"]], function(fam) key_plot(e, base_size, fam, msc = msc), family,
                                       sz[["width"]], sz[["height"]]))
   notes <- c(notes, pdf_note)
   writeLines(text_starter(e, annotation, figure_note), out[["txt"]])
@@ -1501,14 +1513,15 @@ scroll_box <- function(...) div(style = "overflow-x: auto; max-width: 100%;", ..
 # used while its widest line fits the sample's slot, shrinking from 9.5 to 7.5 pt (scaled with the
 # base font size); then the compact one (8.5 to 6.5 pt). `slot_in` = the width one sample gets.
 plural_word <- function(n, word) sprintf("%d %s%s", n, word, if (n == 1) "" else "s")
-n_label_plan <- function(n, plates, superplot, slot_in, base_size = 14, family = "") {
+n_label_plan <- function(n, plates, superplot, slot_in, base_size = 14, family = "", min_pt = 0) {
   full <- if (superplot) sprintf("n = %s\nN = %s", vapply(n, plural_word, "", "plaque"), vapply(plates, plural_word, "", "plate"))
           else sprintf("n = %s", vapply(n, plural_word, "", "plaque"))
   short <- if (superplot) sprintf("n=%d\nN=%d", n, plates) else sprintf("n=%d", n)
   k <- base_size / 14
   widest <- function(txt, pt) {
-    w <- str_in(unlist(strsplit(txt, "\n", fixed = TRUE)), pt * k, family, bold = TRUE)
-    if (anyNA(w)) w <- nchar(unlist(strsplit(txt, "\n", fixed = TRUE))) * pt * k * 0.6 / 72
+    at <- max(min_pt, pt * k)
+    w <- str_in(unlist(strsplit(txt, "\n", fixed = TRUE)), at, family, bold = TRUE)
+    if (anyNA(w)) w <- nchar(unlist(strsplit(txt, "\n", fixed = TRUE))) * at * 0.6 / 72
     max(w)
   }
   pick <- function(txt, sizes) {
@@ -1521,8 +1534,9 @@ n_label_plan <- function(n, plates, superplot, slot_in, base_size = 14, family =
     pt <- pick(short, c(8.5, 7.5, 6.5)); if (is.na(pt)) pt <- 6.5
   }
   lines <- if (superplot) 2 else 1
-  list(label = txt, pt = pt * k, size = pt * k / ggplot2::.pt, compact = compact, lines = lines,
-       height_in = lines * pt * k * 1.2 / 72 + 0.08)
+  at <- max(min_pt, pt * k)
+  list(label = txt, pt = at, size = at / ggplot2::.pt, compact = compact, lines = lines,
+       height_in = lines * at * 1.2 / 72 + 0.08)
 }
 
 ui <- fluidPage(
@@ -1585,12 +1599,17 @@ ui <- fluidPage(
                     "Serif" = "serif", "Custom…" = "custom")),
       conditionalPanel("input.font_family == 'custom'",
                        textInput("font_family_custom", "Custom font name", "")),
-      numericInput("base_size", "Base font size (pt)", 14, BASE_SIZE_RANGE[1], BASE_SIZE_RANGE[2], 1),
+      # L12 UXA-2: journal sizes set width, height, font and line sizes together
+      selectInput("size_preset", "Figure size", SIZE_CHOICES, selectize = FALSE),
+      conditionalPanel("input.size_preset == 'custom'",
+        numericInput("base_size", "Base font size (pt)", 14, BASE_SIZE_RANGE[1], BASE_SIZE_RANGE[2], 1)),
       textInput("axis_color", "Axis colour (hex)", "#33413c"),
-      numericInput("axis_line_width", "Axis line width", 0.6, AXIS_LW_RANGE[1], AXIS_LW_RANGE[2], 0.1),
+      conditionalPanel("input.size_preset == 'custom'",
+        numericInput("axis_line_width", "Axis line width", 0.6, AXIS_LW_RANGE[1], AXIS_LW_RANGE[2], 0.1)),
       tags$small(textOutput("paper_style_status"), textOutput("font_status")),
-      sliderInput("width", "Figure width (in)", 4, 16, 8, 0.5),
-      sliderInput("height", "Figure height (in)", 3, 12, 5.2, 0.2),
+      conditionalPanel("input.size_preset == 'custom'",
+        sliderInput("width", "Figure width (in)", 3, 16, 8, 0.5),
+        sliderInput("height", "Figure height (in)", 3, 12, 5.2, 0.2)),
       numericInput("dpi", "PNG dpi", 300, 72, 1200, 50)
     ),
     mainPanel(
@@ -1841,11 +1860,24 @@ server <- function(input, output, session) {
     if (is.na(col) || !nzchar(col) || inherits(try(grDevices::col2rgb(col), silent = TRUE), "try-error"))
       col <- "#33413c"
     lw <- clamp_look(input$axis_line_width, AXIS_LW_RANGE, 0.6, "Axis line width")
-    notes <- c(bs$note, lw$note)
-    list(base_size = bs$value, family = drawn_family(font_resolved()$family), axis_color = col,
-         axis_line_width = lw$value, notes = if (length(notes)) paste0(notes, ".") else character(0))
+    ps_ <- size_preset(input$size_preset)        # L12 UXA-2: a journal size overrides both numbers
+    notes <- if (is.null(ps_)) c(bs$note, lw$note)
+    list(base_size = if (is.null(ps_)) bs$value else ps_$base_size,
+         family = drawn_family(font_resolved()$family), axis_color = col,
+         axis_line_width = if (is.null(ps_)) lw$value else ps_$axis_line_width,
+         msc = if (is.null(ps_)) 1 else ps_$msc, min_pt = if (is.null(ps_)) 0 else MIN_PT,
+         notes = if (length(notes)) paste0(notes, ".") else character(0))
   })
   fig_size <- reactive({
+    ps_ <- size_preset(input$size_preset)
+    if (!is.null(ps_)) {
+      # L12 UXA-2: names too long to sit level are stood upright in a column width (a 45 degree name
+      # takes its margin from the plot), and the figure GROWS by their length so the plot keeps its height
+      lev <- tryCatch(levels(dat()$group), error = function(e) NULL)
+      tall <- length(lev) > 0 && (sum(nchar(lev)) * ps_$base_size / 14 > 55 || length(lev) > 8)
+      names_in <- if (tall) max(0, max(name_width_in(lev, ps_$base_size)) - 0.3) else 0
+      return(list(w = ps_$w, h = ps_$h + names_in, names_in = names_in, upright = tall))
+    }
     w <- suppressWarnings(as.numeric(input$width)); h <- suppressWarnings(as.numeric(input$height))
     list(w = if (length(w) == 1 && is.finite(w) && w > 0) w else 8,
          h = if (length(h) == 1 && is.finite(h) && h > 0) h else 5.2)
@@ -2049,13 +2081,13 @@ server <- function(input, output, session) {
     n <- vapply(lev, function(g) sum(d$group == g), 0L)
     plates <- vapply(lev, function(g) length(unique(d$replicate[d$group == g & !is.na(d$replicate)])), 0L)
     slot <- max(0.4, (plot_w_in() - 1.0) / (length(lev) + 0.2) * 0.85)
-    n_label_plan(n, plates, isTRUE(superplot()), slot, lk$base_size, lk$family)
+    n_label_plan(n, plates, isTRUE(superplot()), slot, lk$base_size, lk$family, lk$min_pt)
   })
   # room above the data for the n labels, as a share of the panel height: `head` (the top of the
   # brackets / stars, in the axis' own units) is raised so the n block sits above them
   n_headroom <- function(head, bottom) {
     if (!isTRUE(input$show_n)) return(head)
-    panel_h <- max(1.5, fig_size()$h - 1.3)
+    panel_h <- max(1.5, fig_size()$h - 1.3 - (fig_size()$names_in %||% 0))
     frac <- min(0.4, n_plan()$height_in / panel_h)
     head + (head - bottom) * frac / (1 - frac)
   }
@@ -2113,7 +2145,7 @@ server <- function(input, output, session) {
     g <- ggplot(d, aes(group, value))
     if (neutral_violin) {
       g <- g + geom_violin(fill = "#b9c2bd", color = "#6f7b74", alpha = 0.38,
-                           width = 0.85, trim = TRUE, linewidth = 0.5)
+                           width = 0.85, trim = TRUE, linewidth = 0.5 * lk$msc)
     } else {
       # one layer per sample in its mapped colour: the plate means below own the fill scale
       for (lv in levels(d$group)[table(d$group) > 0])
@@ -2124,11 +2156,11 @@ server <- function(input, output, session) {
       if (superplot) {
         dd <- d; dd$.shape <- unname(sm$pshape[dd$replicate]); dd$.shape[is.na(dd$.shape)] <- 19L
         g <- g + geom_point(data = dd, aes(color = replicate, fill = replicate, shape = .shape),
-                            position = jit, size = 1.5, alpha = 0.5)
+                            position = jit, size = 1.5 * lk$msc, alpha = 0.5)
       } else {
         # CT-R1 F8: each sample's points in that sample's colour (they were all drawn in the
         # FIRST sample's colour)
-        g <- g + geom_point(aes(color = group), position = jit, size = 1.5, alpha = 0.45) +
+        g <- g + geom_point(aes(color = group), position = jit, size = 1.5 * lk$msc, alpha = 0.45) +
           scale_color_manual(values = sm$gcol, guide = "none")
       }
     }
@@ -2142,13 +2174,13 @@ server <- function(input, output, session) {
         fdata <- summary_fun(center, error_used())
         g <- g +
           stat_summary(data = rm, aes(group, value), fun.data = fdata, geom = "errorbar",
-                       width = 0, linewidth = 0.7, color = "#12211d") +
+                       width = 0, linewidth = 0.7 * lk$msc, color = "#12211d") +
           # CT-R1 F6: the centre line. It was a crossbar with fatten = 0, which ggplot2 4.x
           # draws with stroke width 0 (invisible in SVG, PDF and PNG); now a plain segment at
           # the mean of the plate means, on the same (transformed) scale as the bar.
           stat_summary(data = rm, aes(x = stage(group, after_stat = x - 0.17), y = value,
                                       xend = after_stat(x + 0.17), yend = after_stat(y)),
-                       fun = base::mean, geom = "segment", linewidth = 0.7, color = "#12211d",
+                       fun = base::mean, geom = "segment", linewidth = 0.7 * lk$msc, color = "#12211d",
                        inherit.aes = FALSE)
       } else {
         # CT-R3 F5: the median of ALL the sample's plaques with its IQR (as center_table() in
@@ -2159,10 +2191,10 @@ server <- function(input, output, session) {
         bar$x <- as.numeric(bar$group)
         if (nrow(bar))
           g <- g +
-            geom_errorbar(data = bar, aes(x = x, ymin = lo, ymax = hi), width = 0, linewidth = 0.7,
+            geom_errorbar(data = bar, aes(x = x, ymin = lo, ymax = hi), width = 0, linewidth = 0.7 * lk$msc,
                           color = "#12211d", inherit.aes = FALSE) +
             geom_segment(data = bar, aes(x = x - 0.17, xend = x + 0.17, y = cen, yend = cen),
-                         linewidth = 0.7, color = "#12211d", inherit.aes = FALSE)
+                         linewidth = 0.7 * lk$msc, color = "#12211d", inherit.aes = FALSE)
       }
       # L12 UXA-6: plate means side by side, as plaque_stats.py places them (x0 + linspace(-0.05, 0.05)),
       # so plates with much the same mean do not hide one another
@@ -2170,7 +2202,7 @@ server <- function(input, output, session) {
         if (length(z) > 1) seq(-0.05, 0.05, length.out = length(z)) else 0)
       g <- g +
         geom_point(data = rm, aes(.x, value, fill = replicate, shape = .shape),
-                   size = 4.2, color = "#12211d", stroke = 0.9) +
+                   size = 4.2 * lk$msc, color = "#12211d", stroke = 0.9 * lk$msc) +
         scale_fill_manual(values = sm$rcol, name = "plate", guide = "none") +
         scale_color_manual(values = sm$rcol, name = "plate", guide = "none") +
         scale_shape_identity()
@@ -2184,14 +2216,14 @@ server <- function(input, output, session) {
           g <- g + do.call(geom_label, c(list(data = lab, mapping = aes(x = x, y = cen, label = lab),
                                               inherit.aes = FALSE, hjust = 0, fontface = "bold", colour = "#12211d",
                                               fill = grDevices::adjustcolor("white", alpha.f = 0.75),
-                                              size = (if (nlevels(d_all$group) <= 5) 9 else 7.5) * lk$base_size / 14 / ggplot2::.pt,
+                                              size = max(lk$min_pt, (if (nlevels(d_all$group) <= 5) 9 else 7.5) * lk$base_size / 14) / ggplot2::.pt,
                                               family = family, label.padding = grid::unit(0.15, "lines")),
                                          lab_extra))
       }
     } else {
       # no replicates: a THIN, unfilled box (median + IQR) — lines only, not a filled rectangle
       g <- g + geom_boxplot(width = 0.12, outlier.shape = NA, fill = NA,
-                            color = "#33413c", linewidth = 0.5)
+                            color = "#33413c", linewidth = 0.5 * lk$msc)
     }
     br <- if (isTRUE(input$show_sig)) brackets() else NULL
     np <- if (isTRUE(input$show_n)) n_plan() else NULL
@@ -2216,7 +2248,9 @@ server <- function(input, output, session) {
             axis.ticks = element_line(linewidth = lk$axis_line_width, color = lk$axis_color))
     # CT-R1 F17: long or many sample names are tilted instead of printed on top of each other
     # CT-R2 N2c: the left margin is sized from the sample names, so the first tilted name is never clipped
-    if (sum(nchar(levels(d$group))) * lk$base_size / 14 > 55 || nlevels(d$group) > 8)
+    if (isTRUE(fig_size()$upright))     # L12 UXA-2
+      g <- g + theme(axis.text.x = element_text(face = "bold", angle = 90, hjust = 1, vjust = 0.5))
+    else if (sum(nchar(levels(d$group))) * lk$base_size / 14 > 55 || nlevels(d$group) > 8)
       g <- g + theme(axis.text.x = element_text(face = "bold", angle = 45, hjust = 1, vjust = 1),
                  plot.margin = margin(t = 16, r = 12, b = 6,
                                       l = tilted_left_margin_pt(levels(d$group), lk$base_size, plot_w_in())))
@@ -2269,7 +2303,7 @@ server <- function(input, output, session) {
       p$vj <- ifelse(grepl("^\\*+$", p$label), 0.45, 0)     # stars sit low in their line box
       g <- g +
         geom_segment(data = seg, aes(x = x, xend = xend, y = y, yend = yend), inherit.aes = FALSE,
-                     linewidth = 0.3, colour = "black") +
+                     linewidth = max(0.25, 0.3 * lk$msc), colour = "black") +
         # stars and p-values follow the base font size too (3.88 at 14 pt, as ggpubr drew them)
         geom_text(data = p, aes(x = xmid, y = ylab, label = label, vjust = vj), inherit.aes = FALSE,
                   # asterisks are small glyphs: drawn larger than a p-value (CT-R1 F7 look)
@@ -2316,12 +2350,12 @@ server <- function(input, output, session) {
   make_plot <- function(family = look()$family) {
     g <- make_main(family); e <- key(); lk <- look(); kp <- key_place(); fs <- fig_size()
     if (identical(kp$where, "beside")) {
-      side <- ggpubr::ggarrange(key_plot(e, lk$base_size, family), NULL, ncol = 1,  # key at its own size, top-right
+      side <- ggpubr::ggarrange(key_plot(e, lk$base_size, family, msc = lk$msc), NULL, ncol = 1,  # key at its own size, top-right
                                 heights = c(kp$kh, max(0.1, fs$h - kp$kh)))
       return(ggpubr::ggarrange(g, side, widths = c(max(1, fs$w - kp$kw), kp$kw)))
     }
     if (identical(kp$where, "below")) {
-      foot <- ggpubr::ggarrange(key_plot(e, lk$base_size, family, max_width = 0.97 * fs$w), NULL, ncol = 2,
+      foot <- ggpubr::ggarrange(key_plot(e, lk$base_size, family, max_width = 0.97 * fs$w, msc = lk$msc), NULL, ncol = 2,
                                 widths = c(kp$kw, max(0.1, fs$w - kp$kw)))
       return(ggpubr::ggarrange(g, foot, ncol = 1, heights = c(fs$h, kp$grow)))
     }
@@ -2378,12 +2412,21 @@ server <- function(input, output, session) {
                             paste(sm$recoloured, collapse = ", "), if (length(sm$recoloured) > 1) "they were" else "it was"))
     # CT-R2 N2: long sample names at a large font eat the panel (the names are tilted and need height
     # of their own); say so instead of leaving a figure with no plot in it
-    tilted <- sum(nchar(levels(d$group))) * look()$base_size / 14 > 55 || nlevels(d$group) > 8
+    tilted <- !isTRUE(fig_size()$upright) &&
+      (sum(nchar(levels(d$group))) * look()$base_size / 14 > 55 || nlevels(d$group) > 8)
     if (tilted) {
       room <- fig_size()$h - tilted_label_height_in(levels(d$group), look()$base_size) - 4.5 * look()$base_size / 72
       if (room < 1.5)
         out <- c(out, sprintf("The sample names are long for this font size and figure size, so the plot itself is only about %.1f in tall. Make the figure taller, lower the base font size, or shorten the names.",
                               max(room, 0)))
+    }
+    ps_ <- size_preset(input$size_preset)        # L12 UXA-2: say what the preset set, and any growth
+    if (!is.null(ps_)) {
+      out <- c(out, sprintf("%s sets width, height, base font size (%g pt) and line widths: those boxes, and a paper style's font size and line width, do not apply while it is chosen.",
+                            names(SIZE_CHOICES)[SIZE_CHOICES == input$size_preset], ps_$base_size))
+      if (isTRUE(fig_size()$names_in > 0))
+        out <- c(out, sprintf("The sample names are stood upright and the figure is %.1f in taller, so that the plot keeps its height.",
+                              fig_size()$names_in))
     }
     unique(c(out, key_place()$note, look()$notes))
   })
@@ -2482,7 +2525,7 @@ server <- function(input, output, session) {
       base <- file.path(tmp, sprintf("violin_%s", metric_name()))
       lk <- look()
       files <- write_key_files(e, base, checked_dpi(), lk$base_size, lk$family, annotation_text(),
-                               figure_sentence_text())
+                               figure_sentence_text(), msc = lk$msc)
       for (i in seq_along(attr(files, "notes"))) notify(attr(files, "notes")[[i]], id = paste0("key_note_", i))
       # the zip package needs no external program (utils::zip needs a 'zip' on the PATH, which
       # a stock Windows R lacks); fall back to utils::zip where the package is not installed

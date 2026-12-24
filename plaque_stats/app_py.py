@@ -10,11 +10,14 @@
 # Same tidy data format as the CLI / R app (see README.md):
 #   WIDE: group,replicate,diameter_mm,area_mm2,turbidity   |   LONG: group,replicate,metric,value
 # ---------------------------------------------------------------------------------------------
+import atexit
 import base64
+import copy
 import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -392,6 +395,9 @@ def build_opts(sel, n_colours):
                 legend=bool(sel["place_key"]),
                 detect=sel.get("detect"),
                 title=literal_text(sel["title"]) or None, ylabel=literal_text(sel["ylabel"]) or None)
+    preset = ps.SIZE_PRESETS.get(sel.get("size_preset"))
+    if preset:                               # L12 UXA-2: width, height and the text / line sizes
+        opts.update(width=preset["width"], height=preset["height"], size_scale=preset["size_scale"])
     pal, hint = palette_choice(sel["palette_name"], sel["palette_custom"], n_colours)
     if pal is not None:
         opts["palette"] = pal
@@ -435,10 +441,29 @@ def in_app_words(a, sel):
     return a
 
 
-def compute(df, sel, info=None):
+def engine_stats(cache, fn, d, *args, **kw):
+    """L12 SP-2: ``fn(d, *args, **kw)`` -- ps.run_stats or ps.grouped_stats -- computed once and
+    reused while nothing it reads has changed, so a title, a toggle or a size only redraws.
+    The key IS the call: the frame the engine is handed (columns, index, dtypes and every value) and
+    every argument; both functions read nothing else that can change (their other names are module
+    constants), and their random draws are seeded. One entry per `cache` (a session's dict); what is
+    stored and what is returned are deep copies, so no caller can change a later result."""
+    if cache is None:
+        return fn(d, *args, **kw)
+    call = (fn.__name__, args, kw)
+    hit = cache.get("last")
+    if hit and hit[0] == call and list(hit[1].columns) == list(d.columns) and hit[1].equals(d):
+        return copy.deepcopy(hit[2])
+    out = fn(d, *args, **kw)
+    cache["last"] = (copy.deepcopy(call), d.copy(), copy.deepcopy(out))
+    return out
+
+
+def compute(df, sel, info=None, cache=None):
     """The whole analysis of the current inputs (CT-R1 F1-F3, F5, F8, F10, F11, F13, F25 and the
     new Variances / Compare to / Letters / log-y options). Returns a plain dict; every refusal is
-    a StatsError (or Stale while the pickers catch up)."""
+    a StatsError (or Stale while the pickers catch up). `cache` (a dict) keeps the statistics of
+    the last call, see engine_stats()."""
     check_selection(df, sel)
     lay = layout_of(df)
     rep = replicate_arg(sel["replicate"])
@@ -498,8 +523,8 @@ def compute(df, sel, info=None):
                 parse_note=(info or {}).get("note", ""), layout="LONG" if lay["long"] else "WIDE",
                 rows_read=rows_read)
     if grouped:
-        summ, comp, unit, ginfo = ps.grouped_stats(d, order, sub_order, control, sel["parametric"],
-                                                    unit=sel["unit"], return_info=True)
+        summ, comp, unit, ginfo = engine_stats(cache, ps.grouped_stats, d, order, sub_order, control,
+                                               sel["parametric"], unit=sel["unit"], return_info=True)
         have_rep = unit == "replicate"
         base.update(mode="grouped", group_order=order, sub_order=sub_order, control=control,
                     summ=summ, comp=comp, unit=unit, have_rep=have_rep,
@@ -507,8 +532,8 @@ def compute(df, sel, info=None):
                     sentence=ps.paste_sentence(metric, comp=comp, unit=unit, control=control, opts=opts),
                     fig_sentence=ps.figure_sentence(o, have_rep, list(summ["n_units"]), grouped=True))
         return in_app_words(base, sel)
-    omni, posthoc, unit, have_rep = ps.run_stats(
-        d, order, sel["unit"], sel["parametric"], equal_var=sel["equal_var"],
+    omni, posthoc, unit, have_rep = engine_stats(
+        cache, ps.run_stats, d, order, sel["unit"], sel["parametric"], equal_var=sel["equal_var"],
         posthoc=opts["posthoc"], control=opts["control"], detect=opts.get("detect"))
     summ = ps.group_summary(d, order, unit=unit)
     centers = ps.center_table(d, order, o)
@@ -567,6 +592,17 @@ def figure_size_in(fig, png, dpi=300):
 def size_line(size, sel):
     """CT-R2 N6: the size the figure really has, and why when it is not the slider size."""
     w, h = size
+    preset = ps.SIZE_PRESETS.get(sel.get("size_preset"))
+    if preset:                                              # L12 UXA-2: what matters is mm
+        line = "figure: %.0f x %.0f mm (%.1f x %.1f in), %s" % (
+            w * ps.MM_PER_IN, h * ps.MM_PER_IN, w, h, preset["label"])
+        if w * ps.MM_PER_IN > preset["column_mm"] + 0.2:
+            line += (": wider than the column (long labels need room), so it would be scaled down and the "
+                     "text made smaller; shorten the sample names or use the wider preset")
+        elif h > preset["height"] + 0.15:
+            line += (": taller than the preset (%s)"
+                     % ("the key is below the plot" if sel["place_key"] else "long labels or notes need room"))
+        return line
     sw, sh = float(sel["width"]), float(sel["height"])
     line = "figure: %.1f x %.1f in" % (w, h)
     why = []
@@ -878,8 +914,13 @@ app_ui = ui.page_sidebar(
         ui.input_text("title", "Title", ""),
         ui.input_text("ylabel", "Y-axis label", ""),
         # CT-R3: the engine's default size (the command line's and the desktop's): 8 x 5.2 in
-        ui.input_slider("width", "Width (in)", 4, 16, ps.DEFAULTS["width"], step=0.5),
-        ui.input_slider("height", "Height (in)", 3, 12, ps.DEFAULTS["height"], step=0.2),
+        # L12 UXA-2: journal sizes set width, height and text / line sizes together
+        ui.input_select("size_preset", "Figure size",
+                        {"custom": "Custom", **{k: v["label"] for k, v in ps.SIZE_PRESETS.items()}}),
+        ui.panel_conditional(
+            "input.size_preset === 'custom'",
+            ui.input_slider("width", "Width (in)", 3, 16, ps.DEFAULTS["width"], step=0.5),
+            ui.input_slider("height", "Height (in)", 3, 12, ps.DEFAULTS["height"], step=0.2)),
         width=330, open="always",
     ),
     ui.tags.style(CSS),
@@ -938,6 +979,7 @@ def server(input, output, session):
     source = reactive.value((None, None))  # (file name, bytes) for the ZIP
     compare_note = reactive.value("")     # CT-R2 N14: "Compare to" fell back to all pairs
     seen = {}                             # the frame the value picker last started from
+    stats_cache = {}                      # L12 SP-2: this session's last statistics result
 
     def _set_data(df, inf, name, data):
         raw.set(df); info.set(inf); source.set((name, data)); load_error.set(""); compare_note.set("")
@@ -1104,7 +1146,8 @@ def server(input, output, session):
                 "show_n": input.show_n(), "show_value": input.show_value(), "frame": input.frame(),
                 "log_y": input.log_y(), "log_drop": input.log_drop(), "title": input.title(),
                 "ylabel": input.ylabel(), "width": input.width(), "height": input.height(),
-                "place_key": input.place_key(), "detect": _detect()}
+                "place_key": input.place_key(), "detect": _detect(),
+                "size_preset": input.size_preset()}
 
     @reactive.calc
     def result():
@@ -1114,7 +1157,7 @@ def server(input, output, session):
             return {"wait": True}
         sel = _sel()
         try:
-            return {"ok": compute(df, sel, info.get()), "sel": sel}
+            return {"ok": compute(df, sel, info.get(), stats_cache), "sel": sel}
         except Stale:
             return {"wait": True}
         except SilentException:
@@ -1302,4 +1345,25 @@ def server(input, output, session):
         yield _zip_all()
 
 
-app = App(app_ui, server, static_assets={"/guide": HERE})   # serves GUIDE.html + its assets at /guide/
+def _guide_dir():
+    """Where GUIDE.html is: beside this file (the repo, an editable install) or in the install
+    prefix's share/plaque_stats (the wheel's data-files) (L12 DOC-D13)."""
+    for d in (HERE, os.path.join(sys.prefix, "share", "plaque_stats")):
+        if os.path.isfile(os.path.join(d, "GUIDE.html")):
+            return d
+    return HERE
+
+
+def _guide_static():
+    """The folder served at /guide/: a private one holding only the guide (it is self-contained).
+    Serving the folder it was found in would publish a whole site-packages folder of an installed
+    app, or this app's own source (L12 DOC-D13)."""
+    d = tempfile.mkdtemp(prefix="plaque_stats_guide_")
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    src = os.path.join(_guide_dir(), "GUIDE.html")
+    if os.path.isfile(src):
+        shutil.copy(src, d)
+    return d
+
+
+app = App(app_ui, server, static_assets={"/guide": _guide_static()})
