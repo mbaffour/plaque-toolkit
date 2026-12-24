@@ -70,3 +70,174 @@ def test_the_key_of_several_plates_merges_rows_in_class_order_with_every_reason(
         "auto-detected (green, solid line); added by hand (blue, solid line); size not used: "
         "split piece too overlapped / outlined at the dark centre only (cyan, dotted line).")
     assert batch_key.run_key(df, ["x.tif"]) is None and batch_key.run_text(None, []) == ""
+
+
+# =========================================================================== item 2: a pool
+class _LastFirst:
+    """Stands in for the process pool: jobs run here, and complete newest first."""
+
+    def __init__(self, log):
+        self.log, self.waiting = log, []
+
+    def submit(self, fn, job):
+        from concurrent.futures import Future
+        f = Future()
+        self.waiting.append((f, fn, job))
+        self.log.append(("submit", job["name"]))
+        return f
+
+    def step(self):
+        f, fn, job = self.waiting.pop()
+        f.set_result(fn(job))
+
+    def shutdown(self, wait=True):
+        self.log.append(("shutdown", wait))
+
+
+def _fake_pool(monkeypatch):
+    import concurrent.futures as cf
+    log, pools = [], []
+
+    def new_pool(n):
+        pools.append(_LastFirst(log))
+        return pools[-1]
+
+    def wait(fs, return_when=None):
+        pools[-1].step()
+        return {f for f in fs if f.done()}, set()
+    monkeypatch.setattr(batch_measure, "_new_pool", new_pool)
+    monkeypatch.setattr(cf, "wait", wait)
+    return log
+
+
+def _four(tmp_path):
+    return _folder(tmp_path, p1__tif=SMALL, p2__tif=SMALL, p3__tif=SMALL, p4__tif=SMALL)
+
+
+def _read(out, name):
+    with open(os.path.join(out, name), "rb") as fh:
+        return fh.read()
+
+
+def test_rows_keep_the_folder_order_and_progress_counts_completions(tmp_path, monkeypatch):
+    folder = _four(tmp_path)
+    one, many = str(tmp_path / "one"), str(tmp_path / "many")
+    batch_measure.batch_measure(folder, out_dir=one, workers=1)
+    _fake_pool(monkeypatch)
+    said = []
+    res = batch_measure.batch_measure(folder, out_dir=many, workers=3, progress=said.append)
+    assert [s.split()[:2] for s in said] == [["1/4", "p3:"], ["2/4", "p4:"], ["3/4", "p2:"], ["4/4", "p1:"]]
+    assert list(res["summary_df"]["image"]) == ["p1.tif", "p2.tif", "p3.tif", "p4.tif"]
+    assert list(res["keys"]) == list(res["summary_df"]["image"])
+    for name in batch_measure.COMBINED_FILES:
+        assert _read(many, name) == _read(one, name)
+    assert batch_measure.run_status(many) is True
+
+
+def test_a_cancel_stops_submitting_and_marks_the_run_incomplete(tmp_path, monkeypatch):
+    folder, out = _four(tmp_path), str(tmp_path / "o")
+    log = _fake_pool(monkeypatch)
+    said = []
+    res = batch_measure.batch_measure(folder, out_dir=out, workers=2, progress=said.append,
+                                      should_cancel=lambda: len(said) >= 1)
+    # two were being measured when the cancel came: both are kept, nothing more is started
+    assert log == [("submit", "p1"), ("submit", "p2"), ("shutdown", True)]
+    assert res["cancelled"] is True and list(res["summary_df"]["image"]) == ["p1.tif", "p2.tif"]
+    assert batch_measure.run_status(out) is False
+    assert not os.path.exists(os.path.join(out, "per_plate.csv"))
+
+
+def test_a_killed_pool_run_shuts_the_pool_and_leaves_nothing_complete(tmp_path, monkeypatch):
+    folder, out = _four(tmp_path), str(tmp_path / "o")
+    log = _fake_pool(monkeypatch)
+
+    def killed(line):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        batch_measure.batch_measure(folder, out_dir=out, workers=2, progress=killed)
+    assert log[-1] == ("shutdown", True)
+    assert batch_measure.run_status(out) is False
+    assert not os.path.exists(os.path.join(out, "per_plate.csv"))
+
+
+@pytest.mark.parametrize("how", ["does not start", "breaks"])
+def test_without_a_working_pool_the_plates_are_measured_one_at_a_time(tmp_path, monkeypatch,
+                                                                       capsys, how):
+    from concurrent.futures import Future
+    from concurrent.futures.process import BrokenProcessPool
+
+    class Broken:
+        def submit(self, fn, job):
+            f = Future()
+            f.set_exception(BrokenProcessPool("a worker died"))
+            return f
+
+        def shutdown(self, wait=True):
+            pass
+
+    def new_pool(n):
+        if how == "breaks":
+            return Broken()
+        raise OSError("no more processes")
+    monkeypatch.setattr(batch_measure, "_new_pool", new_pool)
+    said = []
+    res = batch_measure.batch_measure(_four(tmp_path), out_dir=str(tmp_path / "o"), workers=3,
+                                      progress=said.append)
+    assert res["errors"] == [] and len(res["summary_df"]) == 4
+    assert [s.split()[0] for s in said] == ["1/4", "2/4", "3/4", "4/4"]
+    assert "could not measure plates in parallel" in capsys.readouterr().out
+
+
+def test_the_number_of_processes(monkeypatch):
+    monkeypatch.setattr(os, "cpu_count", lambda: 11)
+    n = batch_measure.pool_workers
+    assert [n(None, 17, "current"), n(None, 2, "current"), n(None, 0, "current"),
+            n(8, 17, "published"), n(1, 17, "current"), n(None, 17, "precise")] == [4, 2, 1, 8, 1, 1]
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    assert n(None, 17, "current") == 1
+    monkeypatch.setattr(os, "cpu_count", lambda: 11)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert n(4, 17, "current") == 1                       # a new process would reopen the app
+
+
+def test_spawned_workers_write_the_same_files_and_error_rows(tmp_path):
+    """The real pool: a broken file, a blank plate and two plates."""
+    folder = _folder(tmp_path, a__tif=SMALL, d__tif=LARGE, c__png=_blank(tmp_path))
+    open(os.path.join(folder, "b.png"), "w").write("x")
+    one, many = str(tmp_path / "one"), str(tmp_path / "many")
+    r1 = batch_measure.batch_measure(folder, out_dir=one, workers=1, scale="auto", crops=True,
+                                     key_on_figure=True)
+    said = []
+    r2 = batch_measure.batch_measure(folder, out_dir=many, workers=3, scale="auto", crops=True,
+                                     key_on_figure=True, progress=said.append)
+    assert sorted(s.split()[0] for s in said) == ["1/4", "2/4", "3/4", "4/4"]
+    assert r2["errors"] == r1["errors"] and [e["image"] for e in r2["errors"]] == ["b.png"]
+    assert r2["keys"] == r1["keys"] and sorted(r2["keys"]) == ["a.tif", "d.tif"]
+
+    def files(d):
+        return sorted(os.path.relpath(os.path.join(r, f), d) for r, _s, fs in os.walk(d)
+                      for f in fs if f != "run_metadata.json")
+    assert files(many) == files(one)
+    for name in files(one):
+        assert _read(many, name) == _read(one, name), name
+
+
+def test_an_unguarded_script_still_gets_one_correct_run(tmp_path):
+    """spawn re-imports the main script: without a __main__ guard the workers must not run the
+    batch again; the parent finishes it one plate at a time."""
+    import json
+    import subprocess
+    folder, out = _folder(tmp_path, a__tif=SMALL, b__tif=SMALL), str(tmp_path / "o")
+    script = tmp_path / "unguarded.py"
+    script.write_text("import sys\nsys.path.insert(0, %r)\nfrom app import batch_measure\n"
+                      "res = batch_measure.batch_measure(%r, out_dir=%r, workers=2)\n"
+                      "print('plates', len(res['summary_df']), len(res['errors']))\n"
+                      % (ROOT, folder, out))
+    p = subprocess.run([sys.executable, "-B", str(script)], capture_output=True, text=True,
+                       timeout=600, stdin=subprocess.DEVNULL)
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.count("plates 2 0") == 1
+    assert "could not measure plates in parallel" in p.stdout
+    with open(os.path.join(out, "run_metadata.json")) as fh:
+        meta = json.load(fh)
+    assert meta["complete"] is True and not meta["previous_runs"]        # one run only
