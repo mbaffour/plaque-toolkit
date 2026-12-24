@@ -50,7 +50,7 @@ iPhone/HEIC support, overlap (watershed) segmentation, and quality control — a
 **`Output\PlaqueToolkitFullSetup.exe`**), double‑click the built **`dist\PlaqueToolkit.exe`**, or run the
 app from source with **`Plaque Toolkit.bat`** (see [INSTALL.md](INSTALL.md)). One window does it all:
 - **Measure tab** — pick the **engine** (Published / Current / Sensitive / Precise) → open an image →
-  auto‑detect → edit by hand (drag to add, Trace‑click, right‑click remove) → live size + turbidity table →
+  set **Plaque size** → auto‑detect → edit by hand (drag to add, Trace‑click, right‑click remove) → live size + turbidity table →
   scale bar → Save.
 - **Compare turbidity tab** — pick a folder of phages (+ optional blank/flat references) → optical‑density
   turbidity, clarity class, count/PFU titer, per‑phage stats table, and box/histogram figures.
@@ -59,6 +59,13 @@ app from source with **`Plaque Toolkit.bat`** (see [INSTALL.md](INSTALL.md)). On
   t‑test), or a control‑comparison when you use the 2nd factor. Stats treat the **plate** as the
   experimental unit (no pseudoreplication). Save the study, figure, summary and a copy‑paste report.
 - **About tab** — versions and engine/validation notes.
+
+**Plaque size** (Measure, Batch and Compare tabs): **Standard** is the default and does not find
+plaques under about 2.5 mm; **Small (< ~2.5 mm)** is for plates of small plaques and outlines large or
+haloed plaques at their dark centre only; **Auto (both scales)** merges both passes and is
+provisional. Published offers Standard and Small; Precise ignores the choice. Details:
+[ENGINES.md](ENGINES.md).
+**Do not mix Small and Standard sizes in one dataset.** Small outlines run systematically smaller than Standard outlines of the same plaque: a reviewer measured per-plate median differences of 9–17 % on the bundled small-plaque plates and 25–51 % on the bundled haloed plates.
 
 iPhone **HEIC works directly**. (Rebuilding the installers is covered in
 [DEVELOPER.md](DEVELOPER.md).)
@@ -86,7 +93,7 @@ GitHub and inside the app's own **Help → User guide** viewer.
 
 ### Step 1 — Open the app; you land on the Measure tab
 Drag a plaque photo onto the drop‑zone (or click **Open image…**), set the **Dish** size
-(85 mm = agar base, 100 mm = lid), and pick an **Engine** — **Precise** is the best all‑round
+(85 mm = agar base, 100 mm = lid), pick an **Engine** and a **Plaque size** — **Precise** is the best all‑round
 detector. The toolbar wraps to fit your window, so every control stays reachable.
 
 ![The Measure tab before an image is loaded](atlas_img/measure_empty.png)

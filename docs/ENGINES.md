@@ -227,6 +227,8 @@ The Measure, Batch and Compare tabs share one **Plaque size** choice for Current
   are counted but left out of every size summary. Treat Auto sizes as provisional: see
   CHANGELOG → "Known limits of Auto".
 
+**Do not mix Small and Standard sizes in one dataset.** Small outlines run systematically smaller than Standard outlines of the same plaque: a reviewer measured per-plate median differences of 9–17 % on the bundled small-plaque plates and 25–51 % on the bundled haloed plates. Pick one choice for every plate you compare.
+
 **Published** offers only Standard (its default) and Small, and its Small is the CLI's
 `--published -small`. Precise has its own fixed detection and ignores the choice. Say which
 engine and plaque size you used when you report a run: the app's `run_metadata.json` records

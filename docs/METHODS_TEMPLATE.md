@@ -101,7 +101,7 @@ interactive **review/correction editor** (add, erase, re-trace, and split touchi
 watershed) so every reported plaque is verified or corrected **by eye**; and **(iv)** spatial
 calibration through a **Set-plate** tool (three points on the agar rim plus its measured diameter) or
 an in-frame ruler. Reported plaques are numbered 1..N from the top of the image. `[STATE the exact
-version/commit and which detection mode you used, and apply the same mode to every compared group.]`
+version/commit, which detection mode you used and, except for Precise, the Plaque size (Standard, Small or Auto); apply the same mode and size to every compared group.]`
 See [CREDITS_AND_LINEAGE.md](CREDITS_AND_LINEAGE.md) for the full component lineage and licences.
 
 ---

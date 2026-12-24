@@ -18,7 +18,9 @@ fully-referenced version is in [PAPER_METHODS.md](PAPER_METHODS.md); the pipelin
 > deep‑learning (YOLO‑segmentation) detector and an optional plaque‑versus‑texture classifier — and
 > every plate was then visually inspected, with missed or merged plaques corrected manually and
 > touching/overlapping plaques excluded from size analysis. For each plaque the software reports the
-> area and the area‑equivalent diameter, *d* = 2·√(*A*/π).
+> area and the area‑equivalent diameter, *d* = 2·√(*A*/π). `[If you used Published, Current or
+> Sensitive instead of Precise, name it here and state the Plaque size: Standard, Small or Auto; use one
+> choice for all compared plates.]`
 >
 > **Local validation of the Precise engine.** Because the Precise engine is an in‑house extension
 > rather than an independently peer‑reviewed method, we validated it locally against manual

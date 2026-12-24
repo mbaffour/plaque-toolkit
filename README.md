@@ -79,6 +79,15 @@ top-lit iPhone plates: [**docs/ENGINES.md**](docs/ENGINES.md).
 
 ---
 
+### Plaque size
+
+Current and Sensitive offer **Standard** (the default), **Small (< ~2.5 mm)** and **Auto (both
+scales)**; Published offers Standard and Small; Precise has its own fixed detection. Standard does not
+find plaques under about 2.5 mm. Small outlines run smaller than Standard ones on the same plaque, so
+do not mix the two in one dataset. See [docs/ENGINES.md](docs/ENGINES.md).
+
+---
+
 ## Documentation map
 
 **→ [docs/README.md](docs/README.md) is the full, categorized documentation index — start there.** The

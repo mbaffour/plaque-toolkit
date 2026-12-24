@@ -151,3 +151,16 @@ def test_d3_the_engine_follows_that_rule():
         sys.path.remove(os.path.join(ROOT, "plaque_stats"))
     assert (spread["parametric_used"], spread["test"]) == (True, "Welch ANOVA")
     assert (skewed["parametric_used"], skewed["test"]) == (False, "Kruskal–Wallis")
+
+
+def test_d4_plaque_size_choices_and_default_are_documented():
+    assert 'DEFAULT_PLAQUE_SIZE = "standard"' in _read("app/engine_api.py")
+    labels = re.search(r"SCALE_LABELS = \(.*?\)\)\n", _read("plaque_gui.py"), re.S).group(0)
+    for label in ("Auto (both scales)", "Standard", "Small (< ~2.5 mm)"):
+        assert label in labels
+        for rel in ("README.md", "docs/USER_GUIDE.md"):
+            assert label in _plain(rel), (rel, label)
+    for rel in ("docs/ENGINES.md", "docs/USER_GUIDE.md"):
+        assert "Do not mix Small and Standard sizes in one dataset" in _plain(rel), rel
+    for rel in ("docs/PAPER_METHODS.md", "docs/METHODS_TEMPLATE.md", "docs/MANUSCRIPT_METHODS_AND_AI.md"):
+        assert "Plaque size" in _read(rel) and "Small or Auto" in _plain(rel), rel
