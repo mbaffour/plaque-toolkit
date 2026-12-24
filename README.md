@@ -165,8 +165,11 @@ markers, the outline colour when it differs. Edit it freely; it is a starting po
   *Place key on figure* and the text starter with *Copy*.
 * **`measure_samples.py` and `plot_sensitive_violin.py`:** every picture gets
   `<picture>_legend_key.*` and `<picture>_legend_text.txt`; `--key-on-figure` also draws the key on it.
-* **`make_figure.py`:** `--legend-key` writes `<out>_legend_key.(png|pdf|svg)` +
-  `<out>_legend_text.txt`; `--key-on-figure` draws it on the figure.
+* **`make_figure.py`:** always writes `<out>_legend_key.(png|pdf|svg)` +
+  `<out>_legend_text.txt` (`--legend-key` is still accepted and no longer needed);
+  `--key-on-figure` draws it on the figure.
+* **`plaque_gui.py` (click editor) and the Precise engine's own overlay:** every saved picture
+  gets its key and legend text; the click editor has `--key-on-figure`.
 
 SVG and PDF keys keep the names as real text (editable in Illustrator/Inkscape). Figures
 that colour nothing by sample, group or class (tables, for example) have no key.

@@ -466,12 +466,13 @@ its ending.
 | `python -m app.batch_measure` | `out_<name>_legend_key.*`, `out_<name>_legend_text.txt` | off; there is no switch |
 | `measure_samples.py` | `<picture>_legend_key.*`, `<picture>_legend_text.txt` for the normal, sensitive and dish-check pictures | off; `--key-on-figure` turns it on |
 | `plot_sensitive_violin.py` | `<figure>_legend_key.png`, `<figure>_legend_text.txt` | off; `--key-on-figure` turns it on |
-| `make_figure.py` | `<out>_legend_key.(png\|pdf\|svg)`, `<out>_legend_text.txt`, only with `--legend-key` | off; `--key-on-figure` turns it on |
+| `make_figure.py` | `<out>_legend_key.(png\|pdf\|svg)`, `<out>_legend_text.txt` (always; `--legend-key` is still accepted and no longer needed) | off; `--key-on-figure` turns it on |
+| `plaque_gui.py` (click editor, `--selftest`) | `out_<name>_legend_key.*`, `out_<name>_legend_text.txt` on every save | off; `--key-on-figure` turns it on |
+| Precise engine's own overlay | `precise_overlay_<name>_legend_key.jpg` (+ `.png`), `precise_overlay_<name>_legend_text.txt` | off; there is no switch |
 | `plaque_stats.py` | `<figure>_legend_key.*`, `<figure>_legend_text.txt` (`--no-legend-key` skips them) | on; `--no-legend` turns it off |
 | `agreement.py` | `<figure>_legend_key.*`, `<figure>_legend_text.txt` (`--no-legend-key` skips them) | on; `--no-key` turns it off |
 
-The click editor (`plaque_gui.py`) saves its annotated image without a legend key. Use the desktop
-app's **Measure** tab when you need one.
+Every key lists only what is drawn on that picture, in the colours and line types drawn.
 
 ---
 

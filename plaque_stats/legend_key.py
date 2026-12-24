@@ -98,6 +98,9 @@ SHIPPED_COLOUR_WORDS = {
     # plot_sensitive_violin.py: the single-plaque dots and the median bar are two very dark
     # blues that the nearest-name search called "dark grey" and "black" (L12 docs4)
     "#11335A": "navy", "#10243A": "dark navy",
+    # the Precise engine's own overlay (precise/combine.py): its green and blue circles, which the
+    # nearest-name search called "yellow-green" and "dark blue" (L12 keys5)
+    "#00DC00": "green", "#0000FF": "blue",
     # plate palette (plaque_stats.REP_PALETTE)
     "#4C6E9C": "steel blue", "#E0A458": "light orange", "#6AAA64": "green", "#B65C5C": "muted red",
     "#8A78B0": "purple", "#4FA3A5": "teal", "#C77CB5": "pink", "#9A8C6B": "olive brown",

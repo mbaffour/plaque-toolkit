@@ -149,6 +149,13 @@ One drawn value does: the R app's bar and whisker under "per plaque" (next secti
   other plates in a second column under no heading. Each section now stays under its heading
   (a section longer than a column goes on in the next one, one row down); entries, order and
   look are unchanged, and a one-column key is as before.
+* The last three pictures without a key have one by default: a save from the `plaque_gui.py`
+  click editor (and `--selftest`) writes `out_<name>_legend_key.*` and the legend text, with
+  `--key-on-figure` to place it; the Precise engine's `precise_overlay_<name>.jpg` gets
+  `precise_overlay_<name>_legend_key.jpg` (+ `.png`) and its legend text, listing only the
+  circles on that picture; `make_figure.py` writes its key and text always (`--legend-key` is
+  accepted and no longer needed). Pictures, CSVs and JSON are byte-identical to before (54
+  files compared).
 * Found by the documentation verifier: `measure_samples.py` (its normal, sensitive and
   dish-check pictures) and `plot_sensitive_violin.py` had no key. Each picture now gets
   `<picture>_legend_key.<its format>` (+ `.png`) and `<picture>_legend_text.txt`, and
@@ -419,9 +426,10 @@ One drawn value does: the R app's bar and whisker under "per plaque" (next secti
 * With coloured violins the R app draws plates as grey circles and squares where Python draws
   coloured circles; without a plate column R draws a box where Python draws a bar (R's own
   sentence says so).
-* Three pictures still come without a legend key unless asked: a save from the `plaque_gui.py`
-  click editor, the Precise engine's own `precise_overlay_*.jpg`, and `make_figure.py`
-  without `--legend-key` (being added).
+* The Precise engine's own overlay has its key and legend text but no "place key on figure"
+  switch (it would have to be passed through `precise/run_precise.py` and `pipeline.py`), and
+  its key was checked with made-up detections only: no real Precise run was possible on the
+  machine used (no torch).
 * `README.md` calls Precise in-house and not validated; `docs/VALIDATION_RESULTS.md` says it is
   "validated here, on these plates". Which sentence stands is the owner's call.
 * With fonts wider than macOS's (seen on the Linux test machines) the editor's toolbar needs

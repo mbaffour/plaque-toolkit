@@ -259,6 +259,8 @@ def _own_names(name, path):
     ours = ["data-green-%s.csv" % name, "out_%s_legend_text.txt" % name,
             "%s_plate.tif" % name, "%s_plate.fiji.txt" % name,
             "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem,
+            "precise_overlay_%s_legend_key.jpg" % stem, "precise_overlay_%s_legend_key.png" % stem,
+            "precise_overlay_%s_legend_text.txt" % stem,
             # the two-environment Precise route also leaves its in-between files here
             "%s_pst.json" % stem, "plaqseg_%s.csv" % stem, "plaqseg_overlay_%s.jpg" % stem]
     ours += [pattern % (name, ext) for ext in IMAGE_EXTS
