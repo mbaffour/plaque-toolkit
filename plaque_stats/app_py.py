@@ -395,6 +395,9 @@ def build_opts(sel, n_colours):
                 legend=bool(sel["place_key"]),
                 detect=sel.get("detect"),
                 title=literal_text(sel["title"]) or None, ylabel=literal_text(sel["ylabel"]) or None)
+    preset = ps.SIZE_PRESETS.get(sel.get("size_preset"))
+    if preset:                               # L12 UXA-2: width, height and the text / line sizes
+        opts.update(width=preset["width"], height=preset["height"], size_scale=preset["size_scale"])
     pal, hint = palette_choice(sel["palette_name"], sel["palette_custom"], n_colours)
     if pal is not None:
         opts["palette"] = pal
@@ -589,6 +592,17 @@ def figure_size_in(fig, png, dpi=300):
 def size_line(size, sel):
     """CT-R2 N6: the size the figure really has, and why when it is not the slider size."""
     w, h = size
+    preset = ps.SIZE_PRESETS.get(sel.get("size_preset"))
+    if preset:                                              # L12 UXA-2: what matters is mm
+        line = "figure: %.0f x %.0f mm (%.1f x %.1f in), %s" % (
+            w * ps.MM_PER_IN, h * ps.MM_PER_IN, w, h, preset["label"])
+        if w * ps.MM_PER_IN > preset["column_mm"] + 0.2:
+            line += (": wider than the column (long labels need room), so it would be scaled down and the "
+                     "text made smaller; shorten the sample names or use the wider preset")
+        elif h > preset["height"] + 0.15:
+            line += (": taller than the preset (%s)"
+                     % ("the key is below the plot" if sel["place_key"] else "long labels or notes need room"))
+        return line
     sw, sh = float(sel["width"]), float(sel["height"])
     line = "figure: %.1f x %.1f in" % (w, h)
     why = []
@@ -900,8 +914,13 @@ app_ui = ui.page_sidebar(
         ui.input_text("title", "Title", ""),
         ui.input_text("ylabel", "Y-axis label", ""),
         # CT-R3: the engine's default size (the command line's and the desktop's): 8 x 5.2 in
-        ui.input_slider("width", "Width (in)", 4, 16, ps.DEFAULTS["width"], step=0.5),
-        ui.input_slider("height", "Height (in)", 3, 12, ps.DEFAULTS["height"], step=0.2),
+        # L12 UXA-2: journal sizes set width, height and text / line sizes together
+        ui.input_select("size_preset", "Figure size",
+                        {"custom": "Custom", **{k: v["label"] for k, v in ps.SIZE_PRESETS.items()}}),
+        ui.panel_conditional(
+            "input.size_preset === 'custom'",
+            ui.input_slider("width", "Width (in)", 3, 16, ps.DEFAULTS["width"], step=0.5),
+            ui.input_slider("height", "Height (in)", 3, 12, ps.DEFAULTS["height"], step=0.2)),
         width=330, open="always",
     ),
     ui.tags.style(CSS),
@@ -1127,7 +1146,8 @@ def server(input, output, session):
                 "show_n": input.show_n(), "show_value": input.show_value(), "frame": input.frame(),
                 "log_y": input.log_y(), "log_drop": input.log_drop(), "title": input.title(),
                 "ylabel": input.ylabel(), "width": input.width(), "height": input.height(),
-                "place_key": input.place_key(), "detect": _detect()}
+                "place_key": input.place_key(), "detect": _detect(),
+                "size_preset": input.size_preset()}
 
     @reactive.calc
     def result():

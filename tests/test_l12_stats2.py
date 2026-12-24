@@ -1,6 +1,8 @@
 """L12 lane "stats2": speed with identical outputs (SP-2, SP-5, SP-6), the installed app's guide
 (DOC-D13) and the journal figure-size presets (UXA-2)."""
+import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -79,7 +81,7 @@ COSMETIC = [dict(title="A title"), dict(ylabel="Size"), dict(show_points=False),
             dict(show_value=False), dict(frame=True), dict(width=12.0), dict(height=7.0),
             dict(place_key=False), dict(violin_fill="group"), dict(palette_name="tab10"),
             dict(palette_custom="#112233,#445566,#778899"), dict(brackets="letters"), dict(log_y=True),
-            dict(center="median"), dict(error="sd")]
+            dict(center="median"), dict(error="sd"), dict(size_preset="single"), dict(size_preset="double")]
 STATISTICAL = [dict(unit="plaque"), dict(parametric="nonparametric"), dict(equal_var="no"),
                dict(compare="B"), dict(detect=0.3), dict(value="area_mm2"), dict(order=["C", "B", "A"]),
                dict(order=["A", "B"])]
@@ -294,3 +296,127 @@ def test_docd13_the_guide_is_served_and_nothing_else_of_its_folder(tmp_path, lay
     finally:
         proc.terminate()
         proc.wait(timeout=30)
+
+
+# ------------------------------------------------------------------------- UXA-2
+def _svg_font_sizes(svg):
+    sizes = [float(x) for x in re.findall(r"font(?:-size)?:\s*(?:[a-z0-9 ]*?\s)?([\d.]+)px", svg)]
+    assert len(sizes) > 5
+    return sizes
+
+
+def _preset_cases():
+    ex = A.read_upload(EXAMPLE)[0]
+    long12 = _frame(groups=["MG1655 + phage variant %02d (long name for test)" % i for i in range(12)],
+                    plates=3)
+    return {"example": (ex, {}), "long": (long12, dict(palette_name="okabe", violin_fill="group")),
+            "grouped": (_frame(host=True), dict(subgroup="host", control="K12", title="Two hosts"))}
+
+
+@pytest.mark.parametrize("preset,column_mm", [("single", 85), ("double", 174)])
+@pytest.mark.parametrize("case", ["example", "long", "grouped"])
+def test_uxa2_a_preset_figure_fits_the_column_with_6_pt_text_and_its_key(case, preset, column_mm):
+    df, kw = _preset_cases()[case]
+    a = A.compute(df, _sel(df, size_preset=preset, **kw))
+    fig = A.make_figure(a)
+    try:
+        w, h = A.figure_size_in(fig, A.fig_bytes(fig, "png"))
+        assert 0.94 * column_mm <= w * 25.4 <= column_mm + 0.2, (w * 25.4, h * 25.4)
+        assert min(_svg_font_sizes(A.fig_bytes(fig, "svg").decode())) >= 6.0
+        key = A.legend_key.from_figure(fig)
+        assert 6.0 <= key["fontsize"] < 9.0
+        legend = fig.axes[0].get_legend()                       # the placed key: same font and names
+        assert {t.get_fontsize() for t in legend.get_texts()} == {key["fontsize"]}
+        alone = A.legend_key.key_figure(key).legends[0]
+        assert [t.get_text() for t in alone.get_texts()] == [t.get_text() for t in legend.get_texts()]
+        assert {t.get_fontsize() for t in alone.get_texts()} == {key["fontsize"]}
+    finally:
+        plt.close(fig)
+
+
+def test_uxa2_custom_is_the_default_figure_unchanged(monkeypatch):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
+    monkeypatch.setitem(matplotlib.rcParams, "svg.hashsalt", "x")
+    df = A.read_upload(EXAMPLE)[0]
+    out = []
+    for kw in ({}, dict(size_preset="custom")):
+        a = A.compute(df, _sel(df, **kw))
+        assert "size_scale" not in a["opts"]
+        fig = A.make_figure(a)
+        out.append(re.sub(rb"<dc:date>.*?</dc:date>", b"", A.fig_bytes(fig, "svg")))
+        plt.close(fig)
+    assert out[0] == out[1]
+    assert sorted(set(_svg_font_sizes(out[0].decode()))) == [9.0, 9.5, 11.0, 13.0]
+    assert "size_scale" not in ps.DEFAULTS
+
+
+def test_uxa2_the_preset_wins_over_the_sliders_and_the_size_line_says_mm():
+    df = _frame()
+    sel = _sel(df, size_preset="single", width=12.0, height=9.0)
+    opts = A.build_opts(sel, 3)[0]
+    assert opts["width"] * 25.4 == pytest.approx(83) and opts["height"] * 25.4 == pytest.approx(80)
+    line = A.size_line((84 / 25.4, 81 / 25.4), sel)
+    assert line == "figure: 84 x 81 mm (3.3 x 3.2 in), Single column (85 mm)"
+    assert "wider than the column" in A.size_line((95 / 25.4, 81 / 25.4), sel)
+    assert "the key is below the plot" in A.size_line((84 / 25.4, 200 / 25.4), sel)
+    html = str(A.app_ui)
+    assert "Single column (85 mm)" in html and "Double column (174 mm)" in html
+
+
+def test_uxa2_the_engine_and_the_command_line_take_an_85_mm_width(tmp_path):
+    out = tmp_path / "o"
+    ps.main([EXAMPLE, "--value", "diameter_mm", "--width", "3.35", "--height", "3.0", "--out", str(out)])
+    from PIL import Image
+    assert Image.open(str(out / "violin_diameter_mm.png")).size[0] / 300.0 < 3.5
+
+
+def _r_eval(code):
+    """Source app.R (cwd = plaque_stats/, nothing written there), run `code`, return its JSON."""
+    exe = shutil.which("Rscript")
+    if not exe:
+        pytest.skip("R not installed")
+    pre = ('Sys.setenv(CFU_PAPER_STYLE = file.path(tempdir(), "no_paper_style.json")); '
+           'suppressMessages(suppressWarnings(source("app.R", chdir = TRUE)))\n'
+           'library(shiny)\napp <- shinyApp(ui, server)\n')
+    r = subprocess.run([exe, "-e", "for (x in parse(file('stdin'))) eval(x, globalenv())"],
+                       input=pre + code, cwd=STATS, capture_output=True, text=True, timeout=900)
+    if r.returncode != 0 and "there is no package called" in r.stderr:
+        pytest.skip(r.stderr[-300:])
+    assert r.returncode == 0, r.stderr[-3000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_uxa2_r_presets_size_the_figure_text_and_key_and_custom_is_unchanged():
+    got = _r_eval(
+        'ui_in <- list(group = "group", replicate = "replicate", value = "diameter_mm", order = "", unit = "auto",'
+        ' param = "auto", equal_var = "auto", show_points = TRUE, vfill = "auto", center = "mean", error = "auto",'
+        ' show_n = TRUE, frame = FALSE, show_sig = TRUE, annotate = "auto", log_y = FALSE, title = "", ylab = "",'
+        ' xlab = "", palette_name = "", palette = "", width = 8, height = 5.2, dpi = 300, place_key = TRUE,'
+        ' font_family = "sans", font_family_custom = "", base_size = 14, axis_color = "#33413c",'
+        ' axis_line_width = 0.6)\n'
+        'out <- list()\n'
+        'svg_of <- function(p, fs) { f <- tempfile(fileext = ".svg")\n'
+        '  suppressWarnings(ggplot2::ggsave(f, p, width = fs$w, height = fs$h, device = svglite::svglite))\n'
+        '  paste(readLines(f), collapse = "\\n") }\n'
+        'testServer(app, {\n'
+        '  raw(read_plaque_table("example_data_wide.csv")$df); do.call(session$setInputs, ui_in)\n'
+        '  before <- svg_of(build_plot(), fig_out())\n'
+        '  session$setInputs(size_preset = "custom")\n'
+        '  out$custom_same <<- identical(before, svg_of(build_plot(), fig_out()))\n'
+        '  for (p in c("single", "double")) {\n'
+        '    session$setInputs(size_preset = p)\n'
+        '    f <- file.path(tempdir(), p); write_key_files(key(), f, 300, look()$base_size, look()$family, msc = look()$msc)\n'
+        '    out[[p]] <<- list(w = fig_out()$w, base = look()$base_size, n_pt = n_plan()$pt, svg = svg_of(build_plot(), fig_out()),\n'
+        '                      key = paste(readLines(paste0(f, "_legend_key.svg")), collapse = "\\n"), where = key_place()$where)\n'
+        '  }\n'
+        '})\n'
+        'cat(jsonlite::toJSON(out, auto_unbox = TRUE, digits = NA), "\\n")\n')
+    assert got["custom_same"] is True
+    for name, mm, base in (("single", 85, 9), ("double", 174, 10)):
+        g = got[name]
+        assert g["w"] * 25.4 == pytest.approx(mm) and g["base"] == base and g["n_pt"] >= 6
+        for svg in (g["svg"], g["key"]):
+            sizes = [float(x) for x in re.findall(r"font-size: ([\d.]+)px", svg)]
+            assert sizes and min(sizes) >= 6.0, (name, sorted(set(sizes)))
+        assert "%.2fpx" % (0.8 * base) in g["key"]           # the key in the figure's font size
+        assert g["where"] in ("beside", "below")

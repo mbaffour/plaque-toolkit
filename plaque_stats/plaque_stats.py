@@ -1872,16 +1872,67 @@ def figure_sentence(opts, have_rep, n_units=None, grouped=False):
     return " ".join(bits)
 
 
+# ---- journal figure sizes (L12 UXA-2) ------------------------------------------------------
+# A preset sets width, height AND the text / line / marker sizes together (`size_scale`): the figure
+# is drawn at its final printed size, so a point here is a point on the page. No text goes below
+# MIN_PT. (The single column is drawn at 83 mm: the saved file adds its margin and must still fit
+# in 85 mm.) `size_scale` is deliberately not in DEFAULTS: without it every size below is the plain
+# number, and the default figure and run_config.json are unchanged.
+MM_PER_IN = 25.4
+MIN_PT, MIN_LINE_PT = 6.0, 0.5
+SIZE_PRESETS = {
+    "single": {"label": "Single column (85 mm)", "column_mm": 85, "width": 83 / MM_PER_IN, "height": 80 / MM_PER_IN,
+               "size_scale": 0.65},
+    "double": {"label": "Double column (174 mm)", "column_mm": 174, "width": 174 / MM_PER_IN, "height": 115 / MM_PER_IN,
+               "size_scale": 0.75},
+}
+
+
+def _pt(opts, size):
+    """A font size in points under the size preset in `opts` (unchanged without one)."""
+    k = opts.get("size_scale")
+    return size if not k else max(MIN_PT, size * k)
+
+
+def _lw(opts, width):
+    k = opts.get("size_scale")
+    return width if not k else max(MIN_LINE_PT, width * k)
+
+
+def _area(opts, area):
+    """A scatter marker size (points squared)."""
+    k = opts.get("size_scale")
+    return area if not k else area * k * k
+
+
+def _sized_key(key, opts):
+    """The key follows the figure's font and mark sizes -- the one dict the embedded and the
+    stand-alone key are both drawn from."""
+    k = opts.get("size_scale")
+    if not k:
+        return key
+    key["fontsize"] = _pt(opts, key["fontsize"])
+    key["title_fontsize"] = _pt(opts, key["title_fontsize"])
+    for e in key["entries"]:
+        e["size"] = e["size"] * k
+        if e.get("linewidth") is not None:
+            e["linewidth"] = _lw(opts, e["linewidth"])
+        if e.get("extra_marker"):
+            e["extra_marker"]["size"] = e["extra_marker"]["size"] * k
+    return key
+
+
 def _style_axes(ax, opts):
     """Journal-style axes: left+bottom spines by default, or a full frame/box when frame=True."""
     frame = bool(opts.get("frame"))
     for s in ("top", "right"):
         ax.spines[s].set_visible(frame)
     for s in ax.spines.values():
-        s.set_linewidth(0.9); s.set_color("#33413c")
-    ax.tick_params(width=0.9, color="#33413c", length=4, labelsize=11)
+        s.set_linewidth(_lw(opts, 0.9)); s.set_color("#33413c")
+    ax.tick_params(width=_lw(opts, 0.9), color="#33413c", length=4 * (opts.get("size_scale") or 1),
+                   labelsize=_pt(opts, 11))
     if opts.get("theme") == "grid":
-        ax.yaxis.grid(True, color="#ececec", lw=0.8); ax.set_axisbelow(True)
+        ax.yaxis.grid(True, color="#ececec", lw=_lw(opts, 0.8)); ax.set_axisbelow(True)
 
 
 # ---- layout helpers shared by both figures -------------------------------------------------
@@ -2078,7 +2129,7 @@ def _wrap_title(fig, ax, opts):
     if not title:
         return
     import textwrap
-    kw = dict(fontsize=14, fontweight="bold")
+    kw = dict(fontsize=_pt(opts, 14), fontweight="bold")
     txt = _lk.safe_text(str(title))
     aw, _ = _axes_in(fig, ax)
     w, _h = _text_in(fig, txt, **kw)
@@ -2088,7 +2139,7 @@ def _wrap_title(fig, ax, opts):
     ax.set_title(txt, loc="left", pad=8, **kw)
 
 
-def _caption(fig, bits):
+def _caption(fig, bits, opts=None):
     """One small caption line under the axes (log-axis notes, what n and N are)."""
     bits = [b for b in bits if b]
     if not bits:
@@ -2098,8 +2149,9 @@ def _caption(fig, bits):
     # CT-R2 group 8 a: wrapped to the MEASURED width of the figure as it is now (after any growth
     # for a key below), not to a character estimate that long names overran
     avail = 0.97 * fig.get_size_inches()[0]
-    kw = dict(fontsize=7.5, style="italic")
-    per = max(20, int(fig.get_size_inches()[0] * 72 / (7.5 * 0.52)))
+    fs = _pt(opts or {}, 7.5)
+    kw = dict(fontsize=fs, style="italic")
+    per = max(20, int(fig.get_size_inches()[0] * 72 / (fs * 0.52)))
     lines = textwrap.wrap(txt, per) or [txt]
     while per > 20 and max(_text_in(fig, ln, **kw)[0] for ln in lines) > avail:
         per -= 3
@@ -2256,23 +2308,25 @@ def _place_key(fig, ax, key, **kw):
     return leg
 
 
-def _n_label_plan(fig, labels_full, labels_short, slot_in):
+def _n_label_plan(fig, labels_full, labels_short, slot_in, opts=None):
     """Pick the n-label wording and font that fit their slot: the full two-line wording when it
     fits, else the short one ("n=54 / N=3"), shrinking, else staggered on two rows.
     Returns (texts, fontsize, stagger, block height in inches, used_short)."""
-    for fs in (9.5, 8.5, 7.5):
+    opts = opts or {}
+    for fs in [_pt(opts, v) for v in (9.5, 8.5, 7.5)]:
         w, h = max((_text_in(fig, t, fontsize=fs, fontweight="bold") for t in labels_full),
                    key=lambda wh: wh[0])
         if w <= slot_in:
             return labels_full, fs, False, h, False
     short = labels_short or labels_full
-    for fs in (8.5, 7.5, 6.5):
+    for fs in [_pt(opts, v) for v in (8.5, 7.5, 6.5)]:
         w, h = max((_text_in(fig, t, fontsize=fs, fontweight="bold") for t in short),
                    key=lambda wh: wh[0])
         if w <= slot_in:
             return short, fs, False, h, True
-    w, h = max((_text_in(fig, t, fontsize=6.5, fontweight="bold") for t in short), key=lambda wh: wh[0])
-    return short, 6.5, w > slot_in, h, True
+    fs = _pt(opts, 6.5)
+    w, h = max((_text_in(fig, t, fontsize=fs, fontweight="bold") for t in short), key=lambda wh: wh[0])
+    return short, fs, w > slot_in, h, True
 
 
 def _bracket_levels(pairs, order):
@@ -2513,8 +2567,9 @@ def plot_violin(df, order, opts, metric_name, posthoc):
     No boxes — the plate means ARE the summary. Without replicates the bar is the mean ± SEM of
     the plaques (choose --center median --error iqr for a median/IQR bar).
     Runs inside matplotlib.rc_context: the caller's rcParams are left as they were."""
-    with matplotlib.rc_context(_FIG_RC):
-        return _plot_violin(df, list(order), _plot_opts(opts), metric_name, posthoc or {})
+    o = _plot_opts(opts)
+    with matplotlib.rc_context(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])})):
+        return _plot_violin(df, list(order), o, metric_name, posthoc or {})
 
 
 def _plot_violin(df, order, opts, metric_name, posthoc):
@@ -2557,7 +2612,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
                     a_ = min(1.0, 0.22 * afac)
                     b.set_alpha(None); b.set_facecolor(to_rgba(c, a_))
                     b.set_edgecolor(to_rgba(_darken(c), min(1.0, a_ * 3.5))); b.set_hatch(hz)
-            b.set_linewidth(0.9)
+            b.set_linewidth(_lw(opts, 0.9))
             verts = b.get_paths()[0].vertices                 # trim the violin to the data range
             if log_y:
                 verts[:, 1] = 10.0 ** verts[:, 1]
@@ -2566,7 +2621,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
     tops = {}                                             # per sample: top of everything drawn
     # CT-R1 DA-F10: with many samples the value labels ran into the neighbouring violin
     show_val = opts.get("show_value", True) and len(order) <= 8
-    vfs = 9 if len(order) <= 5 else 7.5
+    vfs = _pt(opts, 9 if len(order) <= 5 else 7.5)
     bottoms = []
     for i, g in enumerate(order):
         v = data[i]; x0 = pos[i]; c = gcol[g]
@@ -2583,7 +2638,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
                     if not len(vv):
                         continue
                     jx = x0 + rng.uniform(-opts["jitter"], opts["jitter"], size=len(vv))
-                    ax.scatter(jx, vv, s=opts["point_size"], color=rcol[r], alpha=0.45,
+                    ax.scatter(jx, vv, s=_area(opts, opts["point_size"]), color=rcol[r], alpha=0.45,
                                edgecolor="none", zorder=3, marker=rmark[r])
             gm = rm_draw[rm_draw["group"] == g] if rm_draw is not None else rm.iloc[0:0]
             if log_y:
@@ -2593,16 +2648,16 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
             jx = (x0 + np.linspace(-0.05, 0.05, len(gm))) if len(gm) > 1 else np.array([float(x0)])
             for mk in dict.fromkeys(rmark[r] for r in gm["replicate"]):
                 sel = np.array([rmark[r] == mk for r in gm["replicate"]], bool)
-                ax.scatter(jx[sel], gm["value"].values[sel], s=opts["point_size"] * 5.5,
+                ax.scatter(jx[sel], gm["value"].values[sel], s=_area(opts, opts["point_size"] * 5.5),
                            c=[rcol[r] for r in gm["replicate"][sel]], edgecolor="#12211d",
-                           linewidth=0.9, zorder=6, marker=mk)
+                           linewidth=_lw(opts, 0.9), zorder=6, marker=mk)
             if len(gm):
                 top = max(top, float(gm["value"].max()))
             if ok_bar:
-                ax.plot([x0 - 0.19, x0 + 0.19], [cen, cen], color="#12211d", lw=2.0,
+                ax.plot([x0 - 0.19, x0 + 0.19], [cen, cen], color="#12211d", lw=_lw(opts, 2.0),
                         solid_capstyle="round", zorder=7)
                 if hi > lo:
-                    ax.plot([x0, x0], [lo, hi], color="#12211d", lw=1.1, zorder=7)
+                    ax.plot([x0, x0], [lo, hi], color="#12211d", lw=_lw(opts, 1.1), zorder=7)
                 if show_val:
                     ax.annotate("%.2f" % cen, (x0 + 0.21, cen), fontsize=vfs, fontweight="bold",
                                 va="center", ha="left", color="#12211d", zorder=8,
@@ -2610,11 +2665,11 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
         else:                                             # -------- no replicates: bar on the plaques --------
             if opts["show_points"] and len(v):
                 jx = x0 + rng.uniform(-opts["jitter"], opts["jitter"], size=len(v))
-                ax.scatter(jx, v, s=opts["point_size"], color=c, alpha=0.42, edgecolor="none", zorder=3,
+                ax.scatter(jx, v, s=_area(opts, opts["point_size"]), color=c, alpha=0.42, edgecolor="none", zorder=3,
                            marker=PLATE_MARKERS[cyc[g] % len(PLATE_MARKERS)])
             if ok_bar:
-                ax.plot([x0, x0], [lo, hi], color="#33413c", lw=1.4, zorder=5)
-                ax.plot([x0 - 0.10, x0 + 0.10], [cen, cen], color="#12211d", lw=2.2, zorder=6)
+                ax.plot([x0, x0], [lo, hi], color="#33413c", lw=_lw(opts, 1.4), zorder=5)
+                ax.plot([x0 - 0.10, x0 + 0.10], [cen, cen], color="#12211d", lw=_lw(opts, 2.2), zorder=6)
                 if show_val:
                     ax.annotate("%.2f" % cen, (x0 + 0.12, cen), fontsize=vfs, fontweight="bold",
                                 va="center", ha="left", color="#12211d", zorder=8,
@@ -2627,16 +2682,16 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
 
     ax.set_xticks(pos); ax.set_xticklabels([_lk.safe_text(g) for g in order], fontweight="bold")
     ax.set_xlim(0.4, len(order) + 0.6)
-    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or axis_label(metric_name)), fontsize=13, fontweight="bold")
+    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or axis_label(metric_name)), fontsize=_pt(opts, 13), fontweight="bold")
     if opts["xlabel"]:
-        ax.set_xlabel(_lk.safe_text(opts["xlabel"]), fontsize=13)
+        ax.set_xlabel(_lk.safe_text(opts["xlabel"]), fontsize=_pt(opts, 13))
     if log_y:
         y0, y1 = ax.get_ylim()
         _log_axis(ax, y0, y1)
     _style_axes(ax, opts)
 
     n_units = [cen_tab[g][3] for g in order if g in cen_tab]
-    key = violin_key(order, gcol, rcol, reps, neutral, rm is not None, opts)
+    key = _sized_key(violin_key(order, gcol, rcol, reps, neutral, rm is not None, opts), opts)
     key["note"] = figure_sentence(opts, rm is not None, n_units)
     _lk.attach(fig, key)
     fig.key_placement = "off"
@@ -2681,12 +2736,12 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
         else:
             full = ["n = %s" % _plural(n_all[i], "plaque") for i in range(len(order))]
             short = ["n=%d" % n_all[i] for i in range(len(order))]
-        n_plan = _n_label_plan(fig, full, short, slot_in * 0.85)
+        n_plan = _n_label_plan(fig, full, short, slot_in * 0.85, opts)
 
     if finite_tops and (plan["mode"] != "none" or n_plan):
         y0, _y1 = ax.get_ylim()
         bot_t, top_t = T(y0), T(max(finite_tops))
-        star_fs = 11.0
+        star_fs = _pt(opts, 11.0)
         nlev = 0
         if plan["mode"] == "brackets":
             placed, nlev = _bracket_levels(plan["pairs"], order)
@@ -2699,7 +2754,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
         pitch = star_fs / 72.0 * 1.75
         room = ah - hn - gap - 0.42 * ah              # the data keep at least 42 % of the axes
         if nlev and nlev * pitch > room:
-            star_fs = max(6.0, star_fs * room / (nlev * pitch))
+            star_fs = max(MIN_PT, star_fs * room / (nlev * pitch))
             pitch = max(star_fs / 72.0 * 1.75, 0.0)
             if nlev * pitch > ah * 0.72 - hn - gap:   # absurd bracket counts: squeeze the rows
                 pitch = max(0.03, (ah * 0.72 - hn - gap) / nlev)
@@ -2715,7 +2770,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
                 x1, x2 = pos[i] + 0.06, pos[j] - 0.06
                 yb = base + lv * pitch * u
                 ax.plot([x1, x1, x2, x2], [Ti(yb), Ti(yb + tick), Ti(yb + tick), Ti(yb)],
-                        lw=1.0, color="#33413c")
+                        lw=_lw(opts, 1.0), color="#33413c")
                 ax.text((x1 + x2) / 2, Ti(yb + tick * 1.08),
                         stars(posthoc.get((a, b), posthoc.get((b, a)))),
                         ha="center", va="bottom", fontsize=star_fs)
@@ -2726,7 +2781,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
         elif plan["mode"] == "vsref":                   # CT-R1 S5: one row of stars, no brackets
             for i, g in enumerate(order):
                 if g == plan["ref"]:
-                    ax.text(pos[i], Ti(base), "ref.", ha="center", va="bottom", fontsize=star_fs * 0.8,
+                    ax.text(pos[i], Ti(base), "ref.", ha="center", va="bottom", fontsize=max(MIN_PT, star_fs * 0.8) if opts.get("size_scale") else star_fs * 0.8,
                             style="italic", color="#5b6a65")
                 else:
                     ax.text(pos[i], Ti(base), plan["letters"].get(g) or "n/a", ha="center", va="bottom",
@@ -2747,7 +2802,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
         plan, dict(opts, _posthoc_name=opts.get("_posthoc_name") or getattr(posthoc, "name", None)))
     if log_y:                                     # ticks for the FINAL range (CT-R1 DA-F15)
         _log_axis(ax, *ax.get_ylim())
-    cap = _caption(fig, caption_bits)
+    cap = _caption(fig, caption_bits, opts)
     _layout(fig, cap)
     return fig
 
@@ -3465,8 +3520,9 @@ def plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     plate-mean dots + bar/whisker coloured by subgroup, and a significance star for each non-control
     subgroup vs the control (within its group). Legend marks the control.
     Runs inside matplotlib.rc_context (CT-R1 DA-F18)."""
-    with matplotlib.rc_context(_FIG_RC):
-        return _plot_grouped(df, list(group_order), list(sub_order), control, _plot_opts(opts),
+    o = _plot_opts(opts)
+    with matplotlib.rc_context(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])})):
+        return _plot_grouped(df, list(group_order), list(sub_order), control, o,
                              metric_name, comp if comp is not None else pd.DataFrame())
 
 
@@ -3505,7 +3561,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
             for b in vp["bodies"]:
                 b.set_facecolor("#b9c2bd"); b.set_edgecolor("#6f7b74")
                 b.set_alpha(min(1.0, 0.32 * float(opts.get("violin_alpha", 0.55)) / 0.55))
-                b.set_linewidth(0.8)
+                b.set_linewidth(_lw(opts, 0.8))
                 vv = b.get_paths()[0].vertices
                 if log_y:
                     vv[:, 1] = 10.0 ** vv[:, 1]
@@ -3515,31 +3571,31 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
             if pm is not None:
                 if opts.get("show_points", True):        # faint raw plaques behind the plate means
                     jr = x + rng.uniform(-slot * 0.30, slot * 0.30, size=len(vals))
-                    ax.scatter(jr, vals, s=opts["point_size"] * 0.7, color=c, alpha=0.20,
+                    ax.scatter(jr, vals, s=_area(opts, opts["point_size"] * 0.7), color=c, alpha=0.20,
                                edgecolor="none", zorder=2, marker=smark[s])
                 um = pm[(pm["group"] == g) & (pm["subgroup"] == s)]["value"].values
                 if log_y:
                     um = um[um > 0]
                 jx = (x + np.linspace(-0.03, 0.03, len(um))) if len(um) > 1 else np.array([float(x)])
                 if len(um):
-                    ax.scatter(jx[:len(um)], um, s=opts["point_size"] * 4.0, color=c, edgecolor="#12211d",
-                               linewidth=0.8, zorder=6, marker=smark[s])
+                    ax.scatter(jx[:len(um)], um, s=_area(opts, opts["point_size"] * 4.0), color=c, edgecolor="#12211d",
+                               linewidth=_lw(opts, 0.8), zorder=6, marker=smark[s])
                     top = max(top, float(np.max(um)))
             else:
                 jx = x + rng.uniform(-slot * 0.25, slot * 0.25, size=len(vals))
-                ax.scatter(jx, vals, s=opts["point_size"], color=c, alpha=0.40, edgecolor="none", zorder=3,
+                ax.scatter(jx, vals, s=_area(opts, opts["point_size"]), color=c, alpha=0.40, edgecolor="none", zorder=3,
                            marker=smark[s])
             cen, lo, hi, _n = cen_tab.get((g, s), (float("nan"),) * 4)
             if log_y:
                 lo = lo if lo > 0 else (cen if cen > 0 else float("nan"))
             if cen == cen and (cen > 0 or not log_y):
-                ax.plot([x - slot * 0.34, x + slot * 0.34], [cen, cen], color="#12211d", lw=2.0, zorder=7)
+                ax.plot([x - slot * 0.34, x + slot * 0.34], [cen, cen], color="#12211d", lw=_lw(opts, 2.0), zorder=7)
                 if hi > lo:
-                    ax.plot([x, x], [lo, hi], color="#12211d", lw=1.1, zorder=7)
+                    ax.plot([x, x], [lo, hi], color="#12211d", lw=_lw(opts, 1.1), zorder=7)
                 if opts.get("show_value", True):             # the mean/median value, beside the crossbar
                     ax.annotate("%.2f" % cen, (x + slot * 0.38, cen), ha="left", va="center",
-                                fontsize=7.5, fontweight="bold", color="#12211d", zorder=8,
-                                bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="#cdd6d1", lw=0.6, alpha=0.9))
+                                fontsize=_pt(opts, 7.5), fontweight="bold", color="#12211d", zorder=8,
+                                bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="#cdd6d1", lw=_lw(opts, 0.6), alpha=0.9))
                 if hi == hi:
                     top = max(top, float(hi))
             tops[(g, s)] = top
@@ -3547,17 +3603,17 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     ax.set_xticks(np.arange(1, len(group_order) + 1))
     ax.set_xticklabels([_lk.safe_text(g) for g in group_order], fontweight="bold")
     ax.set_xlim(0.4, len(group_order) + 0.6)
-    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or axis_label(metric_name)), fontsize=13, fontweight="bold")
+    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or axis_label(metric_name)), fontsize=_pt(opts, 13), fontweight="bold")
     if opts.get("xlabel"):
-        ax.set_xlabel(_lk.safe_text(opts["xlabel"]), fontsize=13)
+        ax.set_xlabel(_lk.safe_text(opts["xlabel"]), fontsize=_pt(opts, 13))
     if log_y:
         y0, y1 = ax.get_ylim()
         _log_axis(ax, y0, y1)
     _style_axes(ax, opts)
     # legend key from the SAME subgroup -> colour dict the marks were drawn with
     n_units = [v[3] for v in cen_tab.values()]
-    key = grouped_key(sub_order, control, scol, pm is not None, opts.get("_sublabel") or "subgroup",
-                      smark=smark)
+    key = _sized_key(grouped_key(sub_order, control, scol, pm is not None,
+                                 opts.get("_sublabel") or "subgroup", smark=smark), opts)
     key["note"] = figure_sentence(opts, pm is not None, n_units)
     _lk.attach(fig, key)
     fig.key_placement = "off"
@@ -3578,7 +3634,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     Ti = (lambda t: 10.0 ** t) if log_y else (lambda t: float(t))
     fin = {k: v for k, v in tops.items() if v == v and (v > 0 or not log_y)}
     if not fin:
-        _layout(fig, _caption(fig, caption_bits))
+        _layout(fig, _caption(fig, caption_bits, opts))
         return fig
     n_plan = None
     if opts.get("show_n", True) and cells:
@@ -3588,7 +3644,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
             nn, NN = len(sub), int(sub["replicate"].nunique(dropna=True))
             full.append("n=%d\nN=%d" % (nn, NN) if pm is not None else "n=%d" % nn)
             short.append(full[-1])
-        n_plan = _n_label_plan(fig, full, short, aw / (len(group_order) + 0.2) / K * 0.85)
+        n_plan = _n_label_plan(fig, full, short, aw / (len(group_order) + 0.2) / K * 0.85, opts)
     hn = (n_plan[3] * (2.0 if n_plan[2] else 1.0) + 0.08) if n_plan else 0.0
     brackets = {}
     if opts.get("annotate", "auto") != "none":       # let the desktop's Brackets=None hide them
@@ -3604,13 +3660,13 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
             " Brackets: each %s vs the control %s within its group. Stars: * p < 0.05, ** p < 0.01, "
             "*** p < 0.001, ns = not significant (%s, %s)."
             % (opts.get("_sublabel") or "subgroup", control, " / ".join(map(str, tests)) or "n/a", adj))
-    star_fs, gap = 10.0, 0.08
+    star_fs, gap = _pt(opts, 10.0), 0.08
     pitch = star_fs / 72.0 * 1.75
     nmax = max([len(v) for v in brackets.values()] or [0])
     room = ah * 0.55 - hn - gap
     if nmax and nmax * pitch > room:
         pitch = max(0.12, room / nmax)
-        star_fs = max(6.0, min(star_fs, pitch * 72.0 / 1.75))
+        star_fs = max(MIN_PT, min(star_fs, pitch * 72.0 / 1.75))
     y0, _y1 = ax.get_ylim()
     if log_y:                                     # violins were estimated in log10 units
         lows = [float(v) for v in ddf["value"].values if v > 0]
@@ -3636,7 +3692,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
         for lv, s in enumerate(brackets[g]):
             xs = (gi + 1) + offs[s]
             yb = base + lv * pitch * u
-            ax.plot([xc, xc, xs, xs], [Ti(yb), Ti(yb + tick), Ti(yb + tick), Ti(yb)], lw=1.0, color="#33413c")
+            ax.plot([xc, xc, xs, xs], [Ti(yb), Ti(yb + tick), Ti(yb + tick), Ti(yb)], lw=_lw(opts, 1.0), color="#33413c")
             _pv = pmap[(g, s)]
             ax.text((xc + xs) / 2, Ti(yb + tick * 1.08), stars(_pv) if _pv == _pv else "n/a",
                     ha="center", va="bottom", fontsize=star_fs)
@@ -3651,7 +3707,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
             caption_bits.append("n = plaques, N = plates")
     if log_y:
         _log_axis(ax, *ax.get_ylim())
-    _layout(fig, _caption(fig, caption_bits))
+    _layout(fig, _caption(fig, caption_bits, opts))
     return fig
 
 
