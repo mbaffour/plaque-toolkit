@@ -194,3 +194,37 @@ def test_vcli7_strict_writes_a_clean_folder_and_help_states_the_codes(tmp_path):
     assert r.returncode == 0 and _summary(tmp_path / "out") == [("Plate_1", 1)]
     text = " ".join(_cli("summarize_plates.py", "--help", cwd=tmp_path).stdout.split())
     assert "--strict" in text and "3 --strict refused to write" in text
+
+
+# --------------------------------------------------------------------------- #
+#  V-cli-9: wrong columns / a plate without a CSV.  V-cli-10: the legend text
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("header, metric, has", [
+    ("name,size\na,1\n", "DIAMETER_MM", "name, size"),
+    ("SAMPLE,PLATE,DIAMETER_MM\nWT,p1,1\n", "AREA_MM2", "SAMPLE, PLATE, DIAMETER_MM")])
+def test_vcli9_make_figure_names_the_columns(header, metric, has, tmp_path):
+    (tmp_path / "t.csv").write_text(header)
+    r = _cli("make_figure.py", "--csv", "t.csv", "--metric", metric, cwd=tmp_path)
+    assert r.returncode == 2
+    assert r.stderr.strip() == ("make_figure.py needs the columns SAMPLE, PLATE and %s; t.csv "
+                                "has: %s." % (metric, has))
+
+
+def test_vcli9_summarize_images_without_a_csv_is_one_sentence_exit_1(tmp_path):
+    _run_folder(tmp_path / "out", "Plate_1")
+    (tmp_path / "images").mkdir()
+    for name in ("Plate_1.tif", "Plate_2.tif"):
+        (tmp_path / "images" / name).write_bytes(b"")
+    r = _cli("summarize_plates.py", "-o", "out", "-i", "images", cwd=tmp_path)
+    assert r.returncode == 1
+    assert r.stderr.strip() == ("ERROR: 1 input image(s) have no CSV (see above); summary.csv was "
+                                "written with them marked CSV_FOUND = False.")
+
+
+def test_vcli10_legend_text_describes_the_mark_in_the_key(tmp_path):
+    (tmp_path / "t.csv").write_text(TIDY + "WT,p1,normal,1.0,\nWT,p1,normal,1.2,\n")
+    r = _cli("make_figure.py", "--csv", "t.csv", "--out", "fig", "--legend-key", cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    text = (tmp_path / "fig_legend_text.txt").read_text()
+    assert "WT (orange, filled rectangles with black outline)" in text
+    assert "filled violin" not in text
