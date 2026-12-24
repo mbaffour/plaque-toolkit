@@ -133,6 +133,21 @@ def test_refusal_happens_before_any_loader_runs(entry, tmp_path, monkeypatch):
     assert loaded == []
 
 
+def test_cached_classifier_is_still_checked(tmp_path, monkeypatch):
+    """The app's warm-up fills combine's classifier cache without coming through the pipeline."""
+    from precise import pipeline, weights_check as wc
+    bad = dict(wc.MANIFEST, **{"_research/clf/plaque_clf.pt": "0" * 64})
+    monkeypatch.setattr(wc, "MANIFEST", bad)
+    monkeypatch.setattr(wc, "_VERIFIED", set())
+    monkeypatch.setattr(pipeline.combine, "_CLF_CACHE", ("infer", "model", "meta"))
+    monkeypatch.setattr(pipeline, "_YOLO_CACHE", {})
+    monkeypatch.delenv("PLAQSEG_WEIGHTS", raising=False)
+    with pytest.raises(wc.WeightsError, match="_research/clf/plaque_clf.pt"):
+        pipeline.run_inprocess(os.path.join(ROOT, "app", "resources", "sample.tif"),
+                               out_dir=str(tmp_path / "o"))
+    assert not (tmp_path / "o").exists()
+
+
 # --------------------------------------------------------- SEC-S7 no local paths in records
 @pytest.mark.parametrize("rel,key,name", [
     ("validation/figures/run_config_area.json", "data", "paired_toolkit_vs_fiji.csv"),

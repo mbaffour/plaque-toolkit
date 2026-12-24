@@ -26,6 +26,7 @@ MANIFEST = {
 CLF_WEIGHTS = os.path.join(ROOT, "_research", "clf", "plaque_clf.pt")
 
 _NOTICED = set()
+_VERIFIED = set()           # for verify_once: not rehashed on every plate
 
 
 class WeightsError(RuntimeError):
@@ -76,3 +77,11 @@ def verify(path):
             "again to restore it. To use your own model, save it under another name and point "
             "PLAQSEG_WEIGHTS at it (detector only)." % rel)
     return True
+
+
+def verify_once(path):
+    """verify(), remembering a success. Used where a model may ALREADY be cached from a load
+    that did not come through here (the app's warm-up loads the classifier directly)."""
+    if str(path) not in _VERIFIED:
+        verify(path)
+        _VERIFIED.add(str(path))

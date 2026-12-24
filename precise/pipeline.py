@@ -111,8 +111,8 @@ def run_inprocess(image_path, plate_mm=100, out_dir=None, clf=True, clf_thr=None
     # outside every try, so a refusal reaches the caller
     if weights not in _YOLO_CACHE:
         weights_check.verify(weights)
-    if clf and combine._CLF_CACHE is None:
-        weights_check.verify(weights_check.CLF_WEIGHTS)
+    if clf:
+        weights_check.verify_once(weights_check.CLF_WEIGHTS)
     # Inference size must match what the checkpoint was trained at: the shipped weights were
     # tuned at 1280; a checkpoint fine-tuned at 640 lost 80 % of its recall when run at 1280
     # (validation/benchmarks/vacvplaque_benchmark.md). PLAQSEG_IMGSZ overrides; otherwise the
