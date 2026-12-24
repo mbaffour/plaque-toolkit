@@ -21,7 +21,10 @@ or
     python app/batch_measure.py FOLDER ...
 """
 
+import contextlib
+import math
 import os
+import signal
 import sys
 
 # Image extensions we attempt to load (lower-case, with leading dot).
@@ -232,11 +235,72 @@ class OutputFolderError(OSError):
     """The results cannot be written to the output folder; str() is the message for the user."""
 
 
-def check_output_folder(out_dir):
+# ---- links (L12 V-security-1) ---------------------------------------------------------- #
+# A symbolic link in the output folder sends a write, rename or delete somewhere else, so a run
+# that would meet one is refused before anything is written. The output folder itself may be a
+# link: it is the folder the user chose, and the run writes into what it leads to. Every path Batch
+# writes is either in this list, inside a folder that is checked, or a temporary one made new by
+# tempfile.
+def _is_outside(path, root):
+    real, root = os.path.realpath(path), os.path.realpath(root)
+    return real != root and not real.startswith(os.path.join(root, ""))
+
+
+def _refuse_link(path, out_dir):
+    if os.path.islink(path) or (os.path.lexists(path) and _is_outside(path, out_dir)):
+        raise OutputFolderError(
+            "Results cannot be saved: %s is a link that leads somewhere else, so nothing was "
+            "written; remove the link or choose another output folder." % path)
+
+
+def _own_names(name, path):
+    """Lower-case names of the files Batch (or its engine) writes for one image."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    ours = ["data-green-%s.csv" % name, "out_%s_legend_text.txt" % name,
+            "%s_plate.tif" % name, "%s_plate.fiji.txt" % name,
+            "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem,
+            # the two-environment Precise route also leaves its in-between files here
+            "%s_pst.json" % stem, "plaqseg_%s.csv" % stem, "plaqseg_overlay_%s.jpg" % stem]
+    ours += [pattern % (name, ext) for ext in IMAGE_EXTS
+             for pattern in ("out_%s%s", "out_%s_legend_key%s")]
+    return {f.lower() for f in ours}
+
+
+def check_links(out_dir, plates=()):
+    """Raise OutputFolderError when, inside ``out_dir``, a file Batch writes, one of the
+    per-plate folders of ``plates`` [(name, image file)] or a file Batch writes there is a link."""
+    for f in COMBINED_FILES + ("run_metadata.json",):
+        for n in (f, "stale_" + f):
+            path = os.path.join(out_dir, n)
+            _refuse_link(path, out_dir)
+            if os.path.isdir(path):     # an older version left one for an image of that name
+                raise OutputFolderError(
+                    "Results cannot be saved: %s is a folder, and Batch writes a file of that "
+                    "name; rename or remove it, or choose another output folder." % path)
+    for name, path in plates:
+        perimg = os.path.join(out_dir, name)
+        _refuse_link(perimg, out_dir)
+        ours = _own_names(name, path)
+        try:
+            there = os.listdir(perimg)
+        except OSError:                          # not there (yet): nothing to follow
+            there = list(ours)
+        for f in there:
+            low = f.lower()                      # an image may itself be named stale_...
+            if low in ours or (low.startswith("stale_") and low[6:] in ours):
+                _refuse_link(os.path.join(perimg, f), out_dir)
+
+
+def check_output_folder(out_dir, folder=None):
     """Create ``out_dir`` if needed and prove a file can be written in it, BEFORE anything is
-    measured (L12 ROB-F13). Raises OutputFolderError with one plain sentence."""
+    measured (L12 ROB-F13). No link may lead out of it (check_links); with ``folder``, the
+    per-plate folders of that folder's images are looked at too. Raises OutputFolderError with
+    one plain sentence."""
     import errno
     import tempfile
+    images = find_images(folder) if folder else []
+    check_links(out_dir, [(n, p) for p, n in output_names(images).items()]
+                + _previous_plates(out_dir))
     try:
         os.makedirs(out_dir, exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix=".tmp_write_", dir=out_dir):
@@ -253,14 +317,28 @@ def check_output_folder(out_dir):
 
 
 def _write_csv_atomic(df, path):
-    """df.to_csv(path) through a temporary file, so ``path`` is either whole or absent."""
-    tmp = os.path.join(os.path.dirname(path), ".tmp_" + os.path.basename(path))
-    try:
+    """df.to_csv(path) through a temporary file, so ``path`` is either whole or absent. The file
+    is made inside a new folder with a random name (L12 V-security-1: a fixed name could be a
+    link somebody left there), and keeps the usual file permissions."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix=".tmp_%s." % os.path.basename(path),
+                                     dir=os.path.dirname(path)) as staging:
+        tmp = os.path.join(staging, os.path.basename(path))
         df.to_csv(tmp, index=False)
         os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+
+
+def _names_as_text(df, columns):
+    """A copy of ``df`` for writing to CSV: in ``columns`` (those that begin with a file name), a
+    cell a spreadsheet would run as a formula gets the leading apostrophe, by the helper
+    summary.csv uses (L12 V-security-3). The caller's table, and the files and folders on disk,
+    keep the real names."""
+    from summarize_plates import _safe_cell
+    out = df.copy()
+    for column in columns:
+        if column in out.columns:
+            out[column] = out[column].map(_safe_cell)
+    return out
 
 
 def _write_run_record(out_dir, engine, settings, images, extra):
@@ -284,15 +362,39 @@ def _write_run_record(out_dir, engine, settings, images, extra):
     return False
 
 
+def check_plate_mm(plate_mm):
+    """Raise ValueError unless ``plate_mm`` is a dish size: a finite number above 0, the size
+    tool's rule for -p (L12 V-cli-4: -5 gave negative mm per pixel and wrong diameters, nan
+    blank ones, both without a word). None = no dish size: sizes in pixels only."""
+    if plate_mm is None:
+        return
+    try:
+        ok = math.isfinite(float(plate_mm)) and float(plate_mm) > 0
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise ValueError("the dish diameter must be a number of millimetres above 0, got %r"
+                         % (plate_mm,))
+
+
+def reserved_name(name):
+    """True for a name Batch gives a file of its own in the output folder (L12 V-security-4:
+    the folder of the image per_plate.csv.tif stood where the table had to go)."""
+    own = COMBINED_FILES + ("run_metadata.json",)
+    return name.lower() in own + tuple("stale_" + f for f in own)
+
+
 def output_names(images):
     """{image path: name of its result folder and files}. The name is the file's stem; only
     images whose stems collide (a.tif, a.png, A.jpg: compared without case, as macOS and Windows
-    folders are) get the extension added, so none overwrites another (L12 ROB-F5)."""
+    folders are) get the extension added, so none overwrites another (L12 ROB-F5). The same for
+    a stem that is one of Batch's own file names (reserved_name)."""
     stems = {p: os.path.splitext(os.path.basename(p))[0] for p in images}
     count = {}
     for stem in stems.values():
         count[stem.lower()] = count.get(stem.lower(), 0) + 1
-    names = {p: stem for p, stem in stems.items() if count[stem.lower()] == 1}
+    names = {p: stem for p, stem in stems.items()
+             if count[stem.lower()] == 1 and not reserved_name(stem)}
     taken = {n.lower() for n in names.values()}
     for p, stem in stems.items():
         if p not in names:
@@ -311,13 +413,7 @@ def _own_files(perimg, name, path):
     now; anything else in the folder is not ours to touch."""
     if not os.path.isdir(perimg):
         return []
-    stem = os.path.splitext(os.path.basename(path))[0]
-    ours = ["data-green-%s.csv" % name, "out_%s_legend_text.txt" % name,
-            "%s_plate.tif" % name, "%s_plate.fiji.txt" % name,
-            "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem]
-    ours += [pattern % (name, ext) for ext in IMAGE_EXTS
-             for pattern in ("out_%s%s", "out_%s_legend_key%s")]
-    ours = {f.lower() for f in ours}
+    ours = _own_names(name, path)
     return [f for f in os.listdir(perimg) if f.lower() in ours]
 
 
@@ -338,6 +434,70 @@ def _drop_replaced(perimg, name, path):
             os.remove(old)
 
 
+# ---- a worker must not outlive the run (L12 V-cli-2) ------------------------------------ #
+_in_pool_worker = False      # set by _init_worker; the serial path never ends its own process
+
+
+def _stop_if_orphaned():
+    """In a pool worker whose parent is gone (killed): leave now, before writing anything."""
+    import multiprocessing
+    if _in_pool_worker and not multiprocessing.parent_process().is_alive():
+        os._exit(1)
+
+
+def _exit_with_parent():
+    import multiprocessing
+    multiprocessing.parent_process().join()      # returns when the parent has ended, however
+    os._exit(1)
+
+
+@contextlib.contextmanager
+def _children_deaf_to_ctrl_c():
+    """Ctrl-C reaches every process of a terminal's run, and each worker printed its own
+    traceback (L12 V-cli-8). A process started in this block inherits SIGINT blocked; here it
+    is only held back until the block ends. The parent alone decides what Ctrl-C means."""
+    if not hasattr(signal, "pthread_sigmask"):   # Windows: _init_worker ignores it instead
+        yield
+        return
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def _previous_plates(out_dir):
+    """[(folder name, image file name)] of the per-plate folders that the Batch runs recorded in
+    ``out_dir`` used: the images each one measured, and those it set out to measure (a killed
+    run lists only the latter)."""
+    import json
+    found = {}
+    for record_file in ("run_metadata.json", "stale_run_metadata.json"):
+        try:
+            with open(os.path.join(out_dir, record_file), encoding="utf-8") as fh:
+                top = json.load(fh)
+            records = [top] + list(top.get("previous_runs") or [])
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        for record in records:
+            try:
+                if record.get("tool") != "app/batch_measure.py":
+                    continue
+                pairs = list((record.get("planned") or {}).items())
+                pairs += [(i.get("file"), i.get("output_name")) for i in record.get("images") or []]
+            except (AttributeError, TypeError):
+                continue
+            for file, name in pairs:
+                if not isinstance(file, str):
+                    continue
+                name = name or os.path.splitext(file)[0]
+                # a plain folder name only: the record is a file anyone could have edited
+                if isinstance(name, str) and name not in (".", "..") \
+                        and name == os.path.basename(name) and "\0" not in name:
+                    found[(name, file)] = None
+    return list(found)
+
+
 # ---- one plate (L12 SP-4) ------------------------------------------------------------- #
 # Top-level and fed plain values only, so a "spawn" worker process can import and run it; the
 # serial path calls the very same function.
@@ -354,6 +514,7 @@ def _measure_one(job):
     perimg = os.path.join(out_dir, name)
     out = {"name": name}
     try:
+        _stop_if_orphaned()
         _set_aside(perimg, name, path)
         # ---- detect -------------------------------------------------- #
         if mode == "precise":
@@ -388,6 +549,7 @@ def _measure_one(job):
         save_as = path
         if name != os.path.splitext(os.path.basename(path))[0]:
             save_as = os.path.join(folder, name + os.path.splitext(path)[1])
+        _stop_if_orphaned()
         plaque_gui.save_results(plaques, orig_bgr, save_as, perimg, ppm,
                                 lawn_gray, plate=plate, published=(mode == "published"),
                                 write_provenance=False,   # the batch writes its own below
@@ -396,6 +558,7 @@ def _measure_one(job):
 
         # ---- optional Fiji-calibrated cropped-plate TIFF ------------- #
         if crops:
+            _stop_if_orphaned()
             import plate_crop
             plate_crop.save_plate_crop(
                 orig_bgr, plate, ppm, os.path.join(perimg, name + "_plate.tif"))
@@ -474,6 +637,7 @@ def _measure_one(job):
         df.insert(0, "IMAGE", os.path.basename(path))
         out["df"] = df
         out["said"] = "%s: %d plaques" % (name, n_plaques)
+        _stop_if_orphaned()
         _drop_replaced(perimg, name, path)
 
     except Exception as exc:  # one bad image must not abort the whole batch
@@ -499,6 +663,7 @@ def _measure_one(job):
             "error": message,
         }
         out["said"] = message
+        _stop_if_orphaned()
         try:                                 # what this attempt half-wrote is not a result
             _set_aside(perimg, name, path)
         except OSError as exc2:
@@ -534,7 +699,12 @@ def pool_workers(workers, n_images, mode):
 
 def _init_worker(cv_threads, rc):
     """A worker starts fresh: give it this process's figure settings (the legend key is drawn
-    with matplotlib) and its share of the processors."""
+    with matplotlib) and its share of the processors. It ends when its parent does."""
+    import threading
+    global _in_pool_worker
+    _in_pool_worker = True
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    threading.Thread(target=_exit_with_parent, daemon=True).start()
     import cv2
     import matplotlib
     cv2.setNumThreads(cv_threads)
@@ -578,7 +748,8 @@ def _measure_all(jobs, n, should_cancel, finished):
                         cancelled, todo = True, []
                         break
                     try:
-                        running[pool.submit(_measure_one, jobs[todo[0]])] = todo[0]
+                        with _children_deaf_to_ctrl_c():     # the first submit starts them
+                            running[pool.submit(_measure_one, jobs[todo[0]])] = todo[0]
                     except Exception as exc:
                         failure = exc
                         break
@@ -597,7 +768,7 @@ def _measure_all(jobs, n, should_cancel, finished):
             for future in running:
                 future.cancel()
             pool.shutdown(wait=True)
-    if failure is not None:
+    if failure is not None and not (should_cancel is not None and should_cancel()):
         print("  (could not measure plates in parallel: %s; going on one at a time)"
               % (str(failure) or type(failure).__name__))
     if not cancelled:                    # the serial path: workers = 1, or what a pool left
@@ -666,6 +837,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     import multiprocessing
 
+    from summarize_plates import _safe_cell      # noqa: F401 -- missing: fail before measuring
+
     import app.engine_api as engine_api
     import plaque_gui
 
@@ -676,6 +849,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         raise RuntimeError('batch_measure called while a worker process was starting: put the '
                            'call under  if __name__ == "__main__":')
 
+    check_plate_mm(plate_mm)                    # before anything is read or written
     mode = (mode or "current").lower()
     if mode not in ("published", "current", "sensitive", "precise"):
         raise ValueError(
@@ -683,7 +857,9 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     if out_dir is None:
         out_dir = os.path.join(folder, "out_batch")
-    check_output_folder(out_dir)
+    check_output_folder(out_dir, folder)        # before anything is written
+    # a linked output folder is followed once, here, so the whole run writes to one place
+    shown_dir, out_dir = out_dir, os.path.realpath(out_dir)
 
     # detect_single kwargs for the non-precise modes. Honour the caller's
     # ``watershed`` flag, and let an explicit small=True still apply in published
@@ -735,15 +911,25 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
                 "plaque_size": scale_used, "watershed": watershed_used, "crops": bool(crops),
                 "folder": folder, "key_on_figure": bool(key_on_figure)}
     run_id = uuid.uuid4().hex[:12]
+    previous = _previous_plates(out_dir)        # read before this run's record replaces it
     for leftover in COMBINED_FILES:
         old = os.path.join(out_dir, leftover)
         if os.path.exists(old):
             os.replace(old, os.path.join(out_dir, "stale_" + leftover))
     if not _write_run_record(out_dir, engine_label, settings, [],
-                             {"run_id": run_id, "complete": False}):
+                             {"run_id": run_id, "complete": False,
+                              "planned": {os.path.basename(p): n for p, n in names.items()}}):
         old = os.path.join(out_dir, "run_metadata.json")     # it must not speak for this run
         if os.path.exists(old):
             os.replace(old, os.path.join(out_dir, "stale_run_metadata.json"))
+
+    # Every per-plate result of earlier runs is set aside now, not only when its plate comes up:
+    # after a cancel or a failure only this run's plates have current files (L12 V-desktop-7)
+    for name, file in previous + [(n, p) for p, n in names.items()]:
+        try:
+            _set_aside(os.path.join(out_dir, name), name, file)
+        except OSError as exc:
+            print("  (could not mark the old files of %s: %s)" % (name, exc))
 
     jobs = [{"path": path, "name": names[path], "folder": folder, "out_dir": out_dir,
              "mode": mode, "plate_mm": plate_mm, "mode_kwargs": mode_kwargs, "crops": bool(crops),
@@ -760,6 +946,11 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     # rows are joined in find_images order, whatever order the plates finished in
     for i in sorted(results):
         result, image = results[i], os.path.basename(images[i])
+        stem = os.path.splitext(image)[0]
+        if reserved_name(stem):
+            note = ("Its results are in the folder %s: Batch uses the name %s itself."
+                    % (names[images[i]], stem))
+            result["row"]["notes"] = "  ".join(filter(None, [result["row"].get("notes"), note]))
         plate_rows.append(result["row"])
         if "det_info" in result:
             det_info[image] = result["det_info"]
@@ -801,8 +992,10 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
             "DIAMETER_MM", "MEAN_GRAY", "TURBIDITY_REL", "CIRCULARITY", "OVERLAP", "SOURCE", "QC_FLAG"])
 
     if not cancelled:               # part of a folder must not look like the folder's result
-        _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
-        _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
+        _write_csv_atomic(_names_as_text(summary_df, ("image", "error")),
+                          os.path.join(out_dir, "per_plate.csv"))
+        _write_csv_atomic(_names_as_text(all_df, ("IMAGE",)),
+                          os.path.join(out_dir, "all_plaques.csv"))
 
     all_df.attrs["keys"] = keys     # travels with the table the Batch tab keeps (batch_key)
 
@@ -828,7 +1021,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     return {
         "summary_df": summary_df,
         "all_df": all_df,
-        "out_dir": out_dir,
+        "out_dir": shown_dir,           # the folder as the caller named it
         "keys": keys,                   # image file name -> its legend key (plaque_gui.plate_key)
         "n_images": N,
         "skipped": skipped,             # [{"file", "reason"}]: pictures not measured
@@ -848,6 +1041,33 @@ def _ensure_repo_on_path():
     root = os.path.dirname(here)
     if root not in sys.path:
         sys.path.insert(0, root)
+
+
+@contextlib.contextmanager
+def _stop_signals():
+    """While the command runs, SIGINT (Ctrl-C) and SIGTERM ask it to stop, like the tab's
+    Cancel (L12 V-cli-2 / V-cli-8); a second one ends it at once (its workers follow). Yields
+    the list the signal numbers are put in. A signal that is already ignored stays ignored."""
+    got, old = [], {}
+
+    def stop(number, _frame):
+        if got:
+            os._exit(128 + number)
+        got.append(number)
+        os.write(2, b"Stopping: no new plate is started; plates being measured now finish "
+                    b"first (Ctrl-C again to stop at once).\n")
+
+    try:
+        for number in (signal.SIGINT, signal.SIGTERM):
+            if signal.getsignal(number) != signal.SIG_IGN:
+                try:
+                    old[number] = signal.signal(number, stop)
+                except ValueError:                  # not the main thread
+                    pass
+        yield got
+    finally:
+        for number, handler in old.items():
+            signal.signal(number, handler)
 
 
 def main(argv=None):
@@ -872,6 +1092,10 @@ def main(argv=None):
                          "1 = one at a time)")
     args = ap.parse_args(argv)
 
+    try:
+        check_plate_mm(args.plate_mm)
+    except ValueError as exc:
+        ap.error("--plate-mm: %s" % exc)                                   # exit 2
     if not find_images(args.folder):
         # an empty folder used to "succeed" with 0 images and two header-only CSVs
         print("No images found in %s (looked for %s). Nothing was written."
@@ -882,12 +1106,18 @@ def main(argv=None):
         return 1
 
     try:
-        res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
-                            out_dir=args.out, crops=args.crops, progress=lambda s: print(s),
-                            workers=args.workers)
+        with _stop_signals() as stopped:
+            res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
+                                out_dir=args.out, crops=args.crops, progress=lambda s: print(s),
+                                workers=args.workers, should_cancel=lambda: bool(stopped))
     except OutputFolderError as exc:
         print(exc, file=sys.stderr)
         return 1
+    if res["cancelled"]:
+        print("Stopped: %d of %d images measured; the combined tables were not written and the "
+              "run is marked incomplete." % (len(res["summary_df"]), res["n_images"]),
+              file=sys.stderr)
+        return 128 + stopped[0]
 
     # Print the per-plate summary as plain text.
     summary = res["summary_df"]
@@ -898,6 +1128,8 @@ def main(argv=None):
         print(res["skipped_note"])
     print("images: %d   errors: %d   out_dir: %s"
           % (res["n_images"], len(res["errors"]), res["out_dir"]))
+    if stopped:                               # every plate was already being measured
+        return 128 + stopped[0]
     return 1 if res["errors"] else 0          # L12 ROB-F15: a script must see a failure
 
 
