@@ -395,46 +395,6 @@ def _small_count_job(stop, path, published):
     return stop, engine_api.small_pass_count(path, published=published)
 
 
-def _combo_submenu(menu, title, combo, again):
-    """`combo`'s choices as a submenu that sets it. `again(i)` runs when the current one is picked
-    once more (the scale bar's "Custom…" then asks again; the box itself would say nothing)."""
-    sub = menu.addMenu(title)
-    group = QActionGroup(sub)
-    for i in range(combo.count()):
-        a = sub.addAction(combo.itemText(i)); a.setCheckable(True); group.addAction(a)
-        a.triggered.connect(lambda _=False, i=i: again(i) if i == combo.currentIndex()
-                            else combo.setCurrentIndex(i))
-    sub.aboutToShow.connect(lambda: sub.actions()[combo.currentIndex()].setChecked(True))
-
-
-def _compact_toolbar(ed):
-    """L12 UX-U4: the editor's toolbar on two rows instead of three (the plate had a fifth of the
-    window). What is set once or rarely -- the labels, the scale bar's length and colour, Select
-    all / Deselect all (they have keys) -- moves into its "More" menu. The controls stay the
-    editor's own and keep working; they are only taken out of the row."""
-    flow = ed.scale_combo.parentWidget().layout()
-    moved = {}
-    for i in reversed(range(flow.count())):
-        w = flow.itemAt(i).widget()
-        name = w.text().strip() if hasattr(w, "text") else ""
-        if (w in (ed.scale_combo, ed.label_combo)
-                or name in ("Select all", "Deselect all", "Labels:", "Scale bar:", "Colour")):
-            moved[name] = w
-            flow.takeAt(i)
-            w.hide()
-    menu = ed.more_menu
-    menu.addSeparator()
-    _combo_submenu(menu, "Labels on the plaques", ed.label_combo, lambda _i: None)
-    _combo_submenu(menu, "Scale bar length", ed.scale_combo, ed._scale_changed)
-    for name, text in (("Colour", "Scale bar colour…"), ("Select all", "Select all plaques"),
-                       ("Deselect all", "Deselect all")):
-        if name in moved:
-            menu.addAction(text, moved[name].click)
-    more = next((b for b in ed.findChildren(QPushButton) if b.menu() is menu), None)
-    if more is not None:
-        more.setToolTip("Single exports, plaque labels, scale bar, select all.")
-
-
 class _EditorFiles:
     """The editor's own file-writing code (PlaqueCanvas.save / export_all) run on a copy of what it
     reads, so it can work off the UI thread (L12 SP-3) without a second version of it. The copy is
@@ -1401,7 +1361,6 @@ class MeasureTab(QWidget):
                                    os.path.join(os.path.dirname(self.image_path), "out"),
                                    on_change=self.refresh_table,
                                    face=style.LIGHT["surface"])
-        _compact_toolbar(self.editor)
         for b in self.editor.findChildren(QPushButton, "Primary"):              # "Export all"
             b.clicked.disconnect(); b.clicked.connect(lambda _=False: self.export_all())
         everything = self.editor.more_menu.actions()[0]                         # its twin in More

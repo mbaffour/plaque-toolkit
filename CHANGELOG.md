@@ -87,6 +87,12 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   tools silently wrote no key files; fixed.
 * Agreement figures mark points outside the limits of agreement with triangles as well as
   colour; keys and legend text follow.
+* Every figure the Measure editor saves was checked against its key (Save results, Export all,
+  annotated figure, side-by-side, Fiji map): each key lists exactly the outline classes drawn.
+  Two gaps fixed: saving a plate after erasing all its plaques left the old key and legend text
+  beside a figure with no outlines (also in Batch), and "Legend key..." could not write JPEG
+  although the figure can. The dashed orange dish circle and the red selection are on-screen
+  aids, in no saved file and in no key; the tooltips say so.
 
 ### Wrong answers that are now caught or explained
 
@@ -153,6 +159,12 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   samples use the double column); a "Statistical unit" control (Auto / Per plate / Per plaque),
   as the web apps have. Auto is the default and changes nothing.
 * Help starts with "Start here". The editor's menu is called "More" everywhere.
+* **Editor:** the toolbar takes two rows in a 1024 x 700 window too; "Detect area" runs in the
+  background (the tool is disabled meanwhile; Undo as before); a failed save or an unreadable
+  Fiji table gives one sentence with the technical text behind "Show Details", and three saves
+  that failed silently (cropped plate, ground-truth labels, paired Fiji CSV) now report it; on a
+  pale lawn (brighter than grey 104) outlines on screen get a thin dark edge. Saved figures are
+  unchanged: 316 saved files on the 17 bundled plates compared with the version before.
 * Closing or quitting with unsaved Measure edits asks Save / Discard / Cancel.
 * Flagged rows are tinted, the diameter is the second column, plate warnings are one short line
   with the rest behind "more", and a damaged image gets one plain sentence (details on request).
@@ -214,14 +226,16 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   them in one dataset.
 * Count accuracy cannot be claimed from this repository (`docs/COUNT_GROUND_TRUTH.md`).
 * "Place key on figure" starts off on Measure and Batch and on elsewhere.
+* Saved desktop figures do not draw the dish circle (the photo web app's annotated image does,
+  with a key entry). Whether they should is the owner's call; it would change every overlay.
 * The dish size is remembered between launches (named at launch). Whether it should be is the
   owner's call.
 * The packaged app measures Batch plates one at a time until a real build is tested with the
   process pool (`multiprocessing.freeze_support()` in `plaque_app.py`).
 * Analyze draws off-thread by swapping a few statistics-engine functions while a job runs
   (`app/study_jobs.py`); the engine should offer this directly.
-* One test run crashed once inside Qt (`QSortFilterProxyModel` event) and did not recur; cause
-  not found.
+* Two test runs each crashed once inside Qt's event delivery and did not recur (three full
+  runs of the suite passed without it); cause not found.
 
 ---
 
