@@ -25,7 +25,6 @@ import zipfile
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 
 from shiny import App, ui, render, reactive, req
 from shiny.types import SilentException
@@ -725,7 +724,8 @@ def table_image(df, base, title, formats=("png", "svg", "pdf")):
         if pd.api.types.is_float_dtype(disp[c]):
             disp[c] = disp[c].map(lambda x: "" if x != x else "%.3g" % x)
     with matplotlib.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42}):
-        fig, ax = plt.subplots(figsize=(min(16, 1.6 + 1.05 * len(disp.columns)), 0.6 + 0.32 * (len(disp) + 1)))
+        # L12 stats3: no pyplot, so no figure list shared between the sessions of this server
+        fig, ax = ps._new_figure((min(16, 1.6 + 1.05 * len(disp.columns)), 0.6 + 0.32 * (len(disp) + 1)))
         ax.axis("off")
         ax.set_title(legend_key.safe_text(title), fontsize=11, fontweight="bold", loc="left")
         t = ax.table(cellText=[[legend_key.safe_text(str(v)) for v in r] for r in disp.values.tolist()],
@@ -734,7 +734,6 @@ def table_image(df, base, title, formats=("png", "svg", "pdf")):
         t.auto_set_column_width(range(len(disp.columns)))
         for fmt in formats:
             fig.savefig("%s.%s" % (base, fmt), dpi=200, bbox_inches="tight", facecolor="white")
-        plt.close(fig)
 
 
 def report_words(txt, equal_var, src_name=None):
@@ -1175,12 +1174,9 @@ def server(input, output, session):
         """CT-R1 F12: the preview and the PNG download are the SAME bytes."""
         a = analysis()
         fig = make_figure(a)
-        try:
-            png = fig_bytes(fig, "png")
-            return {"png": png, "key": legend_key.from_figure(fig),
-                    "note": getattr(fig, "annotation_note", ""), "size": figure_size_in(fig, png)}
-        finally:
-            plt.close(fig)
+        png = fig_bytes(fig, "png")
+        return {"png": png, "key": legend_key.from_figure(fig),
+                "note": getattr(fig, "annotation_note", ""), "size": figure_size_in(fig, png)}
 
     @reactive.effect
     async def _downloads_enabled():
@@ -1289,11 +1285,7 @@ def server(input, output, session):
         yield figure_png()["png"]
 
     def _vector(fmt):
-        fig = make_figure(analysis())
-        try:
-            return fig_bytes(fig, fmt)
-        finally:
-            plt.close(fig)
+        return fig_bytes(make_figure(analysis()), fmt)
 
     @render.download(filename=lambda: file_base(analysis()) + ".svg")
     def dl_svg():
@@ -1310,11 +1302,7 @@ def server(input, output, session):
 
     @render.download(filename=lambda: file_base(analysis()) + "_legend_key.zip")
     def dl_key():
-        fig = make_figure(analysis())
-        try:
-            yield key_zip_bytes(fig, file_base(analysis()))
-        finally:
-            plt.close(fig)
+        yield key_zip_bytes(make_figure(analysis()), file_base(analysis()))
 
     @render.download(filename=lambda: "summary_by_group_%s.csv" % ps._safe(analysis()["metric"]))
     def dl_sumg():

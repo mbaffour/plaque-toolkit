@@ -196,3 +196,26 @@ def test_an_ordinary_workbook_reads_as_before(tmp_path):
     _frame().to_excel(p, index=False)
     got = A.read_upload(p)[0]
     assert len(got) == len(_frame()) and list(got["group"].unique()) == ["A", "B", "C"]
+
+
+# ------------------------------------------------------------- item 4: the web app without pyplot
+def test_the_web_app_holds_no_pyplot_state():
+    """A fresh process: drawing, the table images and the ZIP import no pyplot at all."""
+    import subprocess
+    code = ("import sys; sys.path.insert(0, %r)\n"
+            "import pandas as pd, app_py as A\n"
+            "df = pd.DataFrame([dict(group=g, host=h, replicate='p%%d' %% p, diameter_mm=1.0 + .1 * p + .01 * k)\n"
+            "                   for g in 'AB' for h in ('x', 'y') for p in range(3) for k in range(4)])\n"
+            "d = A.picker_defaults(df)\n"
+            "sel = dict(group=d['group'], value=d['value'], replicate=d['replicate'], subgroup='host', control='x',\n"
+            "           order=['A', 'B'], compare='all', unit='auto', parametric='auto', equal_var='auto',\n"
+            "           center='mean', error='auto', violin_fill='auto', brackets='auto', palette_name='',\n"
+            "           palette_custom='', show_points=True, show_n=True, show_value=True, frame=False, log_y=False,\n"
+            "           log_drop=False, title='', ylabel='', width=8.0, height=5.2, place_key=True)\n"
+            "a = A.compute(df, sel)\n"
+            "A.fig_bytes(A.make_figure(a), 'png'); A.key_zip_bytes(A.make_figure(a), 'b')\n"
+            "A.zip_bytes(df, a, sel, 'd.csv', b'x')\n"
+            "print('pyplot' if 'matplotlib.pyplot' in sys.modules else 'clean')\n" % STATS)
+    r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert r.stdout.strip().splitlines()[-1] == "clean"
