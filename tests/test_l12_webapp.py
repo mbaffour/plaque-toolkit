@@ -205,3 +205,54 @@ def test_ordinary_photos_pass_the_check(web, tmp_path, ext, dtype):
     assert cv2.imwrite(str(path), np.zeros((60, 80, 3), dtype))
     web._check_upload(str(path))
     web._check_upload(SAMPLE)
+
+
+# ------------------------------------------------------------- the engine's warnings, zero plaques
+def _measure_image(web, tmp_path, monkeypatch, img, rows, **summary):
+    png = str(tmp_path / "in.png")
+    assert cv2.imwrite(png, img)
+    csv = str(tmp_path / "precise.csv")
+    _df(rows).to_csv(csv, index=False)
+    fake_pipeline(monkeypatch, csv, n_final=len(rows), **summary)
+    s, df, _fig = web._run_precise(png, 90, True, str(tmp_path))
+    return s, web._summary_html(s, df)
+
+
+def test_a_black_photo_is_named_and_zero_plaques_get_a_hint(web, tmp_path, monkeypatch):
+    s, page = _measure_image(web, tmp_path, monkeypatch, np.zeros((900, 900, 3), np.uint8), [],
+                             median_diam_mm=None, mean_diam_mm=None)
+    assert s["web_warnings"][0].startswith("The image is nearly black")
+    assert "<b>0 plaques</b>" in page and "The image is nearly black" in page
+    assert web.ZERO_PLAQUE_HINT in page and "nan" not in page and s["web_key"] is None
+    assert "set the plate by hand in the app)" not in page
+
+
+def test_dish_size_warning_is_shown(web, tmp_path, monkeypatch):
+    import plaque_qc
+    img = np.full((700, 700, 3), 40, np.uint8)
+    cv2.circle(img, (350, 350), 210, (170, 170, 170), -1)          # a 420 px dish
+    s, page = _measure_image(web, tmp_path, monkeypatch, img, [(350, 350, 40, "plaqseg")],
+                             mm_per_px=0.15, median_diam_mm=6.0, mean_diam_mm=6.0)
+    assert any(w.startswith("The dish is ") and "outside the" in w for w in s["web_warnings"])
+    assert "The dish is " in page and "median \u00d8 <b>6.00 mm</b>" in page
+    assert web.ZERO_PLAQUE_HINT not in page
+
+
+def test_no_scale_is_said_not_printed_as_nan(web, tmp_path, monkeypatch):
+    s, page = _measure_image(web, tmp_path, monkeypatch, _plate(), [(300, 300, 40, "plaqseg")],
+                             median_diam_mm=None, mean_diam_mm=None)
+    assert "no millimetre scale" in page and "nan" not in page
+    assert any(w.startswith("The image has very little contrast") for w in s["web_warnings"])
+
+
+def test_an_embedded_scale_is_said(web, tmp_path, monkeypatch):
+    eng = web._engine()
+    base = {"dish_warnings": [eng.EMBEDDED_SCALE_NOTE], "orig_bgr": _plate(), "plate": None}
+    assert web._warnings(base, _df([]), 0.1) == [eng.EMBEDDED_SCALE_NOTE]
+
+
+def test_no_dish_advice_points_to_the_desktop_app(web):
+    import plaque_qc
+    base = {"dish_warnings": [plaque_qc.NO_DISH_WARNING], "orig_bgr": _plate(), "plate": None}
+    [w] = web._warnings(base, _df([]), None)
+    assert w.endswith("(or set the plate by hand in the desktop app).")

@@ -10,6 +10,7 @@
 # Run locally:   shiny run --launch-browser webapp/app.py      (from the repo root, plaqueapp env)
 # -----------------------------------------------------------------------------------------------
 import atexit
+import html
 import importlib.util
 import os
 import sys
@@ -113,6 +114,40 @@ def _key_text(key):
     return legend_key.text_starter(key)
 
 
+ZERO_PLAQUE_HINT = ("No plaques found. Check that the whole dish is in the photo and in focus, and that "
+                    "the dish diameter is right. If there are plaques on the plate, the desktop app "
+                    "offers other ways of detecting them and lets you add plaques by hand.")
+
+
+def _warnings(base, df, mm_per_px):
+    """The warnings the desktop app's Measure tab shows for a Precise result: about the picture,
+    the dish and the scale (from the detection), then about the sizes of the plaques found."""
+    eng = _engine()
+    out = list(base.get("dish_warnings") or [])
+    out += eng.plate_warnings(eng._precise_plaques_from_df(df, mm_per_px), mm_per_px,
+                              orig_bgr=base.get("orig_bgr"), plate=base.get("plate"))
+    return [w.replace("in the app)", "in the desktop app)") for w in dict.fromkeys(out)]
+
+
+def _summary_html(s, df):
+    """The result box: counts and sizes (or why there are none), then the warnings."""
+    n = s.get("n_final", len(df))
+    box = ("<div style='border-left:4px solid %s;background:%s;padding:.6em 1em;"
+           "border-radius:6px;margin-bottom:10px'>%s</div>")
+    parts = ["<b>%d plaque%s</b>" % (n, "" if n == 1 else "s")]
+    if s.get("median_diam_mm") is not None and s.get("mm_per_px"):
+        parts += ["median \u00d8 <b>%.2f mm</b>" % s["median_diam_mm"],
+                  "mean \u00d8 <b>%.2f mm</b>" % s["mean_diam_mm"],
+                  "scale <b>%.4f mm/px</b>" % s["mm_per_px"]]
+    elif n and not s.get("mm_per_px"):
+        parts.append("no millimetre scale: DIAMETER_MM is 0 in the CSV, use DIAMETER_PXL (pixels)")
+    if n:
+        parts.append("density: %s" % s.get("density_regime", "?"))
+    out = box % ("#0e7d5b", "#f0f7f4", " &nbsp;\u00b7&nbsp; ".join(parts))
+    notes = list(s.get("web_warnings") or []) + ([] if n else [ZERO_PLAQUE_HINT])
+    return out + "".join(box % ("#b45309", "#fff7ed", "\u26a0 " + html.escape(w)) for w in notes)
+
+
 def _run_precise(image_path, plate_mm, clf, out_dir):
     """Call the repo's in-process Precise pipeline. Returns (summary, df, figure_path)."""
     import precise.pipeline as pipe
@@ -126,6 +161,7 @@ def _run_precise(image_path, plate_mm, clf, out_dir):
     figure, key = _plate_figure(_read_bgr(image_path), df, summary.get("mm_per_px"),
                                 base.get("plate"), out_dir)
     summary["web_key"] = key
+    summary["web_warnings"] = _warnings(base, df, summary.get("mm_per_px"))
     return summary, df, figure
 
 
@@ -296,14 +332,7 @@ def server(input, output, session):
         if r is None:
             return ui.HTML("")
         s, df, _ = r
-        n = s.get("n_final", len(df))
-        return ui.HTML(
-            "<div style='border-left:4px solid #0e7d5b;background:#f0f7f4;padding:.6em 1em;"
-            "border-radius:6px;margin-bottom:10px'><b>%d plaques</b> &nbsp;·&nbsp; "
-            "median Ø <b>%.2f mm</b> &nbsp;·&nbsp; mean Ø <b>%.2f mm</b> &nbsp;·&nbsp; "
-            "scale <b>%.4f mm/px</b> &nbsp;·&nbsp; density: %s</div>"
-            % (n, s.get("median_diam_mm", float("nan")), s.get("mean_diam_mm", float("nan")),
-               s.get("mm_per_px", float("nan")), s.get("density_regime", "?")))
+        return ui.HTML(_summary_html(s, df))
 
     def _figure():
         """The figure of the CURRENT result, with the key on it when the switch is on."""
