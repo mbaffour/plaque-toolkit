@@ -32,7 +32,7 @@ import pandas as pd
 
 from PySide6.QtCore import (Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent, QThreadPool,
                             QTimer)
-from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPolygonF, QFont,
+from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPainterPath, QPolygonF, QFont,
                            QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor, QActionGroup)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLayout, QSizePolicy, QGraphicsView,
@@ -321,7 +321,13 @@ _HELP = ("Wheel or + / − = zoom (when the page scrolls, the wheel scrolls it: 
 # L12 legend-key rule: what the canvas draws and no saved or exported figure does, so the key (which
 # belongs to those figures) does not list it. The dish words are the web app's (webapp/app.py).
 _SCREEN_ONLY = ("On screen only, so not in the key: the dashed orange circle (dish outline used for "
-                "the mm scale) and the red of selected plaques.")
+                "the mm scale), the red of selected plaques and, on a light plate, the thin dark edge "
+                "under the outlines.")
+
+# L12 UX-U16: the outline colours have less than 3:1 contrast on a lawn brighter than this grey (the
+# green: 3:1 at 104), so there the canvas draws a thin dark edge under them. On screen only.
+_LIGHT_LAWN = 104
+_LINE_W = 1.4          # width of an outline on screen, px
 
 _CANVAS_FAMILY = []
 
@@ -724,6 +730,7 @@ class PlaqueCanvas(QWidget):
         # a new editor.
         self.dirty = False
         self._overlay = []
+        self._edge_items = []           # the dark edge under the outlines (light plates only)
         self._auto_fit = True
         self._fit_scale = None
         # figure style shared with the export (CT-R1 F9/F12)
@@ -1493,8 +1500,40 @@ class PlaqueCanvas(QWidget):
         self._layout_cache = (sig, out)
         return out
 
+    def _draw_edge(self):
+        """L12 UX-U16: the dark edge under the outlines on a light lawn (_LIGHT_LAWN): one item per
+        line type, broken where the outline is, so the line type still reads as the key says."""
+        for it in self._edge_items:
+            self.scene.removeItem(it)
+        self._edge_items = []
+        if (self.lawn_gray or 0) <= _LIGHT_LAWN:
+            return
+        paths = {}
+        for p in self._plaques:
+            style = ("solid" if p.get("_uid") in self.selected else
+                     pgui.PLAQUE_CLASSES[pgui.plaque_class(p, bool(p.get("overlap")))][2])
+            path = paths.setdefault(style, QPainterPath())
+            if p["kind"] == "circle":
+                r = float(p.get("radius", math.sqrt(max(p["area_pxl"], 1) / math.pi)))
+                path.addEllipse(QPointF(*p["center"]), r, r)
+            else:
+                pts = np.asarray(p["contour"], dtype=np.int32).reshape(-1, 2)
+                path.addPolygon(QPolygonF([QPointF(float(x), float(y)) for x, y in pts]))
+                path.closeSubpath()
+        for style, path in paths.items():
+            line = QPen(QColor(0, 0, 0), _LINE_W)
+            _set_line_type(line, style)
+            pen = QPen(QColor(0, 0, 0, 170), _LINE_W + 2.0); pen.setCosmetic(True)   # 1 px each side
+            if line.dashPattern():                 # (lengths are in pen widths)
+                pen.setDashPattern([d * _LINE_W / pen.widthF() for d in line.dashPattern()])
+                pen.setCapStyle(Qt.FlatCap)        # the default square ends would close the gaps
+            item = QGraphicsPathItem(path)
+            item.setPen(pen); item.setZValue(9.5)                         # under every outline
+            self.scene.addItem(item); self._edge_items.append(item)
+
     def _render(self):
         self._clear_overlay()
+        self._draw_edge()
         labels = self._label_layout()
         font = _canvas_font(8)
         num_pen = QPen(QColor(0, 0, 0)); num_pen.setWidthF(0.6); num_pen.setCosmetic(True)
@@ -1502,7 +1541,7 @@ class PlaqueCanvas(QWidget):
             sel = p.get("_uid") in self.selected
             # colour and line style from the one class map the exports use (pgui.PLAQUE_CLASSES)
             _name, rgb, style = pgui.PLAQUE_CLASSES[pgui.plaque_class(p, bool(p.get("overlap")))]
-            pen = QPen(_SEL if sel else QColor(*rgb), 2.4 if sel else 1.4); pen.setCosmetic(True)
+            pen = QPen(_SEL if sel else QColor(*rgb), 2.4 if sel else _LINE_W); pen.setCosmetic(True)
             if not sel:                        # dashed = overlaps a neighbour, dotted = size
                 _set_line_type(pen, style)     # not used (CT-R2 N3)
             if p["kind"] == "circle":

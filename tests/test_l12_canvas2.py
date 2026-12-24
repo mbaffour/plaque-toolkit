@@ -521,3 +521,46 @@ def test_detect_area_finds_what_the_engine_finds(tab, qtbot):
     qtbot.waitUntil(lambda: ed._area_job is None, timeout=TIMEOUT)
     got = [p for p in ed.plaques if p["source"] == "region"]
     assert want and [(p["center"], p["area_pxl"]) for p in got] == [(p["center"], p["area_pxl"]) for p in want]
+
+
+# =========================================================================== UX-U16 the dark edge
+def _contrast(rgb, grey):
+    def lum(c):
+        lin = [v / 255 / 12.92 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in c]
+        return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2] + 0.05
+    a, b = lum(rgb), lum((grey,) * 3)
+    return max(a, b) / min(a, b)
+
+
+def test_u16_a_light_lawn_gets_a_dark_edge_under_the_outlines_on_screen_only(tab, tmp_path):
+    ed = tab.editor
+    _every_class(ed)
+    green = pgui.PLAQUE_CLASSES["auto"][1]
+    limit = plaque_canvas._LIGHT_LAWN
+    assert _contrast(green, limit) >= 3.0 > _contrast(green, limit + 1)
+    assert ed.lawn_gray > limit
+    edges = list(ed._edge_items)
+    outlines = [i for i in ed._overlay if isinstance(i, (QGraphicsEllipseItem, QGraphicsPolygonItem))]
+    assert not set(edges) & set(ed._overlay) and len(outlines) == len(ed.plaques)
+    dashes = lambda pen: [round(d * pen.widthF(), 3) for d in pen.dashPattern()]
+    # one edge per line type, broken exactly where that outline is broken
+    assert sorted(dashes(e.pen()) for e in edges) == sorted(
+        [list(d) for d in {tuple(dashes(i.pen())) for i in outlines}]) and len(edges) == 3
+    assert all(e.scene() is ed.scene and e.zValue() < outlines[0].zValue()
+               and e.pen().widthF() == outlines[0].pen().widthF() + 2
+               and (e.pen().style() == Qt.SolidLine or e.pen().capStyle() == Qt.FlatCap) for e in edges)
+    box, got = outlines[0].boundingRect(), edges[0].path().boundingRect()
+    for i in outlines[1:]:
+        box = box.united(i.boundingRect())
+    for e in edges[1:]:
+        got = got.united(e.path().boundingRect())
+    assert max(abs(got.left() - box.left()), abs(got.right() - box.right())) < 4      # all plaques
+    with_edge = [cv2.imread(f(ed, tmp_path)) for f in FIGURES.values()]
+    ed.lawn_gray = limit                                            # a dark lawn: drawn as before
+    ed._render()
+    assert ed._edge_items == [] and all(e.scene() is None for e in edges)
+    for a, f in zip(with_edge, FIGURES.values()):                   # and in no file either way
+        np.testing.assert_array_equal(a, cv2.imread(f(ed, tmp_path)))
+    ed.lawn_gray = 200
+    ed._select_all(); ed._remove_selected()
+    assert ed._edge_items == []
