@@ -225,3 +225,13 @@ def test_acc9_validation_readme_matches_the_paired_file():
     pct = (e.abs() / d.diam_fiji_mm * 100).groupby(pd.qcut(d.diam_fiji_mm, 4), observed=True).mean()
     for value in pct:
         assert "%.1f %%" % value in text
+
+
+def test_acc15_count_protocol_names_the_real_schema_and_menu():
+    text = _plain("docs/COUNT_GROUND_TRUTH.md")
+    assert "plaque-groundtruth-v1" in text and 'SCHEMA = "plaque-groundtruth-v1"' in _read("label_store.py")
+    assert "Ground-truth labels…" in text
+    assert 'addAction("Ground-truth labels…"' in _read("app/plaque_canvas.py")
+    archived = sorted(os.path.basename(p) for p in
+                      glob.glob(os.path.join(ROOT, "validation", "ground_truth", "labels_*.json")))
+    assert archived == ["labels_IMG_3907.json", "labels_IMG_3912.json"]
