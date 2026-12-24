@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,9 @@ import pytest
 from scipy import stats as st
 
 import matplotlib
+import numpy as np
 matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.path.join(ROOT, "plaque_stats")
@@ -249,3 +252,69 @@ def test_S2_r_csv_downloads_carry_no_formula():
     src = open(os.path.join(APP, "app.R"), encoding="utf-8").read()
     assert "utils::write.csv(csv_safe(df), con" in src
     assert "write_csv(csv_safe(summ_group_full()), f)" in src and "write_csv(csv_safe(" in src
+
+
+# --------------------------------------------------------------------------- UXA-5: display names
+def _two_samples(metric):
+    r = np.random.default_rng(5)
+    return pd.DataFrame([{"group": g, "replicate": "p%d" % p, metric: round(float(v), 4)}
+                         for g, mu in (("T4", 2.0), ("T7", 2.6)) for p in range(3)
+                         for v in r.normal(mu, 0.2, 5)])
+
+
+@pytest.mark.parametrize("metric,axis,word,unit", [
+    ("diameter_mm", "Diameter (mm)", "Diameter", " mm"), ("AREA_MM2", "Area (mm²)", "Area", " mm²"),
+    ("plaque_score", "plaque_score", "plaque_score", "")])
+@pytest.mark.parametrize("center", ["mean", "median"])
+def test_UXA5_axis_and_sentence_use_the_display_name(tmp_path, metric, axis, word, unit, center):
+    a = dict(ps.DEFAULTS, data=_two_samples(metric), value=metric, out=str(tmp_path), formats=["svg"],
+             _stamp="", legend_key=False, center=center, error="auto")
+    with contextlib.redirect_stdout(io.StringIO()):
+        res = ps.run(a)
+    s = res["paste_sentence"]
+    assert s.startswith(word + " in T4 was "), s
+    assert len(re.findall(r"\d\)?%s[ ;.]" % unit, s)) == 2 if unit else " mm" not in s, s
+    if word != metric:
+        assert metric not in s
+    fig = ps.plot_violin(ps.normalize(_two_samples(metric), "group", metric, "replicate", "metric")[0],
+                         ["T4", "T7"], dict(ps.DEFAULTS), metric, {})
+    assert fig.axes[0].get_ylabel() == axis
+    fig2 = ps.plot_violin(ps.normalize(_two_samples(metric), "group", metric, "replicate", "metric")[0],
+                          ["T4", "T7"], dict(ps.DEFAULTS, ylabel="Typed by me"), metric, {})
+    assert fig2.axes[0].get_ylabel() == "Typed by me"
+    plt.close("all")
+    # file names keep the column name
+    assert any(f == "summary_by_group_%s.csv" % metric for f in os.listdir(str(tmp_path)))
+
+
+def test_UXA5_many_samples_and_grouped():
+    d = ps.normalize(_two_samples("diameter_mm"), "group", "diameter_mm", "replicate", "metric")[0]
+    d3 = pd.concat([d, d[d["group"] == "T4"].assign(group="L", value=lambda x: x["value"] + 1)])
+    omni, _, unit, hr = ps.run_stats(d3, ["T4", "T7", "L"], "auto", "auto")
+    s = ps.paste_sentence("diameter_mm", ps.group_summary(d3, ["T4", "T7", "L"], unit=unit), omni, unit, hr, {})
+    assert s.startswith("Diameter ") and s.count(" mm;") + s.count(" mm.") >= 3 and "diameter_mm" not in s, s
+    comp = pd.DataFrame([{"group": "T4", "subgroup": "mut", "control": "wt", "mean_subgroup": 2.0,
+                          "mean_control": 1.5, "p": 0.01, "test": "Dunnett", "n_subgroup": 3, "n_control": 3}])
+    g = ps.paste_sentence("diameter_mm", comp=comp, unit="replicate", control="wt")
+    assert "In T4, diameter was 2.00 mm on mut vs 1.50 mm on wt" in g.replace("2 mm", "2.00 mm"), g
+
+
+def test_UXA5_r_uses_the_same_names():
+    got = r_eval(
+        'd <- read_plaque_table("example_data_wide.csv")$df\n'
+        'd <- tidy_plaque_data(d, "group", "replicate", "diameter_mm", NULL, "")\n'
+        'st <- plaque_run_stats(d)\n'
+        'd2 <- d[d$group %in% levels(d$group)[1:2], ]; d2$group <- droplevels(d2$group)\n'
+        'st2 <- plaque_run_stats(d2)\n'
+        'sm <- function(x, s) dplyr::summarise(dplyr::group_by(x, group), n = dplyr::n(), n_plates = 3L,'
+        ' mean = mean(value), sd = sd(value))\n'
+        'ct <- center_table(d2, st2$rm, "median", "iqr")\n'
+        'cat(jsonlite::toJSON(list(axis = c(axis_label("diameter_mm"), axis_label("AREA_MM2"), axis_label("x_y")),'
+        ' two = stats_sentence("diameter_mm", sm(d2), st2), all = stats_sentence("diameter_mm", sm(d), st),'
+        ' med = stats_sentence("diameter_mm", sm(d2), st2, ct, "median", "iqr")), auto_unbox = TRUE), "\\n")\n')
+    assert got["axis"] == ["Diameter (mm)", "Area (mm²)", "x_y"]
+    for k, n in (("two", 2), ("all", 3), ("med", 2)):
+        s = got[k]
+        assert s.startswith("Diameter ") and "diameter_mm" not in s and len(re.findall(r"\d\)? mm[ ;.]", s)) == n, (k, s)
+    src = open(os.path.join(APP, "app.R"), encoding="utf-8").read()
+    assert "else axis_label(metric_name())" in src

@@ -361,7 +361,7 @@ def test_a_f10_sentence_is_the_engines(tmp_path):
     df, inf = _read(tmp_path, "w.csv", _wide())
     a = A.compute(df, _sel(df), inf)
     assert "##" not in a["sentence"] and not a["sentence"].startswith(">")
-    assert "diameter_mm" in a["sentence"] and "p = < " not in a["sentence"]
+    assert a["sentence"].startswith("Diameter ") and "p = < " not in a["sentence"]
     o = ps._plot_opts(a["opts"])
     assert a["sentence"] == ps.paste_sentence("diameter_mm", a["summ"], a["omni"], a["unit"], True,
                                               a["opts"], centers=ps.center_table(a["d"], a["order"], o))

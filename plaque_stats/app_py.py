@@ -236,7 +236,7 @@ def read_upload(path, name=None):
     tab), decimal commas, labels kept as typed; a file that parses to ONE column is refused
     (CT-R1 F4). Raises StatsError with a plain message."""
     name = name or os.path.basename(str(path))
-    size = os.path.getsize(path)
+    size = os.path.getsize(path) if os.path.isfile(path) else 0
     if size > MAX_UPLOAD_MB * 1024 * 1024:
         raise ps.StatsError("%s is %.0f MB and this app reads files up to %d MB. Delete columns you do not "
                             "need, or analyse it with the command line (plaque_stats.py)."

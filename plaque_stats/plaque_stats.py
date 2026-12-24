@@ -86,6 +86,26 @@ def _toolkit_version():
     return "plaque_stats v%s" % __version__
 
 
+# L12 UXA-5: the columns the toolkit writes, as (axis label, word in a sentence, unit). Display only:
+# file names, CSV columns and run_config keep the column name.
+_COLUMN_NAMES = {"diameter_mm": ("Diameter (mm)", "diameter", "mm"), "area_mm2": ("Area (mm²)", "area", "mm²"),
+                 "diameter_pxl": ("Diameter (px)", "diameter", "px"), "area_pxl": ("Area (px²)", "area", "px²"),
+                 "turbidity": ("Turbidity", "turbidity", "")}
+
+
+def axis_label(metric):
+    """The y-axis label of a measured column (a label the user typed wins over this)."""
+    return _COLUMN_NAMES.get(str(metric).lower(), (str(metric),))[0]
+
+
+def _sentence_name(metric):
+    """(name of the measure in a sentence, ' mm' or '' to follow each value)."""
+    known = _COLUMN_NAMES.get(str(metric).lower())
+    if known is None:
+        return str(metric), ""
+    return known[1], (" " + known[2]) if known[2] else ""
+
+
 def _formula_like(v):
     """A text cell a spreadsheet would run as a formula (L12 SEC-S2). Plain numbers are not."""
     if not (isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r")):
@@ -2548,7 +2568,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
 
     ax.set_xticks(pos); ax.set_xticklabels([_lk.safe_text(g) for g in order], fontweight="bold")
     ax.set_xlim(0.4, len(order) + 0.6)
-    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or metric_name), fontsize=13, fontweight="bold")
+    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or axis_label(metric_name)), fontsize=13, fontweight="bold")
     if opts["xlabel"]:
         ax.set_xlabel(_lk.safe_text(opts["xlabel"]), fontsize=13)
     if log_y:
@@ -2789,6 +2809,9 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
     center, error = o["center"], o["_error"]
     if comp is not None:
         return _paste_grouped(metric, comp, unit, control)
+    metric, u = _sentence_name(metric)
+    if u or metric == "turbidity":
+        metric = metric[0].upper() + metric[1:]                # it opens the sentence
     omni = omni or {}
     if summ is None or not len(summ):
         return ""
@@ -2811,7 +2834,8 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
 
     def val(g):
         c = cen.get(g)
-        return "n/a" if c is None else _value_text(c[0], c[1], c[2], c[3], error)
+        t = "n/a" if c is None else _value_text(c[0], c[1], c[2], c[3], error)
+        return t if t == "n/a" else t + u
 
     if len(order) == 2:
         g1, g2 = order
@@ -2854,6 +2878,7 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
 def _paste_grouped(metric, comp, unit, control):
     if comp is None or not len(comp):
         return "%s: no subgroup could be compared with the control %s." % (metric, control)
+    metric, u = _sentence_name(metric)
     on = "plate means" if unit == "replicate" else "single plaques (pseudoreplicated)"
     uw = _unit_word(unit)
     if control is None:
@@ -2870,7 +2895,7 @@ def _paste_grouped(metric, comp, unit, control):
             else:
                 ptxt = "Holm-adjusted " + p_text(p)
             bits.append("%s on %s vs %s on %s (%s on %s, %d vs %d %s, %s)"
-                        % (_num(r["mean_subgroup"]), r["subgroup"], _num(r["mean_control"]), control,
+                        % (_num(r["mean_subgroup"]) + u, r["subgroup"], _num(r["mean_control"]) + u, control,
                            r["test"], on, int(r["n_subgroup"]), int(r["n_control"]), uw, ptxt))
         out.append("In %s, %s was %s." % (g, metric, "; ".join(bits)))
     return ("Each subgroup was compared with the control %s within its group (values are means of "
@@ -3464,7 +3489,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     ax.set_xticks(np.arange(1, len(group_order) + 1))
     ax.set_xticklabels([_lk.safe_text(g) for g in group_order], fontweight="bold")
     ax.set_xlim(0.4, len(group_order) + 0.6)
-    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or metric_name), fontsize=13, fontweight="bold")
+    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or axis_label(metric_name)), fontsize=13, fontweight="bold")
     if opts.get("xlabel"):
         ax.set_xlabel(_lk.safe_text(opts["xlabel"]), fontsize=13)
     if log_y:

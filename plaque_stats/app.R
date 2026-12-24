@@ -321,6 +321,21 @@ figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n
 # so a comma is never taken for a thousands separator, and every file this cannot use ends in
 # a plain message (a "plaque_data_problem" condition), never a raw R error or a dead session.
 # ---------------------------------------------------------------------------------------------
+# L12 UXA-5: the columns the toolkit writes, as c(axis label, word in a sentence, unit), as
+# _COLUMN_NAMES in plaque_stats.py. Display only: file names and CSVs keep the column name.
+COLUMN_NAMES <- list(diameter_mm = c("Diameter (mm)", "diameter", "mm"), area_mm2 = c("Area (mm\u00b2)", "area", "mm\u00b2"),
+                     diameter_pxl = c("Diameter (px)", "diameter", "px"), area_pxl = c("Area (px\u00b2)", "area", "px\u00b2"),
+                     turbidity = c("Turbidity", "turbidity", ""))
+axis_label <- function(metric) {
+  known <- COLUMN_NAMES[[tolower(metric)]]
+  if (is.null(known)) metric else known[1]
+}
+sentence_name <- function(metric) {       # list(name opening a sentence, " mm" or "" after each value)
+  known <- COLUMN_NAMES[[tolower(metric)]]
+  if (is.null(known)) return(list(name = metric, unit = ""))
+  list(name = paste0(toupper(substring(known[2], 1, 1)), substring(known[2], 2)),
+       unit = if (nzchar(known[3])) paste0(" ", known[3]) else "")
+}
 # L12 SEC-S2: sample names are written to CSVs; one starting with = + - @ must not run as a formula in a
 # spreadsheet. Text cells and headers only (numbers, and the data behind the figure, are untouched).
 csv_safe <- function(df) {
@@ -930,6 +945,7 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
   # CT-R3 F5: with the median as centre the sentence quotes the figure's median (of all plaques) and its
   # IQR, in the Python engine's words (paste_sentence), never "mean ± SEM of plate means"
   if (identical(center, "median") && !is.null(ct)) return(median_sentence(metric, summ, st, ct, error))
+  nm <- sentence_name(metric); metric <- nm$name; u <- nm$unit
   k <- nrow(summ)
   f2 <- function(x) if (is.na(x)) "n/a" else sprintf("%.2f", x)     # one value has no SD / SEM
   if (k < 2)
@@ -944,28 +960,28 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
                                        if (st$unit == "replicate") "plate" else "plaque"))
     }
     if (st$unit == "replicate")
-      return(sprintf("%s in %s was %s ± %s (mean ± SEM of %s; %s) vs %s %s ± %s (%s; %s); %s on plate means, %s%s.",
-                     metric, summ$group[1], f2(us$mean[1]), f2(us$sem[1]),
+      return(sprintf("%s in %s was %s ± %s%s (mean ± SEM of %s; %s) vs %s %s ± %s%s (%s; %s); %s on plate means, %s%s.",
+                     metric, summ$group[1], f2(us$mean[1]), f2(us$sem[1]), u,
                      if (us$n[1] == 1) "1 plate mean" else sprintf("%d plate means", us$n[1]),
                      n_word(summ$n[1], "plaque"),
-                     summ$group[2], f2(us$mean[2]), f2(us$sem[2]), n_word(us$n[2], "plate"),
+                     summ$group[2], f2(us$mean[2]), f2(us$sem[2]), u, n_word(us$n[2], "plate"),
                      n_word(summ$n[2], "plaque"), st$test, p_eq(st$p), d_txt))
     nfmt <- function(i) paste0(sprintf("n=%d", summ$n[i]),
                                if (st$have_rep) paste0(", ", n_word(summ$n_plates[i], "plate")) else " plaques")
-    return(sprintf("%s in %s was %s ± %s (%s) vs %s %s ± %s (%s); %s, %s%s.",
-                   metric, summ$group[1], f2(summ$mean[1]), f2(summ$sd[1]), nfmt(1),
-                   summ$group[2], f2(summ$mean[2]), f2(summ$sd[2]), nfmt(2), st$test, p_eq(st$p), d_txt))
+    return(sprintf("%s in %s was %s ± %s%s (%s) vs %s %s ± %s%s (%s); %s, %s%s.",
+                   metric, summ$group[1], f2(summ$mean[1]), f2(summ$sd[1]), u, nfmt(1),
+                   summ$group[2], f2(summ$mean[2]), f2(summ$sd[2]), u, nfmt(2), st$test, p_eq(st$p), d_txt))
   }
   # three or more samples: each sample's numbers for the unit that was tested, then the test
   us <- st$unit_stats
   post <- if (is.na(st$posthoc)) "" else paste0("; pairwise comparisons: ", st$posthoc)
   if (st$unit == "replicate") {
-    items <- sprintf("%s %s ± %s (%s; %s)", summ$group, vapply(us$mean, f2, ""), vapply(us$sem, f2, ""),
+    items <- sprintf("%s %s ± %s%s (%s; %s)", summ$group, vapply(us$mean, f2, ""), vapply(us$sem, f2, ""), u,
                      vapply(us$n, n_word, "", "plate"), vapply(summ$n, n_word, "", "plaque"))
     return(sprintf("%s (mean ± SEM of plate means; n = plates, plaques in brackets): %s. %s on plate means across %d groups, %s%s.",
                    metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post))
   }
-  items <- sprintf("%s %s ± %s (n=%d plaques)", summ$group, vapply(summ$mean, f2, ""), vapply(summ$sd, f2, ""), summ$n)
+  items <- sprintf("%s %s ± %s%s (n=%d plaques)", summ$group, vapply(summ$mean, f2, ""), vapply(summ$sd, f2, ""), u, summ$n)
   sprintf("%s (mean ± SD per plaque): %s. %s across %d groups, %s%s. NOTE: the unit tested was the plaque (pseudoreplication; plaques from one plate are not independent), so add plate replicates.",
           metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post)
 }
@@ -974,6 +990,7 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
 # ct: center_table() over every value (the statistics and the sentence use every value).
 median_sentence <- function(metric, summ, st, ct, error = "auto") {
   error <- effective_error("median", error)
+  nm <- sentence_name(metric); metric <- nm$name; u <- nm$unit
   k <- nrow(summ)
   if (k < 2)
     return(sprintf("%s: only one sample (%s), so nothing was compared.", metric,
@@ -985,8 +1002,8 @@ median_sentence <- function(metric, summ, st, ct, error = "auto") {
   val <- function(g) {
     r <- ct[as.character(ct$group) == g, ]
     if (!nrow(r) || is.na(r$cen)) return("n/a")
-    if (error == "iqr" && is.finite(r$lo) && is.finite(r$hi) && r$hi > r$lo)
-      sprintf("%.2f (%.2f\u2013%.2f)", r$cen, r$lo, r$hi) else sprintf("%.2f", r$cen)
+    paste0(if (error == "iqr" && is.finite(r$lo) && is.finite(r$hi) && r$hi > r$lo)
+      sprintf("%.2f (%.2f\u2013%.2f)", r$cen, r$lo, r$hi) else sprintf("%.2f", r$cen), u)
   }
   nn <- function(i) {
     g <- as.character(summ$group[i])
@@ -2159,7 +2176,7 @@ server <- function(input, output, session) {
                  if (!is.null(np) && np$compact && superplot) "n = plaques, N = plates.")
     g <- g +
       labs(title = if (nzchar(input$title %||% "")) input$title else NULL,
-           y = if (nzchar(input$ylab %||% "")) input$ylab else metric_name(),
+           y = if (nzchar(input$ylab %||% "")) input$ylab else axis_label(metric_name()),
            x = if (nzchar(input$xlab %||% "")) input$xlab else NULL) +
       theme_classic(base_size = lk$base_size, base_family = family) +
       theme(plot.title = element_text(face = "bold"),

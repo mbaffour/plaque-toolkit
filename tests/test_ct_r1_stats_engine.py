@@ -320,7 +320,7 @@ def test_A7_paste_sentence_is_only_the_sentence(tmp_path):
     res = ps.run(_args(tmp_path, _frame()))
     s = ps.paste_sentence("diameter_mm", res["summary"], res["omni"], res["unit"], res["have_rep"])
     assert "##" not in s and "\n" not in s
-    assert s.startswith("diameter_mm differed between the 3 samples (one-way ANOVA on plate means")
+    assert s.startswith("Diameter differed between the 3 samples (one-way ANOVA on plate means")
     assert "Pairwise (Tukey HSD)" in s and "T4 " in s
 
 
