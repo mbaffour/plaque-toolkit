@@ -327,11 +327,13 @@ def draw_contours(image, green_df, red_df, other_df, plate_df):
             colour, draw_line = WATERSHED_BGR, _watershed_outline()[1]
         draw_one_contour(image_copy, green, colour, draw_line)
         if debug_mode:
-            for index, red in red_df.iterrows():
-                draw_one_contour(image_copy, red, RED_BGR)
             for index, other in other_df.iterrows():
                 # draw_one_contour(image_copy, other, (200, 150, 150))
                 draw_one_contour(image_copy, other, OTHER_BGR)
+            # red AFTER grey: every red outline is also in other_df, so grey drawn last hid the
+            # whole class that the key listed (L12 V-cli-3)
+            for index, red in red_df.iterrows():
+                draw_one_contour(image_copy, red, RED_BGR)
             for index, plate in plate_df.iterrows():
                 draw_one_contour(image_copy, plate, DISH_BGR)
 
@@ -365,10 +367,14 @@ def draw_one_contour(image, c_df, color, draw_line=None):
     return image_w_contours
 
 
-def overlay_classes(green_df, red_df, other_df, plate_df):
+def overlay_classes(green_df, red_df, other_df, plate_df, drawn=None):
     """[(name, RGB, line style)] of the outline classes draw_contours really draws on this
     image (L12 ROB-F18). The debug outlines are drawn inside the plaque loop, so a plate with
-    no plaque has no outline at all."""
+    no plaque has no outline at all.
+
+    ``drawn`` = (overlay, image it was drawn on): a solid class whose colour is nowhere on the
+    overlay (painted over completely) is left out of the key (L12 V-cli-3). The anti-aliased
+    dash-dot has no pixel of its exact colour and is listed whenever such a plaque exists."""
     if not len(green_df):
         return []
     rgb = lambda bgr: tuple(reversed(bgr))
@@ -387,6 +393,11 @@ def overlay_classes(green_df, red_df, other_df, plate_df):
                               (plate_df, "dish candidate", DISH_BGR)):
             if len(df):
                 spec.append((name, rgb(bgr), "solid"))
+    if drawn is not None:
+        output, base = drawn
+        changed = (output != base).any(axis=2)      # grey (100,100,100) can be in the photo too
+        spec = [c for c in spec if c[2] != "solid"
+                or (changed & (output == rgb(c[1])).all(axis=2)).any()]
     return spec
 
 
@@ -402,13 +413,13 @@ def _no_key(exc):
               "matplotlib; the measurements are not affected." % (type(exc).__name__, exc))
 
 
-def overlay_key(green_df, red_df, other_df, plate_df):
+def overlay_key(green_df, red_df, other_df, plate_df, drawn=None):
     """The legend key of one overlay (plaque_stats/legend_key.py through plaque_gui's one
     outline-key builder), or None when nothing is outlined or matplotlib is missing."""
     try:
         # legend_key directly, not plaque_gui: a default run loads no app module
         from plaque_stats import legend_key
-        spec = overlay_classes(green_df, red_df, other_df, plate_df)
+        spec = overlay_classes(green_df, red_df, other_df, plate_df, drawn)
         if not spec:
             return None
         entries = [legend_key.entry(name, "#%02X%02X%02X" % rgb, kind="line",
@@ -1220,7 +1231,8 @@ def _process_one(image_path, plate_size, run_images, args):
 
         if not os.path.exists(out_dir_path):
             os.makedirs(out_dir_path)
-        key = overlay_key(green_df_copy, red_df_copy, other_df_copy, plate_df_copy)
+        key = overlay_key(green_df_copy, red_df_copy, other_df_copy, plate_df_copy,
+                          drawn=(output, clr_high_contrast))
         if key is not None and args.get('key_on_figure'):
             try:
                 import plaque_gui
