@@ -23,7 +23,7 @@ set "FOLDER=%~1"
 if "%FOLDER%"=="" set "FOLDER=%SCRIPT_DIR%plates"
 if not exist "%FOLDER%" (
   echo.
-  echo  Put your plate photos in:  %FOLDER%
+  echo  Put your plate photos in:  "%FOLDER%"
   echo  or drag a folder onto this file, then run again.
   echo.
   pause & exit /b 1
@@ -42,13 +42,13 @@ set /p "PLATE=Petri dish diameter in mm [default 100]: "
 
 cd /d "%SCRIPT_DIR%"
 echo.
-echo === Measuring every plate in: %FOLDER% ===
+echo === Measuring every plate in: "%FOLDER%" ===
 %PYCMD% "plaque_size_tool.py" -d "%FOLDER%" -p %PLATE% %SMALL% %PUB%
 echo.
 echo === Building summary.csv (one row per plate) ===
 %PYCMD% "summarize_plates.py" -o "out"
 echo.
 echo Per-plate CSVs (data-green-*.csv) + summary.csv are in:
-echo   %SCRIPT_DIR%out
+echo   "%SCRIPT_DIR%out"
 start "" "%SCRIPT_DIR%out"
 pause

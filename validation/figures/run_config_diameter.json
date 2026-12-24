@@ -1,5 +1,5 @@
 {
-  "data": "C:/Users/mbaff/Downloads/Plaque Size Tool/validation/paired_toolkit_vs_fiji.csv",
+  "data": "paired_toolkit_vs_fiji.csv",
   "tool_col": "diam_tool_mm",
   "manual_col": "diam_fiji_mm",
   "unit": "mm",

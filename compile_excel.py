@@ -2,7 +2,8 @@
 
 Sheets:
   - Summary (per photo)   one row per photo: normal & sensitive counts + median/mean Ø, dish info
-  - Stats (per sample)    one row per sample: plate-level mean +/- SD of count & diameter (n=plates)
+  - Stats (per sample)    one row per sample: plate-level mean +/- SD of count & diameter (n=plates;
+                          N_PLATES_SIZED_<mode> = plates behind the diameter columns)
   - Normal - all plaques  every plaque (validated -small gate), long format
   - Sensitive - all plaques  every plaque (sensitive mode), long format
 
@@ -29,6 +30,21 @@ ORDER = ["WT", "2-4", "DTR", "G12E", "I70T", "T65I", "T71A"]
 
 def sample_key(s):
     return (ORDER.index(s) if s in ORDER else len(ORDER), s)
+
+
+# L12 SEC-S2: Excel reads a cell that starts with one of these as a formula (or may, on re-entry)
+_FORMULA_START = ("=", "+", "-", "@")
+
+
+def _text_stays_text(ws):
+    """Sample, folder and file names (and column names from the per-plate CSVs) are TEXT. Mark
+    any that start like a formula as a quoted string; the value itself is unchanged and numbers
+    are never touched."""
+    for row in ws.iter_rows():
+        for c in row:
+            if isinstance(c.value, str) and c.value.startswith(_FORMULA_START):
+                c.data_type = "s"
+                c.quotePrefix = True
 
 
 def main():
@@ -127,6 +143,11 @@ def main():
         if sub.empty:
             continue
         row = {"SAMPLE": sample, "N_PLATES": len(sub)}
+        # L12 SCI-Z2: the diameter columns are over the plates that HAVE a size, which can be
+        # fewer than N_PLATES (no plaques, or all flagged), and differs between modes
+        for m in modes:
+            row["N_PLATES_SIZED_%s" % m] = int(pd.to_numeric(sub["%s_median_mm" % m],
+                                                             errors="coerce").count())
         for m in modes:
             counts = pd.to_numeric(sub["%s_count" % m], errors="coerce").dropna()
             med = pd.to_numeric(sub["%s_median_mm" % m], errors="coerce").dropna()  # per-plate medians
@@ -157,6 +178,8 @@ def main():
             normal_all.to_excel(xl, sheet_name="Normal - all plaques", index=False)
         if "sensitive" in modes:
             sens_all.to_excel(xl, sheet_name="Sensitive - all plaques", index=False)
+        for ws in xl.book.worksheets:
+            _text_stays_text(ws)
     print("WROTE", outp)
     print("  photos:", len(photo_df), "| samples:", len(stats_df),
           "| normal plaques:", len(normal_all), "| sensitive plaques:", len(sens_all))

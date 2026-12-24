@@ -53,7 +53,7 @@ cd /d "%SCRIPT_DIR%"
 
 echo.
 echo Done. Results (plaques_all.csv, per_phage.csv, qc.csv, overlays) are in:
-echo   %SCRIPT_DIR%out_turbidity
+echo   "%SCRIPT_DIR%out_turbidity"
 echo.
 start "" "%SCRIPT_DIR%out_turbidity"
 pause

@@ -8,10 +8,16 @@ Usage:
   (--ppm is mm-per-pixel from our dish calibration; omit to report pixels only)
 """
 import argparse
-import os, os, json
+import os, json, sys
 import numpy as np
 import cv2
-from ultralytics import YOLO
+
+# L12 SEC-S10: ultralytics' documented switches -- no online check, update check or telemetry, and
+# no pip auto-install. Set BEFORE ultralytics is first imported; a value you set yourself wins.
+os.environ.setdefault("YOLO_OFFLINE", "true")
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+
+from ultralytics import YOLO  # noqa: E402
 
 
 def starts(total, tile, stride):
@@ -111,6 +117,15 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out_dir, exist_ok=True)
 
+    # L12 SEC-S6: this file is also run by path (two-env runner), so put the repo root on the path
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.append(root)
+    from precise import weights_check
+    try:
+        weights_check.verify(a.weights)
+    except weights_check.WeightsError as e:
+        raise SystemExit(str(e))
     model = YOLO(a.weights)
     img = cv2.imread(a.image)
     if img is None:

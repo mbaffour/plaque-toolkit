@@ -1,6 +1,7 @@
 """Entry point for the unified Plaque Toolkit desktop app.
 
   python plaque_app.py                  -> launch the GUI
+  python plaque_app.py --help | --version
   python plaque_app.py --smoke          -> headless self-test (packaging acceptance gate)
   python plaque_app.py --uitest         -> headless construct-the-GUI self-test
   python plaque_app.py --precise-smoke  -> run the in-process Precise pipeline on the
@@ -12,6 +13,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)   # so `import plaque_size_tool` / `import app...` resolve when frozen
+
+# L12 SEC-S10: ultralytics' documented switches -- no online check, update check or telemetry, and
+# no pip auto-install. Set BEFORE ultralytics is first imported; a value you set yourself wins.
+os.environ.setdefault("YOLO_OFFLINE", "true")
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 
 
 def _precise_smoke(extra=None):
@@ -66,8 +72,49 @@ def _precise_smoke(extra=None):
     return 0
 
 
+USAGE = """Plaque Toolkit desktop app.
+usage: plaque_app.py                      open the app
+       plaque_app.py --smoke [IMAGE]      self-test without a window
+       plaque_app.py --uitest             self-test that builds the window off screen
+       plaque_app.py --precise-smoke [IMAGE]  self-test of the Precise engine
+       plaque_app.py --help | --version"""
+
+MODES = ("--smoke", "--precise-smoke", "--uitest")
+# options Qt itself takes (value follows), still passed through to QApplication
+QT_VALUE_OPTIONS = ("-platform", "-style", "-stylesheet", "-geometry")
+
+
+def _unknown_argument(argv):
+    """The first argument the app does not understand, or None. File paths (a photo dropped on
+    the program) and macOS's -psn_* are let through as before."""
+    skip = False
+    for a in argv:
+        if skip:
+            skip = False
+        elif a in QT_VALUE_OPTIONS:
+            skip = True
+        elif a.startswith("-psn_") or (not a.startswith("-") and os.path.exists(a)):
+            continue
+        else:
+            return a
+    return None
+
+
 def main():
     argv = sys.argv[1:]
+    # L12 ROB-F12: answer these BEFORE any GUI import; anything unknown used to open the window
+    if "-h" in argv or "--help" in argv:
+        print(USAGE)
+        return 0
+    if "--version" in argv:
+        from _version import __version__
+        print("Plaque Toolkit " + __version__)
+        return 0
+    if not (argv and argv[0] in MODES):
+        bad = _unknown_argument(argv)
+        if bad is not None:
+            print("Unknown argument: %s\n%s" % (bad, USAGE), file=sys.stderr)
+            return 2
     if argv and argv[0] == "--smoke":
         from app.engine_api import smoke
         return smoke(argv[1] if len(argv) > 1 else None)

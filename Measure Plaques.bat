@@ -43,7 +43,7 @@ cd /d "%SCRIPT_DIR%"
 :loop
 if "%~1"=="" goto done
 echo.
-echo === Processing %~nx1 ===
+echo === Processing "%~nx1" ===
 %PYCMD% "plaque_size_tool.py" -i "%~1" -p %PLATE% %SMALL% %PUB%
 shift
 goto loop
@@ -51,6 +51,6 @@ goto loop
 :done
 echo.
 echo All done. Results (CSV + annotated image) are in:
-echo   %SCRIPT_DIR%out
+echo   "%SCRIPT_DIR%out"
 echo.
 start "" "%SCRIPT_DIR%out"

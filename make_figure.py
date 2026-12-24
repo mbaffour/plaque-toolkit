@@ -117,7 +117,14 @@ def main():
         ORDER = [s.strip() for s in a.order.split(",") if s.strip()]
 
     plt.rcParams.update({"font.size": FONT, "axes.linewidth": 1.0, "svg.fonttype": "none"})
-    df = pd.read_csv(a.csv)
+    # L12 ROB-F12: one sentence instead of a traceback
+    if not os.path.isfile(a.csv):
+        raise SystemExit("make_figure.py needs a CSV of plaque sizes and there is no file %s: "
+                         "give one with --csv FILE." % a.csv)
+    try:
+        df = pd.read_csv(a.csv)
+    except pd.errors.EmptyDataError:
+        raise SystemExit("make_figure.py: %s is empty; give --csv a table of plaque sizes." % a.csv)
     if "MODE" in df.columns:                       # combined file -> pick the mode
         df = df[df["MODE"] == a.mode].copy()
     else:                                          # already a single-mode file (plot_data_<mode>.csv)

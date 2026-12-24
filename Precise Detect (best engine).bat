@@ -35,9 +35,9 @@ set /p "PLATE=Petri dish diameter in mm [default 100]: "
 set "OUT=%SCRIPT_DIR%out_precise\%~n1"
 cd /d "%SCRIPT_DIR%"
 echo.
-echo === Precise detection: %~nx1  (this runs PlaqSeg on CPU, give it a minute) ===
+echo === Precise detection: "%~nx1"  (this runs PlaqSeg on CPU, give it a minute) ===
 %PYCMD% "precise\run_precise.py" --image "%~1" --out "%OUT%" --tag "%~n1" --plate-mm %PLATE%
 echo.
-echo Output folder: %OUT%
+echo Output folder: "%OUT%"
 start "" "%OUT%"
 pause

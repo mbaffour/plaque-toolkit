@@ -14,7 +14,9 @@ ENV HOME=/home/user \
     PATH=/home/user/.local/bin:$PATH \
     MPLBACKEND=Agg \
     MPLCONFIGDIR=/tmp/mpl \
-    YOLO_CONFIG_DIR=/tmp/ultralytics
+    YOLO_CONFIG_DIR=/tmp/ultralytics \
+    YOLO_OFFLINE=true \
+    YOLO_AUTOINSTALL=false
 WORKDIR /home/user/app
 
 # The toolkit (public). Weights are committed as normal files, so a plain shallow clone is enough.

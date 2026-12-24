@@ -7,7 +7,7 @@ rem    2. the 'plaque' conda env python found next to a discoverable conda
 rem    3. `conda run -n plaque` (works as long as conda is on PATH)
 rem  The first one that works wins.  Double-click this file to run.
 rem ====================================================================
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 set "SCRIPT_DIR=%~dp0"
 cd /d "%SCRIPT_DIR%"
 

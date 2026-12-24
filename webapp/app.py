@@ -9,12 +9,17 @@
 #
 # Run locally:   shiny run --launch-browser webapp/app.py      (from the repo root, plaqueapp env)
 # -----------------------------------------------------------------------------------------------
+import atexit
 import os
 import sys
 import shutil
 import tempfile
 
 os.environ.setdefault("MPLBACKEND", "Agg")
+# L12 SEC-S10: ultralytics' documented switches -- no online check, update check or telemetry, and
+# no pip auto-install. Set BEFORE ultralytics is first imported; a value you set yourself wins.
+os.environ.setdefault("YOLO_OFFLINE", "true")
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)                       # repo root — where precise/, _plaqseg/, etc. live
@@ -25,27 +30,52 @@ import pandas as pd
 from shiny import App, ui, render, reactive, req
 
 # ------------------------------------------------------------------ engine ----
-_TMP_DIRS = []            # temp folders of earlier requests; purged on the next request
+# L12 SEC-S9: every temp folder of the app is under one root, removed when the server exits.
+_TMP_ROOT = tempfile.mkdtemp(prefix="plaque_web_")
+atexit.register(shutil.rmtree, _TMP_ROOT, ignore_errors=True)
 
 
-def _purge_old_tmp(keep=1):
-    """\"Nothing is stored\" was only true until the Space restarted: every upload and every
-    result folder was left behind (AUDIT-2026-10.md, PT-40). Keep the latest `keep`."""
-    while len(_TMP_DIRS) > keep:
-        d = _TMP_DIRS.pop(0)
-        shutil.rmtree(d, ignore_errors=True)
+def _new_tmp(prefix):
+    os.makedirs(_TMP_ROOT, exist_ok=True)       # a long-running host may have cleared /tmp
+    return tempfile.mkdtemp(prefix=prefix, dir=_TMP_ROOT)
 
 
-def _run_precise(image_path, plate_mm, clf):
+class _SessionFiles:
+    """The one result folder a visitor's page still needs (for the overlay and downloads). It is
+    per session, so one visitor's run never deletes another's result."""
+    out_dir = None
+
+    def purge(self):
+        if self.out_dir:
+            shutil.rmtree(self.out_dir, ignore_errors=True)
+            self.out_dir = None
+
+
+def _run_precise(image_path, plate_mm, clf, out_dir):
     """Call the repo's in-process Precise pipeline. Returns (summary, df, overlay_path)."""
     import precise.pipeline as pipe
-    out_dir = tempfile.mkdtemp(prefix="precise_web_")
-    _TMP_DIRS.append(out_dir)
     summary = pipe.run_inprocess(image_path, plate_mm=float(plate_mm), out_dir=out_dir,
                                  clf=bool(clf))
     csv, overlay = summary.get("csv"), summary.get("overlay")
     df = pd.read_csv(csv) if csv and os.path.exists(csv) else pd.DataFrame()
     return summary, df, overlay
+
+
+def _measure_upload(files, src, name, plate_mm, clf):
+    """Measure one upload. Our copy of the photo is deleted as soon as the run ends (Shiny
+    deletes its own upload when the page is closed); the previous result is deleted first."""
+    files.purge()
+    upload = _new_tmp("upload_")
+    try:
+        img = os.path.join(upload, "plate" + (os.path.splitext(name)[1] or ".png"))
+        shutil.copyfile(src, img)
+        files.out_dir = _new_tmp("precise_web_")
+        return _run_precise(img, plate_mm, clf, files.out_dir)
+    except BaseException:
+        files.purge()
+        raise
+    finally:
+        shutil.rmtree(upload, ignore_errors=True)
 
 
 HELP = """
@@ -70,7 +100,9 @@ validated code as the desktop app (PST detector + PlaqSeg YOLO + a ResNet precis
    against manual Fiji tracing (ICC 0.974). See the repo's <code>validation/</code>.</li>
 <li>Precise is <b>conservative on very dense plates</b> (it under-counts rather than guessing). For
    crowded plates, the desktop app adds manual add/erase tools.</li>
-<li>Nothing is stored — your image is processed in a temp folder and discarded.</li>
+<li>Nothing is kept: your photo and results are held in temporary folders only while this page is
+   open, and deleted when you close it. (If the server is stopped abruptly, temporary files can
+   remain until the host clears them.)</li>
 </ul>
 </div>
 """
@@ -101,6 +133,8 @@ app_ui = ui.page_sidebar(
 def server(input, output, session):
     result = reactive.value(None)          # (summary, df, overlay_path) or None
     busy = reactive.value(False)
+    files = _SessionFiles()
+    session.on_ended(files.purge)           # L12 SEC-S9: closing the page deletes the result
 
     @reactive.effect
     @reactive.event(input.go)
@@ -111,19 +145,12 @@ def server(input, output, session):
             return
         busy.set(True)
         result.set(None)
-        # copy upload to a temp file with a real extension the readers accept
-        src = f[0]["datapath"]
-        ext = os.path.splitext(f[0]["name"])[1] or ".png"
-        _purge_old_tmp(keep=4)      # keep a few: another user may still be downloading theirs
-        tmp = tempfile.mkdtemp(prefix="upload_")
-        _TMP_DIRS.append(tmp)
-        img = os.path.join(tmp, "plate" + ext)
-        shutil.copyfile(src, img)
         try:
             with ui.Progress(min=0, max=1) as p:
                 p.set(0.1, message="Detecting plaques…",
                       detail="Precise engine on CPU — this can take ~20–60 s.")
-                summary, df, overlay = _run_precise(img, input.plate_mm(), input.clf())
+                summary, df, overlay = _measure_upload(files, f[0]["datapath"], f[0]["name"],
+                                                       input.plate_mm(), input.clf())
                 p.set(1.0, message="Done")
             result.set((summary, df, overlay))
         except Exception as e:                              # noqa: BLE001
