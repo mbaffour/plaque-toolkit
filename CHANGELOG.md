@@ -53,10 +53,10 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   `run_metadata.json` gains `complete`, `cancelled`, `skipped_files`. When a plate is measured
   again, its earlier per-image files are renamed `stale_<file>` first and removed once the new
   ones are written, so a plate that fails no longer leaves an old CSV looking current.
-* **Watershed outlines are dash-dot.** Plaques recovered by the watershed split were solid cyan;
-  they are now cyan dash-dot in the app, in saved overlays, in the `--watershed` command-line
-  overlay and in every key and legend text, so they can be told apart without colour. Default
-  overlays are byte-identical.
+* **Watershed outlines are dash-dot.** Plaques recovered by the watershed split were drawn with
+  a solid line; they are now dash-dot (purple in the app, in Batch and in saved app figures;
+  cyan in the `--watershed` command-line overlay), and every key and legend text says so, so
+  they can be told apart without colour. Default overlays are byte-identical.
 * **Batch progress counts finished plates.** Folders of three or more images are measured up to
   four at a time (see Speed), so plates finish out of order: the status reads "k of N plates
   done (latest: ...)", and a script reading `progress` lines sees names out of order.
