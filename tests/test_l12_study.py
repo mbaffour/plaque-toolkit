@@ -382,7 +382,7 @@ def test_uxa14_spread_note_beside_the_chips_and_report_headings(st, dialogs):
     assert why[0].startswith("Test choice: one-way ANOVA, followed by Tukey HSD.") and len(why) == 1
     assert check[0] == st._words("Sensitivity: " + ps.sensitivity_text(omni))
     assert st._words("Note: " + note) in check
-    assert sentence[0].startswith("Diameter (mm) differed between the 3 samples")
+    assert sentence[0].startswith("Diameter differed between the 3 samples")   # L12 analyze3
     assert sentence[1] == "Figure: " + st.fig_caption.text()
     st._refresh_tree()                                       # a data change takes the note away
     assert st.caution_lbl.text() == "" and st.caution_lbl.isHidden()
@@ -444,7 +444,7 @@ def test_uxa18_the_figure_canvas_is_named_with_the_result_sentence(st, dialogs):
     st.analyse_btn.click()
     name = st.canvas.accessibleName()
     assert name == _sections(st.report.toPlainText())[3][0]
-    assert name.startswith("Diameter (mm) differed between the 3 samples")
+    assert name.startswith("Diameter differed between the 3 samples")   # L12 analyze3
     st.center_sel.setCurrentIndex(st.center_sel.findData("median"))   # a new canvas, a new name
     assert "median" in st.canvas.accessibleName()
     assert st.canvas.accessibleName() == _sections(st.report.toPlainText())[3][0]

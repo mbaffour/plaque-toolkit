@@ -148,7 +148,7 @@ def test_engine_exit_is_a_message_not_a_dead_app(st, dialogs, tmp_path, monkeypa
     st.analyse_btn.click()
     assert st.zip_btn.isEnabled()
     real_run = ps.run
-    monkeypatch.setattr(ps, "run", lambda args: (_ for _ in ()).throw(SystemExit("[error] engine said no")))
+    monkeypatch.setattr(ps, "run", lambda args, **kw: (_ for _ in ()).throw(SystemExit("[error] engine said no")))
     dialogs["save"].append((str(tmp_path / "x.zip"), ""))
     st.zip_btn.click()
     assert "engine said no" in st.err.text() and not os.path.exists(tmp_path / "x.zip")

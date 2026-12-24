@@ -1028,15 +1028,21 @@ class StudyTab(QWidget):
         self.jitter = QDoubleSpinBox(); self.jitter.setRange(0, 0.30); self.jitter.setValue(0.08); self.jitter.setSingleStep(0.01); self.jitter.setDecimals(2)
         self.alpha = QDoubleSpinBox(); self.alpha.setRange(0.05, 1.0); self.alpha.setValue(0.55); self.alpha.setSingleStep(0.05); self.alpha.setDecimals(2)
         self.alpha.setToolTip("Violin opacity: higher = more solid (0.55 is the default look).")
-        # L12 UXA-2: down to a journal's single column (3.34 in = 85 mm); the engine has no minimum
-        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.34, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
+        # L12 UXA-2: down to a journal's single column (the preset is 83 mm = 3.27 in); the engine has no minimum
+        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.2, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
         self.height_in = QDoubleSpinBox(); self.height_in.setRange(3, 12); self.height_in.setValue(5.2); self.height_in.setSingleStep(0.2); self.height_in.setDecimals(1)
         self.size_sel = QComboBox()
-        for lab, key in [("Custom", None), ("Single column (85 mm)", "single"),
-                         ("Double column (174 mm)", "double")]:
-            self.size_sel.addItem(lab, key)
-        self.size_sel.setToolTip("A journal's column width: sets width, height and point size. The figure "
-                                 "is drawn at its final size, so place it at 100 % (do not rescale it).")
+        # L12 analyze3: the NUMBERS are the engine's (ps.SIZE_PRESETS, read when a preset is used).
+        # Only the names are written here: importing the engine to build the window would load
+        # scipy at every start and switch matplotlib's backend (a test keeps the two in step).
+        self.size_sel.addItem("Custom", None)
+        if self._stats_ok:                                   # Light build: Custom only
+            self.size_sel.addItem("Single column (85 mm)", "single")
+            self.size_sel.addItem("Double column (174 mm)", "double")
+        self.size_sel.setToolTip("A journal's column width: sets width, height and the text and line "
+                                 "sizes. The figure is drawn at its final size, so place it at 100 % "
+                                 "(do not rescale it).")
+        self._own_size = None                # the user's width and height while a preset is chosen
         self.dpi_in = QSpinBox(); self.dpi_in.setRange(72, 600); self.dpi_in.setValue(300); self.dpi_in.setSingleStep(50)
         self.dpi_in.setToolTip("Resolution of every raster export (Save figure, legend key, ZIP), TIFF included.")
         self.seed_in = QSpinBox(); self.seed_in.setRange(0, 9999); self.seed_in.setValue(7)
@@ -1073,7 +1079,7 @@ class StudyTab(QWidget):
                            self.frame_cb], hspace=12))
 
         self.size_sel.currentIndexChanged.connect(self._on_size_preset)
-        for sp in (self.width_in, self.height_in, self.point_size):
+        for sp in (self.width_in, self.height_in):
             sp.valueChanged.connect(self._on_size_edited)
         # wire every cosmetic control to a live redraw
         self.center_sel.currentIndexChanged.connect(self._sync_controls)
@@ -1092,23 +1098,34 @@ class StudyTab(QWidget):
         self._sync_controls()
         return box
 
-    # L12 UXA-2: (width in, height in, point size). Rounded down to the column (84.8 and 174.0 mm).
-    # The engine's text sizes are fixed points, so drawing AT the column width is what keeps them
-    # readable; the point size shrinks with the plot.
-    SIZE_PRESETS = {"single": (3.34, 3.0, 8.0), "double": (6.85, 4.5, 14.0)}
+    def _size_preset(self):
+        """The engine's preset chosen under "Figure size", or None for Custom."""
+        key = self.size_sel.currentData()
+        return _engine().SIZE_PRESETS.get(key) if key else None
 
     def _on_size_preset(self, *_):
-        preset = self.SIZE_PRESETS.get(self.size_sel.currentData())
-        if preset is None:                      # Custom: the numbers stay as they are
-            return
-        for sp, value in zip((self.width_in, self.height_in, self.point_size), preset):
+        """L12 analyze3: the boxes SHOW the preset's width and height (_opts takes the engine's
+        exact numbers); Custom gives the user's own back. The point size stays the user's: the
+        preset scales it with the rest, as in the web app."""
+        preset = self._size_preset()
+        boxes = (self.width_in, self.height_in)
+        if preset is None:
+            if self._own_size is None:
+                return
+            values, self._own_size = self._own_size, None
+        else:
+            if self._own_size is None:
+                self._own_size = tuple(sp.value() for sp in boxes)
+            values = (preset["width"], preset["height"])
+        for sp, value in zip(boxes, values):
             sp.blockSignals(True)
             sp.setValue(value)
             sp.blockSignals(False)
         self._on_cosmetic()                     # one redraw
 
     def _on_size_edited(self, *_):
-        """A width, height or point size typed by hand is no longer the preset."""
+        """A width or height typed by hand is no longer the preset."""
+        self._own_size = None
         self.size_sel.blockSignals(True)
         self.size_sel.setCurrentIndex(0)
         self.size_sel.blockSignals(False)
@@ -1946,6 +1963,11 @@ class StudyTab(QWidget):
                 out.append(sub)
         return out
 
+    @staticmethod
+    def _column(metric_key):
+        """The measured column the engine is given (and names its files and sentences by)."""
+        return "diameter_mm" if metric_key == "diam" else "area_mm2"
+
     def _opts(self, metric_key):
         ps = _engine()
         o = dict(ps.DEFAULTS)
@@ -1970,6 +1992,9 @@ class StudyTab(QWidget):
         o["violin_alpha"] = float(self.alpha.value())
         o["width"] = float(self.width_in.value())
         o["height"] = float(self.height_in.value())
+        preset = self._size_preset()                 # L12 analyze3: exactly as the web app does
+        if preset:
+            o.update(width=preset["width"], height=preset["height"], size_scale=preset["size_scale"])
         o["dpi"] = int(self.dpi_in.value())
         o["seed"] = int(self.seed_in.value())
         default_y = "Diameter (mm)" if metric_key == "diam" else "Area (mm²)"
@@ -2154,7 +2179,7 @@ class StudyTab(QWidget):
             self._invalidate_analysis()
             self._warn("Add at least two plates (ideally ≥2 samples) before analyzing."); return
         metric_key = self.metric_sel.currentData()
-        vcol = "diameter_mm" if metric_key == "diam" else "area_mm2"
+        vcol = self._column(metric_key)
         metric_name = "Diameter (mm)" if metric_key == "diam" else "Area (mm²)"
         tidy = self._tidy_frame()
         df = tidy.rename(columns={vcol: "value"})[["group", "subgroup", "replicate", "value"]].copy()
@@ -2256,7 +2281,7 @@ class StudyTab(QWidget):
         sc = self._stat_choices()
 
         def compute():                                      # L12 SP-1: no widgets in here
-            stats = study_jobs.Computed(
+            stats = ps.Computed(
                 ps.run_stats, df, order, sc["unit"], sc["parametric"], equal_var=sc["equal_var"],
                 posthoc=sc["posthoc"], control=sc["control"], detect=sc.get("detect"))
             omni, posthoc, unit, have_rep = stats.value
@@ -2455,7 +2480,9 @@ class StudyTab(QWidget):
                      % (100 * icc["icc"], icc["icc"], icc["n_plates"], icc["n_plaques"]))
         L += ["⚠ " + w for w in omni.get("warnings") or []]
         L += ["Note: " + n for n in omni.get("notes") or []]
-        sentence = [ps.paste_sentence(metric_name, summ, omni, unit, have_rep, o, centers=centers)]
+        # L12 analyze3: the COLUMN name, so the screen words the values and units as the ZIP's report
+        sentence = [ps.paste_sentence(self._column(pl["metric_key"]), summ, omni, unit, have_rep, o,
+                                      centers=centers)]
         ft = self._figure_text()
         if ft:
             sentence += ["", "Figure: " + ft]
@@ -2480,7 +2507,7 @@ class StudyTab(QWidget):
         L += ["", "Check"]
         L += ["⚠ " + w for w in warns]
         L += ["Note: " + n for n in notes]
-        sentence = [ps.paste_sentence(pl["metric_name"], comp=comp, unit=unit, control=control,
+        sentence = [ps.paste_sentence(self._column(pl["metric_key"]), comp=comp, unit=unit, control=control,
                                       opts=self._opts(pl["metric_key"]))]
         ft = self._figure_text()
         if ft:
@@ -2557,7 +2584,7 @@ class StudyTab(QWidget):
         parametric, stat_unit = self.param_sel.currentData(), self.unit_sel.currentData()
 
         def compute():                                      # L12 SP-1: no widgets in here
-            return (study_jobs.Computed(ps.grouped_stats, df, group_order, sub_order, control,
+            return (ps.Computed(ps.grouped_stats, df, group_order, sub_order, control,
                                         parametric, unit=stat_unit, return_info=True),
                     ps._plate_means_gs(df),
                     ps.size_warning(df["value"].values, metric_name))   # CT-R3 F8 (as the engine's ZIP)
@@ -2600,40 +2627,29 @@ class StudyTab(QWidget):
         return True
 
     # ---------------------------------------------------------------- figure
-    def _build_fig(self, opts, plot=None, result=None):
-        """`plot`: the engine's figure function, when the caller has replaced it on the module;
-        `result`: the (kind, payload) a job captured, so it does not read the tab's state."""
+    def _build_fig(self, opts, result=None):
+        """`result`: the (kind, payload) a job captured, so it does not read the tab's state."""
         ps = _engine()
         kind, pl = result or self._last
-        plot = plot or (ps.plot_violin if kind == "single" else ps.plot_grouped)
+        plot = ps.plot_violin if kind == "single" else ps.plot_grouped
         if kind == "single":
             return plot(pl["df"], pl["order"], opts, pl["metric_name"], pl["posthoc"])
         o = dict(opts); o["_sublabel"] = "2nd factor"
         return plot(pl["df"], pl["group_order"], pl["sub_order"], pl["control"], o,
                                pl["metric_name"], pl["comparisons"])
 
-    def _render(self, opts):
-        """A fresh figure from the current state; a failure closes any half-built figure and
-        re-raises (StatsError / SystemExit included)."""
-        import matplotlib.pyplot as plt
-        before = set(plt.get_fignums())
-        try:
-            return self._build_fig(opts)
-        except BaseException:
-            for n in set(plt.get_fignums()) - before:
-                plt.close(n)
-            raise
-
     def _redraw(self):
         if self._last is None:
             return
         opts = self._opts(self._last[1]["metric_key"])
         try:
-            fig = self._render(opts)
+            fig = self._build_fig(opts)
             # CT-R2 F4/F19: the size the figure really has (a key below makes it taller), taken
             # BEFORE a canvas is attached (a Qt canvas resizes its figure)
             self._fig_size = tuple(float(x) for x in fig.get_size_inches())
-            self.size_lbl.setText(self._size_note(self._fig_size, opts, "Saved figures will be"))
+            note = self._size_note(self._file_size(fig, opts), opts, "Saved figures will be")
+            hint = self._column_hint(opts)
+            self.size_lbl.setText(note + "\n" + hint if hint else note)
         except (Exception, SystemExit) as e:                      # noqa: BLE001 -- CT-R1 F1/F19
             # the old figure no longer matches the controls: take it off screen, keep the results
             self._clear_fig_area(restore_placeholder=True)
@@ -2652,12 +2668,57 @@ class StudyTab(QWidget):
             for b in self._figure_buttons:
                 b.setEnabled(True)
 
+    def _column_hint(self, opts):
+        """L12 analyze3: known limits of the single column (the figure is drawn all the same): at
+        12 violins the n labels reach the y axis; with a 2nd factor and 6 or more violins the
+        value labels sit on the neighbouring violin."""
+        if self.size_sel.currentData() != "single" or not self._last:
+            return ""
+        kind, pl = self._last
+        grouped = kind == "grouped"
+        n = len(pl["group_order"]) * len(pl["sub_order"]) if grouped else len(pl["order"])
+        if n >= 12:
+            return "%d %s do not fit a single column: use the double column." % (
+                n, "violins" if grouped else "samples")
+        if grouped and n >= 6 and opts.get("show_value"):
+            return ("In a single column the value labels crowd the neighbouring violin: use the double "
+                    "column, or untick 'center value'.")
+        return ""
+
     @staticmethod
-    def _size_note(size, opts, lead="Saved at"):
+    def _file_size(fig, opts):
+        """(width, height) in inches of the figure as _save_figure_file writes it."""
+        if opts.get("size_scale"):
+            return tuple(_engine().saved_size_in(fig, int(opts["dpi"])))
+        return tuple(float(x) for x in fig.get_size_inches())
+
+    @staticmethod
+    def _preset_of(opts):
+        """The engine preset these options were made with, or None. Read from `opts`, not from
+        the combo box: the ZIP job asks on the worker thread."""
+        if not opts.get("size_scale"):
+            return None
+        return next((p for p in _engine().SIZE_PRESETS.values()
+                     if (p["width"], p["height"], p["size_scale"])
+                     == (opts["width"], opts["height"], opts["size_scale"])), None)
+
+    def _size_note(self, size, opts, lead="Saved at"):
         """'Saved at 6.0 × 7.5 in: the key was placed below, so the figure is taller than the 5.4 in
         asked for.' (CT-R2 F4: the status and the ZIP used to report the size asked for)."""
         w, h = size
         txt = "%s %.1f × %.1f in" % (lead, w, h)
+        preset = self._preset_of(opts)
+        if preset:                                         # L12 analyze3: what matters is mm
+            mm = _engine().MM_PER_IN
+            txt = "%s %.0f × %.0f mm (%.1f × %.1f in), %s" % (lead, w * mm, h * mm, w, h, preset["label"])
+            if w * mm > preset["column_mm"] + 0.2:
+                return txt + (": wider than the column (long labels need room), so it would be scaled "
+                              "down and the text made smaller; shorten the sample names or use the wider "
+                              "preset.")
+            if h > preset["height"] + 0.15:
+                return txt + (": taller than the preset (%s)." % ("the key is below the plot" if opts.get("legend")
+                                                                  else "long labels or notes need room"))
+            return txt + "."
         aw, ah = float(opts["width"]), float(opts["height"])
         if abs(h - ah) > 0.05 and abs(w - aw) <= 0.05:
             return txt + (": the key was placed below, so the figure is %s than the %.1f in asked for."
@@ -2724,9 +2785,8 @@ class StudyTab(QWidget):
             QTimer.singleShot(0, fit)
 
     def _clear_fig_area(self, restore_placeholder=False):
-        """Remove the current figure container (or placeholder) from the plot area and close its
+        """Remove the current figure container (or placeholder) from the plot area and let go of its
         figure. Optionally restore the 'appears here' placeholder."""
-        import matplotlib.pyplot as plt
         if self._fig_container is not None:
             self.fig_layout.removeWidget(self._fig_container); self._fig_container.setParent(None)
             self._fig_container = None
@@ -2734,12 +2794,7 @@ class StudyTab(QWidget):
         if self.fig_placeholder is not None:
             self.fig_layout.removeWidget(self.fig_placeholder); self.fig_placeholder.setParent(None)
             self.fig_placeholder = None
-        if self._last_fig is not None:
-            try:
-                plt.close(self._last_fig)
-            except Exception:
-                pass
-            self._last_fig = None
+        self._last_fig = None
         self.fig_holder.setMinimumHeight(0)
         if restore_placeholder:
             self.fig_placeholder = QLabel("The violin plot appears here after you click Analyze.")
@@ -2880,12 +2935,17 @@ class StudyTab(QWidget):
         want = next((e for k, e in self._EXT_FOR.items() if (sel or "").startswith(k)), ".png")
         return path + want
 
-    def _save_figure_file(self, fig, path, dpi):
-        """One rule for every figure file (Save figure and the ZIP): the chosen size in inches
-        exactly (no tight crop) at the Export DPI (CT-R1 F20)."""
+    def _save_figure_file(self, fig, path, opts):
+        """One rule for every figure file (Save figure and the ZIP), at the Export DPI: Custom
+        is the chosen size in inches exactly, no tight crop (CT-R1 F20); a journal preset is
+        saved by the engine's rule, so the file is the web app's and run()'s size (L12 analyze3)."""
         import matplotlib
+        dpi = int(opts["dpi"])
+        if opts.get("size_scale"):
+            _engine().save_figure_file(fig, path, dpi)
+            return
         ext = os.path.splitext(path)[1].lower()
-        kw = {"dpi": int(dpi), "facecolor": "white"}
+        kw = {"dpi": dpi, "facecolor": "white"}
         if ext in (".tif", ".tiff"):
             kw["pil_kwargs"] = {"compression": "tiff_lzw"}
         with matplotlib.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42, "ps.fonttype": 42}):
@@ -2902,17 +2962,12 @@ class StudyTab(QWidget):
         self._fig_ext = ext or ".png"
         opts = self._opts(self._last[1]["metric_key"])
         dpi = int(opts["dpi"])
-        import matplotlib.pyplot as plt
-        fig = None
         try:
-            fig = self._render(opts)       # a FRESH figure at exactly the configured size
-            size = tuple(float(x) for x in fig.get_size_inches())
-            self._save_figure_file(fig, path, dpi)
+            fig = self._build_fig(opts)    # a FRESH figure at exactly the configured size
+            size = self._file_size(fig, opts)
+            self._save_figure_file(fig, path, opts)
         except (Exception, SystemExit) as e:                      # noqa: BLE001
             self._warn("Could not save figure: %s" % _stats_message(e)); return
-        finally:
-            if fig is not None:
-                plt.close(fig)                    # always release the export figure
         # CT-R2 F4: the size the file really has, and why it differs from the one asked for
         msg = "Figure saved (%s, %d dpi): %s — %s" % (ext.lstrip("."), dpi, path,
                                                      self._size_note(size, opts))
@@ -2938,19 +2993,14 @@ class StudyTab(QWidget):
             path = self._with_ext(path, sel)
         opts = self._opts(self._last[1]["metric_key"])
         dpi = int(opts["dpi"])
-        import matplotlib.pyplot as plt
-        fig = None
         try:
-            fig = self._render(opts)
+            fig = self._build_fig(opts)
             key = legend_key.from_figure(fig)
             if not key or not key.get("entries"):
                 self._warn("This figure has no sample or plate colours to key."); return None
             legend_key.save_key(key, path, dpi=dpi)
         except (Exception, SystemExit) as e:                      # noqa: BLE001
             self._warn("Could not save the legend key: %s" % _stats_message(e)); return None
-        finally:
-            if fig is not None:
-                plt.close(fig)
         self._status("Legend key saved: %s" % path, 6000)
         return path
 
@@ -3018,7 +3068,7 @@ class StudyTab(QWidget):
         _legend_key()                                       # imported on the UI thread
         kind, pl = self._last
         metric_key = pl["metric_key"]
-        vcol = "diameter_mm" if metric_key == "diam" else "area_mm2"
+        vcol = self._column(metric_key)
         opts = self._opts(metric_key)
         formats = ["png", "svg", "pdf", "tiff"]
         # L12 SP-1: everything that reads a widget is taken here, on the UI thread
@@ -3059,19 +3109,15 @@ class StudyTab(QWidget):
                 # L12 SP-10: the engine's run draws the figure and saves it ONCE: it is given the
                 # screen's own figure (CT-R2), saved by the tab's rule -- the chosen size and Export
                 # DPI (F20) -- and the statistics already computed for the screen
-                name = "plot_grouped" if kind == "grouped" else "plot_violin"
-                stats_name = "grouped_stats" if kind == "grouped" else "run_stats"
-                plot, shown = getattr(ps, name), {}
+                shown = {}
 
                 def save(fig, base, _args):
-                    shown["size"] = [round(float(x), 3) for x in fig.get_size_inches()]
+                    shown["size"] = [round(float(x), 3) for x in self._file_size(fig, opts)]
                     for fmt in formats:
-                        self._save_figure_file(fig, "%s.%s" % (base, fmt), opts["dpi"])
+                        self._save_figure_file(fig, "%s.%s" % (base, fmt), opts)
                     shown["text"] = self._figure_text(fig)
-                swap = {name: lambda *a, **k: self._build_fig(opts, plot, (kind, pl)), "_save_fig": save,
-                        stats_name: pl["computed"].replay(getattr(ps, stats_name))}
-                with study_jobs.replaced(ps, **swap):
-                    ps.run(args)
+                ps.run(args, computed=pl["computed"], save_figure=save,
+                       draw=lambda: self._build_fig(opts, (kind, pl)))
                 zip_size, fig_text = shown["size"], shown["text"]
                 # provenance: no temp paths; the Toolkit's version (CT-R1 F25)
                 for f in os.listdir(out):
@@ -3124,10 +3170,7 @@ class StudyTab(QWidget):
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)     # never leak the working copy
 
-        def job():
-            with study_jobs.off_pyplot(ps):
-                write()
-        self._off_thread(job)
+        self._off_thread(write)
         return path
 
     def _copy_report(self):
