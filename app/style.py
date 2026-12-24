@@ -85,7 +85,7 @@ QMainWindow, QDialog {{
     background: {c['bg']};
 }}
 
-/* Pop-up menus (Export ▾ dropdown, Help menu, context menus). Explicitly themed so the
+/* Pop-up menus (the editor's More ▾, Help menu, context menus). Explicitly themed so the
    popup never falls back to the OS dark-mode background (which left dark text unreadable
    on a dark menu). */
 QMenu {{

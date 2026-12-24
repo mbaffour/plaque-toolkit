@@ -352,7 +352,8 @@ def small_check_sentence(n_standard, n_small, published=False):
     if n_small < SMALL_CHECK_RATIO * n_standard or n_small - n_standard < SMALL_CHECK_MIN_EXTRA:
         return ""
     return ("Standard found %d; the Small pass finds %d. If this plate has small plaques, choose "
-            "%s and detect again." % (n_standard, n_small, "Small" if published else "Small or Auto"))
+            "%s and detect again (on large haloed plaques the Small pass also outlines dark "
+            "centres, so more is not always better)." % (n_standard, n_small, "Small" if published else "Small or Auto"))
 
 
 def _point_in_poly(x, y, poly):
