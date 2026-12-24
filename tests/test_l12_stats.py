@@ -4,6 +4,8 @@ import contextlib
 import io
 import math
 import os
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -106,3 +108,27 @@ def test_S1_median_bootstrap_is_approximate_below_20_plates(plates, approx):
     assert ("approximate (too narrow with fewer than about 20 plates" in fs) is approx, fs
     assert ("95 % CI of the median (plates resampled" in fs) is not approx, fs
     assert ("approximate, too narrow with fewer than about 20 plates" in what) is approx, what
+
+
+# --------------------------------------------------------------------------- SEC-S8: no exec of _version.py
+def test_S8_a_planted_version_file_is_not_run(tmp_path):
+    """The layout of a synced copy: <folder>/_version.py + plaque_size_tool.py, <folder>/plaque_stats/."""
+    pkg = tmp_path / "plaque_stats"
+    pkg.mkdir()
+    for n in ("plaque_stats.py", "legend_key.py"):
+        shutil.copy(os.path.join(APP, n), str(pkg / n))
+    marker = tmp_path / "ran.txt"
+    (tmp_path / "plaque_size_tool.py").write_text("")
+    (tmp_path / "_version.py").write_text("open(%r, 'w').write('ran')\n__version__ = \"9.8.7\"\n" % str(marker))
+    r = subprocess.run([sys.executable, "-B", "-c", "import plaque_stats as p; print(p._toolkit_version())"],
+                       cwd=str(pkg), capture_output=True, text=True, timeout=120,
+                       env=dict(os.environ, PYTHONPATH=""))
+    assert r.returncode == 0, r.stderr
+    assert not marker.exists()
+    assert r.stdout.strip() == "Plaque Toolkit 9.8.7"
+
+
+def test_S8_version_in_the_toolkit_is_unchanged():
+    with open(os.path.join(ROOT, "_version.py"), encoding="utf-8") as fh:
+        want = fh.read().split('__version__ = "')[1].split('"')[0]
+    assert ps._toolkit_version() == "Plaque Toolkit " + want

@@ -39,6 +39,7 @@ import itertools
 import json
 import math
 import os
+import re
 import sys
 from datetime import datetime
 
@@ -67,20 +68,19 @@ __version__ = "1.1.0"            # the stand-alone plaque-stats package's own ve
 
 def _toolkit_version():
     """Version shown in report headers and run_config: the Plaque Toolkit's (repo `_version.py`)
-    when this engine runs inside the toolkit, else the stand-alone package's own (CT-R1 web F23)."""
-    try:
-        from _version import __version__ as v          # repo root on sys.path (desktop app, tests)
+    when this engine runs inside the toolkit, else the stand-alone package's own (CT-R1 web F23).
+    The file is READ, never run (L12 SEC-S8): a `_version.py` that merely sits in a parent folder
+    must not execute. A host that has already imported it (the desktop app) is believed."""
+    v = getattr(sys.modules.get("_version"), "__version__", None)
+    if v:
         return "Plaque Toolkit %s" % v
-    except Exception:                                  # noqa: BLE001
-        pass
     try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        vp = os.path.join(os.path.dirname(here), "_version.py")
-        if os.path.isfile(vp) and os.path.isfile(os.path.join(os.path.dirname(here), "plaque_size_tool.py")):
-            ns = {}
-            with open(vp, encoding="utf-8") as fh:
-                exec(compile(fh.read(), vp, "exec"), ns)     # dependency-free by its own contract
-            return "Plaque Toolkit %s" % ns["__version__"]
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if os.path.isfile(os.path.join(root, "plaque_size_tool.py")):
+            with open(os.path.join(root, "_version.py"), encoding="utf-8") as fh:
+                m = re.search(r"""^__version__\s*=\s*["']([\w.+-]+)["']""", fh.read(4096), re.M)
+            if m:
+                return "Plaque Toolkit %s" % m.group(1)
     except Exception:                                  # noqa: BLE001
         pass
     return "plaque_stats v%s" % __version__
