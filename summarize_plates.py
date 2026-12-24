@@ -74,7 +74,7 @@ def _stats_row(plate, d, csv_found=True):
 
 
 def _image_stems(images_dir):
-    stems = []
+    paths = []
     try:
         import plaque_size_tool as _pst
     except Exception:                       # pragma: no cover
@@ -83,11 +83,13 @@ def _image_stems(images_dir):
         if _pst:
             dirs[:] = sorted(x for x in dirs if not _pst.is_toolkit_output_dir(x))
         for f in sorted(files):
-            if os.path.splitext(f)[1].lower() in IMAGE_EXTS:
+            if os.path.splitext(f)[1].lower() in IMAGE_EXTS and not f.startswith("._"):
                 if _pst and _pst.is_toolkit_output_file(f, root):
                     continue
-                stems.append(os.path.splitext(f)[0])
-    return stems
+                paths.append(os.path.join(root, f))
+    # the names the command line gives their CSVs, shared stems included (L12 ROB-F5)
+    named = _pst.unique_stems(paths, images_dir) if _pst else {}
+    return [named.get(p) or os.path.splitext(os.path.basename(p))[0] for p in paths]
 
 
 def _find_csvs(out_dir, recursive=False):

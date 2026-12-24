@@ -416,13 +416,17 @@ def get_image_paths(image, directory):
     else:
         exts = ('.tif', '.tiff', '.jpg', '.jpeg', '.png', '.heic', '.heif')
         skip = os.path.abspath(out_dir_path)
-        skipped = []
+        skipped, unsupported = [], []
         for r, d, f in os.walk(directory):
             # Deterministic order, and never descend into the toolkit's own output folders:
             # a second `-d .` run used to ingest out/out_<plate>.tif as a new plate.
             d[:] = sorted(x for x in d if os.path.abspath(os.path.join(r, x)) != skip
                           and not is_toolkit_output_dir(x))
             for file in sorted(f):
+                if file.startswith('._'):    # L12 ROB-F11: macOS metadata files, not images
+                    continue
+                if os.path.splitext(file)[1].lower() in ('.bmp', '.webp'):
+                    unsupported.append(file)
                 if os.path.splitext(file)[1].lower() in exts:   # case-insensitive; incl. HEIC
                     if is_toolkit_output_file(file, r):
                         skipped.append(os.path.join(r, file))
@@ -432,36 +436,63 @@ def get_image_paths(image, directory):
             print("NOTE: skipped %d file(s) that look like toolkit outputs (out_*, overlay_*, "
                   "figure_*, Fiji plate crops): %s" % (len(skipped), ", ".join(
                       os.path.basename(p) for p in skipped[:5]) + (" ..." if len(skipped) > 5 else "")))
+        if unsupported:                      # L12 ROB-F10
+            print("NOTE: skipped %d .bmp / .webp file(s), a format folder runs do not read: %s. "
+                  "Save them as PNG or TIFF to measure them." % (
+                      len(unsupported), ", ".join(unsupported[:5]) +
+                      (" ..." if len(unsupported) > 5 else "")))
     return images
+
+
+def unique_stems(image_paths, directory=None):
+    """{path: output stem} for the inputs whose basename stem is not unique (compared without
+    case: a.tif and A.jpg would write the same file on macOS and Windows). Each gets its path
+    relative to `directory` with separators replaced by `__`; where that still clashes (same
+    folder, different extension) the extension is added (L12 ROB-F5)."""
+    def base(p):
+        return os.path.splitext(os.path.basename(p))[0]
+
+    def relative(p):
+        rel = os.path.splitext(os.path.relpath(p, directory) if directory else p)[0]
+        return rel.replace(os.sep, '__').replace('/', '__').replace('..__', '')
+
+    def count(names):
+        n = {}
+        for name in names:
+            n[name.lower()] = n.get(name.lower(), 0) + 1
+        return n
+
+    by_base = count(base(p) for p in image_paths)
+    clash = [p for p in image_paths if by_base[base(p).lower()] > 1]
+    by_rel = count(relative(p) for p in clash)
+    taken = {base(p).lower() for p in image_paths if by_base[base(p).lower()] == 1}
+    out = {}
+    for p in clash:
+        stem = relative(p)
+        if by_rel[stem.lower()] > 1:
+            stem = "%s_%s" % (stem, os.path.splitext(p)[1].lstrip('.').lower())
+        name, k = stem, 2
+        while name.lower() in taken:
+            name, k = "%s_%d" % (stem, k), k + 1
+        taken.add(name.lower())
+        out[p] = name
+    return out
 
 
 def assign_output_stems(image_paths, directory=None):
     """Decide the output stem for every input image.
 
-    The stem is the image's basename unless two inputs share one, in which case each
-    colliding image gets its path relative to `directory` with separators replaced by
-    `__` (so `a/Plate_2.tif` and `b/Plate_2.tif` become `a__Plate_2` and `b__Plate_2`).
-    Non-colliding images keep the plain basename, so default output names are unchanged.
+    The stem is the image's basename unless two inputs share one (see unique_stems:
+    `a/Plate_2.tif` and `b/Plate_2.tif` become `a__Plate_2` and `b__Plate_2`; `a.tif` and
+    `a.png` become `a_tif` and `a_png`). Non-colliding images keep the plain basename, so
+    default output names are unchanged.
     """
     global _output_stems
-    _output_stems = {}
-    counts = {}
-    for p in image_paths:
-        stem = os.path.splitext(os.path.basename(p))[0]
-        counts[stem] = counts.get(stem, 0) + 1
-    clashes = []
-    for p in image_paths:
-        stem = os.path.splitext(os.path.basename(p))[0]
-        if counts[stem] > 1:
-            rel = os.path.relpath(p, directory) if directory else p
-            rel = os.path.splitext(rel)[0]
-            uniq = rel.replace(os.sep, '__').replace('/', '__').replace('..__', '')
-            _output_stems[p] = uniq
-            clashes.append((p, uniq))
-    if clashes:
+    _output_stems = unique_stems(image_paths, directory)
+    if _output_stems:
         print("NOTE: %d input images share a file name; their outputs are named by sub-folder "
-              "so none overwrites another:" % len(clashes))
-        for p, uniq in clashes:
+              "and/or extension so none overwrites another:" % len(_output_stems))
+        for p, uniq in _output_stems.items():
             print("  %s -> data-green-%s.csv" % (p, uniq))
     return _output_stems
 

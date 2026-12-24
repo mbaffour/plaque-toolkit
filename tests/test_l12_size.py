@@ -245,3 +245,32 @@ def test_acc3_cli_check_small_and_zero_hint(tmp_path):
     assert "WARNING: Standard found 0; the Small pass finds 38." in r.stdout
     r = _cli(["-i", _plate("Plate_9"), "-p", "55", "-o", "p"], tmp_path)
     assert "Small pass finds" not in r.stdout and "No plaques found" not in r.stdout
+
+
+# ------------------------------------------------------------------ ROB-F5 / F10 / F11
+def test_f5_same_stem_different_extension(tmp_path):
+    d = tmp_path / "in"
+    (d / "sub").mkdir(parents=True)
+    shutil.copy(SAMPLE, d / "a.tif")
+    img = cv2.imread(SAMPLE)
+    cv2.imwrite(str(d / "a.png"), img)
+    cv2.imwrite(str(d / "sub" / "A.jpg"), img)
+    shutil.copy(SAMPLE, d / "solo.tif")
+    (d / "._a.tif").write_bytes(b"\x00\x05\x16\x07 metadata")
+    cv2.imwrite(str(d / "x.bmp"), img[:50, :50])
+    r = _cli(["-d", "in", "-o", "o"], tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    got = sorted(n for n in os.listdir(tmp_path / "o") if n.startswith("data-green-"))
+    assert got == ["data-green-a_png.csv", "data-green-a_tif.csv", "data-green-solo.csv",
+                   "data-green-sub__A.csv"]
+    assert "by sub-folder and/or extension so none overwrites another" in r.stdout
+    assert "._a" not in r.stdout and "x.bmp" in r.stdout and ".bmp / .webp" in r.stdout
+    s = _cli(["-o", "o", "-i", "in"], tmp_path, script="summarize_plates.py")
+    assert s.returncode == 0 and "no CSV was found" not in s.stdout, s.stdout
+
+
+def test_f5_subfolder_names_unchanged():
+    assert pst.unique_stems(["d/a/P.tif", "d/b/P.tif", "d/Q.tif"], "d") == {
+        "d/a/P.tif": "a__P", "d/b/P.tif": "b__P"}
+    got = pst.unique_stems(["d/a.tif", "d/a.png", "d/a_tif.tif"], "d")
+    assert got == {"d/a.tif": "a_tif_2", "d/a.png": "a_png"}
