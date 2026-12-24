@@ -244,3 +244,25 @@ def test_f17_the_editor_says_when_the_labels_did_not_reach_the_store(editor, tmp
     assert "NOT filed into your training store (%s)" % training_dir in text and reason in text
     assert "Also filed" not in text
     assert "NOT filed into the training store" in editor.hint.text()
+
+
+# --------------------------------------------------------------------------- Fiji bundle wiring
+def test_the_fiji_map_carries_the_key_when_the_switch_is_on(editor, tmp_path):
+    import cv2
+    files = {}
+    for on in (False, True):
+        editor.key_cb.setChecked(on)
+        d = tmp_path / ("fiji_on" if on else "fiji_off")
+        assert editor.export_fiji_bundle(str(d)) == str(d)
+        files[on] = (cv2.imread(str(d / "P_map.png")), cv2.imread(str(d / "P_map_legend_key.png")),
+                     (d / "P_map_legend_text.txt").read_text())
+    (off_map, off_key, off_text), (on_map, on_key, on_text) = files[False], files[True]
+    assert np.array_equal(off_key, on_key) and off_text == on_text
+    h, w = off_map.shape[:2]
+    assert on_map.shape[0] * on_map.shape[1] > h * w             # the key sits beside the plate
+    assert np.array_equal(on_map[:h, :w], off_map)               # whose own pixels are unchanged
+    from app import fiji_export
+    from plaque_stats import legend_key
+    import plaque_gui as pgui
+    want, _rect = pgui.place_key(off_map, fiji_export.map_key(len(editor.plaques)))
+    assert np.array_equal(on_map, want)

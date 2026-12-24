@@ -1860,7 +1860,8 @@ class PlaqueCanvas(QWidget):
         dest = path or os.path.join(self.out_dir, f"{name}_fiji")
         try:
             info = fiji_export.save_bundle(self._plaques, self.orig_bgr, self.plate, self.ppm,
-                                           self.lawn_gray, dest, name, published=self._pub())
+                                           self.lawn_gray, dest, name, published=self._pub(),
+                                           key_on_figure=bool(self.key_on_figure))
         except Exception as e:
             self._update_hint("the Fiji bundle could not be written: %s" % e)
             self._info("Fiji bundle failed", str(e))
