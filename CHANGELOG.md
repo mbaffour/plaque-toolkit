@@ -199,12 +199,16 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   window names the remembered measuring settings at launch; View > Reset to defaults clears them.
 * **Analyze:** "Figure size" presets for a single column (85 mm) and a double column (174 mm),
   from the engine's one preset table, used by the desktop app, the web app and the command
-  line (shipped example with matplotlib 3.9: 84.0 x 81.5 mm with 6.0 pt as the smallest text;
-  172.0 x 113.5 mm with 6.75 pt; the saved size moves by about 1 mm with the matplotlib
-  version, because text is measured slightly differently). The tab says when a single column is too
-  narrow (12 or more samples). A "Statistical unit" control (Auto / Per plate / Per plaque), as
-  the web apps have; Auto is the default and changes nothing. The sentence on screen now reads
-  exactly as in the exported report ("Diameter in T4 was 2.00 ± 0.05 mm").
+  line. **A preset figure is never saved wider than its column**: when long names would push
+  it past the column it is drawn again narrower, and very long names wrap or stand upright
+  (found on CI: under matplotlib 3.11 text is about 2 % longer and a 12-sample figure came out
+  174.6 mm wide; a 128-character name gave 253 mm before, 172 mm now). Figures that already
+  fitted are byte-identical. Shipped example: 84.0 x 81.5 mm with 6.0 pt as the smallest
+  text; 172.0 x 113.5 mm with 6.75 pt. Both apps say when a single column is too narrow (12
+  or more samples). A "Statistical unit" control (Auto / Per plate / Per plaque), as the web
+  apps have; Auto is the default and changes nothing. The sentence on screen reads exactly
+  as in the exported report ("Diameter in T4 was 2.00 ± 0.05 mm"). The width box steps by
+  0.2 in.
 * Help starts with "Start here". The editor's menu is called "More" everywhere.
 * **Editor:** the toolbar takes two rows in a 1024 x 700 window too; "Detect area" runs in the
   background (the tool is disabled meanwhile; Undo as before); a failed save or an unreadable
@@ -221,6 +225,12 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   has headings; table columns are not cut off.
 * Canvas: trackpad scrolling zooms smoothly and pinch zooms; each tool has its own cursor; Esc
   cancels the action in progress.
+* **Memory: the editor of every photo opened in a session was kept until the app closed**
+  (about 37 MB each; 1.4 GB of resident memory after 36 photos). The previous photo's editor
+  is now destroyed when the next one opens (36 photos: 0.6 GB resident, 231 MB in use instead
+  of 660 MB); a result that arrives late for a replaced photo is dropped. Batch, Compare and
+  the Fiji dialogs were checked and keep nothing per run. A table's right-click menu is
+  released after use.
 * "Save results" and "Export all" that fail say what happened in one sentence (with "Show
   Details...") and offer another folder; a photo folder that cannot be written is asked about
   before anything is written, as in Batch. Measure, Batch and Compare each show their own
@@ -241,6 +251,15 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 
 * Power is always computed with the integral (verified against two independent routes and R),
   no longer through SciPy's noncentral t; values moved by at most 8e-12.
+* Legend text of the statistics figures: a violin's entry now reads "filled rectangles", the
+  mark its key draws (it said "filled violin"; Python and R). Only the `_legend_text.txt`
+  files change.
+* The statistics tools remove the formula mark (the leading apostrophe) when they read a
+  table, so a study saved by the desktop app shows the same sample names in the web app and
+  on the command line.
+* A figure no longer depends on what else the program did: `figure.dpi`, text hinting or
+  `savefig.pad_inches` set elsewhere in the process changed the saved size.
+* The statistics web app no longer uses pyplot (no figure state shared between sessions).
 * A perfectly reversed data set no longer crashes the ICC interval.
 * Agreement, degenerate data (reversed, constant offset, every pair mean equal): one tolerance
   relative to the data decides "this is zero" instead of exact `== 0` tests, so near-degenerate
@@ -286,6 +305,9 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 * The Analyze tab shows file, column and sample names as plain text everywhere (a file named
   like HTML was rendered as HTML in two messages). The label store's guard against network
   paths also catches mixed slashes (`\/server/share`). **Not verified on Windows.**
+* An Excel workbook that would unpack to more than 200 MB is refused before it is parsed
+  (statistics and agreement tools, web and command line): an .xlsx is a zip, and a few KB
+  can declare gigabytes.
 * Windows launchers quote dropped file names. **Not verified on Windows.**
 * Source installs include SciPy (Analyze and Fiji agreement need it).
 
@@ -324,15 +346,14 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   owner's call.
 * The packaged app measures Batch plates one at a time until a real build is tested with the
   process pool (`multiprocessing.freeze_support()` in `plaque_app.py`).
+* A script that sets matplotlib's `rcParams` before calling the statistics engine no longer
+  changes its figures (a `matplotlibrc` file still does). Whether scripts should be able to
+  restyle the engine's figures that way is the owner's call.
+* A very long x-axis title is cut off at the figure edge instead of wrapped.
 * The statistics engine draws every figure without pyplot (no global figure state), so it is
   safe in the Analyze tab's worker thread and in a web server with several sessions; outputs
   compared with the version before: identical. Two figures drawn at the same moment from two
   threads are not tested.
-* A 12-sample figure with long names is 0.6 mm wider than the 174 mm double column under
-  matplotlib 3.11 (173.5 mm under 3.9): the preset does not yet shrink a figure whose labels
-  reach past the drawing area.
-* The desktop app keeps every editor it has opened in memory (about 37 MB per photo; 967 MB
-  after 12 photos in one session), and each closed Fiji-compare window. Not yet fixed.
 
 ---
 

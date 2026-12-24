@@ -1036,6 +1036,25 @@ def _find_col(cols, hints, exclude=(), prefer=None):
     return cands[0]
 
 
+XLSX_MAX_UNPACKED_MB = 200      # an .xlsx is a zip; a few KB can unpack to gigabytes (L12 V-security-7)
+
+
+def _check_workbook_size(path, name):
+    """Refuse a workbook whose parts declare more than XLSX_MAX_UNPACKED_MB unpacked, before any of
+    it is parsed (the same rule as the statistics tool; this folder stands alone, so it has its
+    own copy). Not a zip (.xls, a damaged file): the reader says so."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            total = sum(i.file_size for i in z.infolist())
+    except Exception:                                         # noqa: BLE001
+        return
+    if total > XLSX_MAX_UNPACKED_MB * 1024 * 1024:
+        raise ValueError("%s unpacks to %.0f MB and workbooks are read up to %d MB; save the two "
+                         "columns as a CSV file and use that."
+                         % (name, total / (1024.0 * 1024.0), XLSX_MAX_UNPACKED_MB))
+
+
 class ColumnError(ValueError):
     """A --tool / --manual name that is not a numeric column (the CLI exits with code 2)."""
 
@@ -1121,6 +1140,7 @@ def read_paired(path_or_text, name=None, is_text=None, line_numbers=None):
                    and not os.path.exists(path_or_text))
     name = name or ("the pasted text" if is_text else os.path.basename(str(path_or_text)))
     if not is_text and str(name).lower().endswith((".xlsx", ".xls")):
+        _check_workbook_size(path_or_text, name)
         try:
             df = pd.read_excel(path_or_text)
         except Exception as e:                                # noqa: BLE001

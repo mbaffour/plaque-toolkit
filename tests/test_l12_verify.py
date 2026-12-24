@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 import pandas as pd
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HEADER = "INDEX_COL,AREA_PXL,DIAMETER_PXL,AREA_MM2,DIAMETER_MM,MEAN_GRAY,TURBIDITY_REL,SOURCE,QC_FLAG,QC_REASON\n"
@@ -89,3 +90,32 @@ def test_leak_a_table_context_menu_is_released(qtbot, monkeypatch):
         view._context_menu(QPoint(2, 2))
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     assert view.findChildren(QMenu) == []
+
+
+def test_v_security_7_the_agreement_reader_refuses_an_oversize_workbook(tmp_path, monkeypatch):
+    """The agreement tools read .xlsx too; the statistics lane's size rule holds there as well."""
+    import importlib.util
+    import zipfile
+    import pandas as pd
+    spec = importlib.util.spec_from_file_location(
+        "agreement_for_verify", os.path.join(ROOT, "plaque_stats", "agreement", "agreement.py"))
+    ag = importlib.util.module_from_spec(spec); spec.loader.exec_module(ag)
+    big = str(tmp_path / "big.xlsx")
+    with zipfile.ZipFile(big, "w", zipfile.ZIP_DEFLATED) as z:
+        with z.open("xl/worksheets/sheet1.xml", "w") as fh:
+            for _ in range(201):
+                fh.write(b"\0" * (1024 * 1024))
+    assert os.path.getsize(big) < 1024 * 1024
+    parsed = []
+    monkeypatch.setattr(pd, "read_excel", lambda *a, **kw: parsed.append(a))
+    with pytest.raises(ValueError) as e:
+        ag.read_paired(big)
+    assert str(e.value) == ("big.xlsx unpacks to 201 MB and workbooks are read up to 200 MB; save the "
+                            "two columns as a CSV file and use that.")
+    assert parsed == []
+    monkeypatch.undo()
+    pytest.importorskip("openpyxl")
+    ok = str(tmp_path / "ok.xlsx")
+    pd.DataFrame({"toolkit_mm": [1.0, 2.0, 3.0], "fiji_mm": [1.1, 2.1, 2.9]}).to_excel(ok, index=False)
+    df, _note = ag.read_paired(ok)[:2]
+    assert len(df) == 3
