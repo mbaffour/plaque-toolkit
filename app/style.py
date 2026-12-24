@@ -24,6 +24,7 @@ LIGHT = {
     "text_inverse":  "#ffffff",
     "ok":            "#16a34a",
     "warn":          "#d97706",
+    "warn_text":     "#92400e",   # small warning text: 7:1 on a card ("warn" is 3.2:1)
     "danger":        "#dc2626",
     "shadow":        "#00000018",
 }
@@ -43,6 +44,7 @@ DARK = {
     "text_inverse":  "#ffffff",
     "ok":            "#22c55e",
     "warn":          "#f59e0b",
+    "warn_text":     "#fbbf24",
     "danger":        "#ef4444",
     "shadow":        "#00000040",
 }
@@ -354,6 +356,18 @@ QLabel#SummaryHeading {{
 /* ---- Status pill / mode helper text --------------------------------- */
 QLabel#ModeHelp {{
     color: {c['text_muted']};
+    font-size: 12px;
+}}
+QLabel#FlagLine {{
+    color: {c['warn_text']};
+    font-size: 12px;
+    font-weight: 600;
+}}
+QLabel#FlagLine[level="info"] {{
+    color: {c['text_muted']};
+}}
+QLabel#FlagDetails {{
+    color: {c['text']};
     font-size: 12px;
 }}
 QLabel#Placeholder {{

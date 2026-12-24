@@ -314,3 +314,52 @@ def test_u9_diameter_is_visible_without_scrolling(themed, window, qtbot, dialogs
     tab.editor._sync_det()
     tab.refresh_table()
     assert shown()[:4] == ["INDEX", "DIAMETER_PXL", "QC_FLAG", "AREA_PXL"]
+
+
+# =========================================================================== UX-U7
+def _contrast(a, b):
+    def lum(h):
+        v = [int(h[i:i + 2], 16) / 255.0 for i in (1, 3, 5)]
+        v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_u7_one_short_warning_the_rest_behind_more(themed, window, qtbot, dialogs, tmp_path):
+    tab = _open(window, qtbot, dialogs, _copy(PLATE_6, tmp_path / "a"), scale="auto")
+    assert tab.flag_head.text() == "⚠ Plaques wider than about 135 px may be outlined at their dark centre."
+    assert tab.flag_head.isVisible() and not tab.flag_label.isVisible()
+    assert tab.flag_more.isVisible() and tab.flag_more.text() == "2 more ▾"
+    closed = tab.summary_card.sizeHint().height()
+    tab.flag_more.click()
+    lines = tab.flag_label.text().split("\n")
+    assert tab.flag_label.isVisible() and tab.flag_more.text() == "Less ▴" and len(lines) == 3
+    assert lines[0].startswith("⚠ Plaques wider than about 135 px (6.4 mm") and "161 px" in lines[0]
+    assert lines[1].startswith("Sizes from 62 of 89 plaques (")
+    assert lines[2].startswith("Edges: 48 auto (standard pass)")
+    tab.flag_more.click()
+    assert not tab.flag_label.isVisible() and tab.summary_card.sizeHint().height() == closed
+    assert _contrast(tab.flag_head.palette().windowText().color().name(), style.LIGHT["surface"]) >= 4.5
+    # it follows View > Text size
+    small = tab.flag_head.fontInfo().pixelSize()
+    window._set_text_scale(1.4)
+    assert tab.flag_head.fontInfo().pixelSize() > small
+
+
+def test_u7_the_missing_scale_comes_before_everything_else(window, qtbot, dialogs, tmp_path):
+    tab = _open(window, qtbot, dialogs, _copy(PLATE_6, tmp_path / "a"), scale="auto")
+    tab.editor.plate = None
+    tab.editor.ppm = None
+    tab.editor._sync_det()
+    tab.refresh_table()
+    assert tab.flag_head.text() == "⚠ No dish found: sizes are in pixels only."
+
+
+def test_u7_a_clean_plate_has_no_flag_line(window, qtbot, dialogs, tmp_path, neutral_plate_tif):
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a"), scale="standard")
+    tab._set_flags([])
+    assert not tab.flag_head.isVisible() and not tab.flag_more.isVisible() and not tab.flag_label.isVisible()
+    tab._set_flags([(tab._INFO, "1 detection outside the dish was left out.", None)])
+    assert tab.flag_head.text() == "1 detection outside the dish was left out."
+    assert not tab.flag_more.isVisible()                    # nothing more to show

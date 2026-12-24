@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (
     QFrame, QProgressBar, QStyle, QMenu, QAbstractItemView, QPlainTextEdit,
     QDialog, QTextBrowser, QLayout, QSizePolicy, QToolButton)
 
-from app import __version__, engine_api, style, batch_key, batch_measure, validate
+from app import (__version__, engine_api, style, batch_key, batch_measure, messages,
+                 validate)
 from app.study_tab import StudyTab
 from app.workers import Worker
 from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView
@@ -284,6 +285,14 @@ def _clear_status_on_hide(widget):
 
 
 # --------------------------------------------------------------------------- #
+def _flag_head(text):
+    """The short form of a plate message for the one-line warning (L12 UX-U7): its first
+    statement, without the figures in brackets. The full sentence is one click away."""
+    import re
+    t = re.sub(r"\s*\([^()]*\)", "", text)
+    return re.split(r";\s|\.\s|\s—\s", t, maxsplit=1)[0].rstrip(".") + "."
+
+
 class MeasureTab(QWidget):
     _SEL_HINT = ("Tip: click a plaque on the image to highlight its row here (and vice-versa). "
                  "Select rows and press Ctrl+C to copy them for Excel.")
@@ -674,12 +683,13 @@ class MeasureTab(QWidget):
             unit = "mm" if "(mm)" in self._metric_caps["median"].text() else "px"
             res = "%s plaques · median %s %s" % (self._metrics["count"].text(),
                                                  self._metrics["median"].text(), unit)
-            if self.flag_label.text() and not self.flag_label.isHidden():
+            if self.flag_label.text():
                 res += " ⚠"
                 flag = self.flag_label.text()
             parts.insert(0, res)
         self._params_summary_full = " · ".join(x for x in parts if x)
-        self.params_summary.setToolTip(self._params_summary_full + (("\n\n" + flag) if flag else ""))
+        self.params_summary.setToolTip(messages.plain(
+            self._params_summary_full + (("\n\n" + flag) if flag else "")))
         if hasattr(self, "results_toggle"):
             self.results_toggle.setToolTip((flag + "\n\n" if flag else "") +
                                            "Show or hide the results column (the summary numbers "
@@ -782,13 +792,55 @@ class MeasureTab(QWidget):
         metric(1, "median", "MEDIAN Ø (mm)")
         metric(2, "mean", "MEAN Ø (mm)")
         metric(3, "cal", "CALIBRATION")
-        self.flag_label = QLabel("")
+        # L12 UX-U7: ONE short line, the most important message first; the button opens the rest
+        # (every message as a full sentence). It was up to six lines of bold orange.
+        self.flag_head = QLabel(""); self.flag_head.setObjectName("FlagLine")
+        self.flag_head.setWordWrap(True)
+        self.flag_more = QToolButton(); self.flag_more.setCheckable(True)
+        self.flag_more.toggled.connect(lambda _on: self._show_flag_details())
+        self.flag_label = QLabel(""); self.flag_label.setObjectName("FlagDetails")
         self.flag_label.setWordWrap(True)
-        self.flag_label.setStyleSheet("font-size:12px; font-weight:600;")
-        grid.addWidget(self.flag_label, 2, 0, 1, 4)
+        self.flag_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        for w in (self.flag_head, self.flag_label):
+            w.setTextFormat(Qt.PlainText)
+        self._flag_notes = []
+        row = QHBoxLayout(); row.setSpacing(8)
+        row.addWidget(self.flag_head, 1); row.addWidget(self.flag_more, 0, Qt.AlignTop)
+        grid.addLayout(row, 2, 0, 1, 4)
+        grid.addWidget(self.flag_label, 3, 0, 1, 4)
+        self._set_flags([])
         return card
 
-    def _set_summary(self, n=None, median=None, mean=None, cal=None, flag=None, mode=None, unit="mm"):
+    # how much a message matters: the shown one is the first of the lowest rank
+    _NO_SCALE, _SCALE_DOUBT, _SIZE_DOUBT, _INFO = range(4)
+
+    def _set_flags(self, notes):
+        """`notes` = [(rank, full sentence, short form or None)] about the plate on screen."""
+        self._flag_notes = sorted(notes, key=lambda n: n[0])         # stable: ties keep their order
+        self.flag_label.setText("\n".join(
+            ("" if rank == self._INFO else "⚠ ") + text for rank, text, _h in self._flag_notes))
+        head = ""
+        if self._flag_notes:
+            rank, text, short = self._flag_notes[0]
+            info = rank == self._INFO
+            head = ("" if info else "⚠ ") + (short or _flag_head(text))
+            self.flag_head.setProperty("level", "info" if info else "warn")
+            self.flag_head.style().unpolish(self.flag_head); self.flag_head.style().polish(self.flag_head)
+        self.flag_head.setText(head)
+        self.flag_head.setToolTip(messages.plain(self.flag_label.text()))
+        self._show_flag_details()
+
+    def _show_flag_details(self):
+        n, on = len(self._flag_notes), self.flag_more.isChecked()
+        hidden = self.flag_label.text() != self.flag_head.text()     # something is not shown yet
+        self.flag_head.setVisible(n > 0)
+        self.flag_more.setVisible(hidden)
+        self.flag_more.setText("Less ▴" if on else "%d more ▾" % (n - 1) if n > 1 else "Details ▾")
+        self.flag_more.setToolTip("Show or hide every message about this plate, in full.")
+        self.flag_label.setVisible(hidden and on)
+        QTimer.singleShot(0, self._sync_min_height)
+
+    def _set_summary(self, n=None, median=None, mean=None, cal=None, flags=(), mode=None, unit="mm"):
         """`unit` = "mm", or "px" when there is no mm scale: the card then shows PIXEL
         diameters under headings that say so, instead of 0.00 "mm" (CT-R1 F14)."""
         self._metrics["count"].setText("—" if n is None else str(n))
@@ -808,13 +860,7 @@ class MeasureTab(QWidget):
             cal_lbl.setToolTip("No mm scale yet — sizes are in pixels only. In the editor use "
                                "“Set plate” (click 3 points on the agar rim, then type its diameter), "
                                "or set the Dish size before detecting.")
-        if flag:
-            self.flag_label.setText(flag)
-            self.flag_label.setStyleSheet(
-                f"font-size:12px; font-weight:600; color:{style.LIGHT['warn']};")
-            self.flag_label.setVisible(True)
-        else:
-            self.flag_label.setVisible(False)
+        self._set_flags(list(flags))
         self._update_params_summary()          # CT-R3 N10: the folded line shows these too
 
     # -- mode handling ------------------------------------------------------ #
@@ -1230,49 +1276,38 @@ class MeasureTab(QWidget):
         if self.det is None or self.editor is None:
             return
         det = self.det
-        flag = None
+        notes = []                       # (rank, full sentence, short form or None): _set_flags
+
+        def note(rank, text, short=None):
+            notes.append((rank, text, short))
         plate = det.get("plate")
         if plate and plate.get("axis_ratio") and plate["axis_ratio"] > 1.03:
-            flag = (f"⚠ Dish looks tilted (axis ratio {plate['axis_ratio']:.2f}). "
-                    "mm calibration may be biased — re-shoot square-on for best accuracy.")
+            note(self._SCALE_DOUBT, f"Dish looks tilted (axis ratio {plate['axis_ratio']:.2f}). "
+                 "mm calibration may be biased — re-shoot square-on for best accuracy.",
+                 "Dish looks tilted: the mm sizes may be biased.")
         # CT-R1 detection D2-D4: say what is wrong with the dish instead of silently scaling off it
         import plaque_qc
         # (the no-dish sentence is said once, below, from the CURRENT calibration: a plate set
         # by hand or a Ruler scale must not keep "pixels only" from detection time)
-        extras = ["⚠ " + w for w in (det.get("dish_warnings") or []) if w != plaque_qc.NO_DISH_WARNING]
+        for w in det.get("dish_warnings") or []:
+            if w != plaque_qc.NO_DISH_WARNING:
+                note(self._SCALE_DOUBT, w)
         # CT-R3 F8: the reason ("no round contour ...") is said once, inside the no-dish
         # sentence below (it was a second "No dish found" sentence here)
-        # CT-R1 detection D8: how Auto found each plaque's edge. CT-R2 N5/N9: counted from the
-        # plaques NOW on the plate (hand-added and Detect-area ones included), in the words of
-        # the SOURCE column
-        if det.get("sources"):
-            import plaque_gui as _pg
-            extras.append(_pg.edges_sentence(_pg.source_counts_now(self.editor.plaques)))
-        n_out = int(det.get("n_outside_dish") or 0)
-        if n_out:
-            extras.append("%d detection%s outside the dish %s left out." % (
-                n_out, "" if n_out == 1 else "s", "was" if n_out == 1 else "were"))
-        if extras:
-            flag = "  ".join(([flag] if flag else []) + extras)
-
+        summ = det.get("precise_summary") or {}
         if isinstance(precise, dict) and precise.get("precise"):
             summ = precise.get("precise_summary", {})
+        if summ.get("uncertainty_flag"):
+            note(self._SCALE_DOUBT, "Detectors disagree on count — verify by eye.",
+                 "Detectors disagree on the count: verify by eye.")
+
+        if isinstance(precise, dict) and precise.get("precise"):
             df = precise.get("precise_df")
             self._set_table_df(df)
-            n = int(summ.get("n_final", len(df)))
-            median = summ.get("median_diam_mm")
-            mean = summ.get("mean_diam_mm")
-            cal = det.get("pxl_per_mm")
-            if summ.get("uncertainty_flag"):
-                extra = "⚠ Detectors disagree on count — verify by eye."
-                flag = (flag + "  " + extra) if flag else extra
-            self._set_summary(n=n, median=median, mean=mean, cal=cal, flag=flag)
+            self._set_summary(n=int(summ.get("n_final", len(df))), median=summ.get("median_diam_mm"),
+                              mean=summ.get("mean_diam_mm"), cal=det.get("pxl_per_mm"), flags=notes)
             return
 
-        summ = det.get("precise_summary") or {}
-        if summ.get("uncertainty_flag"):
-            extra = "⚠ Detectors disagree on count — verify by eye."
-            flag = (flag + "  " + extra) if flag else extra
         # The table comes from the EDITOR (its plaques, its current plate and calibration, the
         # result's own engine flag) -- the same call every export makes, so the screen and the
         # files cannot disagree (CT-R1 F7).
@@ -1286,54 +1321,61 @@ class MeasureTab(QWidget):
         if self.exclude_overlaps.isChecked() and "OVERLAP" in df.columns:
             stats_df = df[df["OVERLAP"] != "yes"]
         n_excl = n - len(stats_df)
-        # CT-R1 detection D10a: CORE? / NO_SIZE plaques count but stay out of the size summary
-        if "QC_FLAG" in stats_df.columns:
-            import plaque_qc
-            flags = stats_df["QC_FLAG"].tolist()
-            out = plaque_qc.size_left_out_counts(flags)
-            if out["core"] or out["no_size"]:
-                stats_df = stats_df[[plaque_qc.size_ok(f) for f in flags]]
-                # CT-R3 F8: "1 plaque outlined at the dark centre only is counted ..."
-                size_msg = ("Sizes from %d of %d plaques (%s)." % (len(stats_df), n, plaque_qc.left_out_said(
-                    out, "counted but left out of the size summary", present=True)))
-                flag = (flag + "  " + size_msg) if flag else size_msg
         # Standard (the default) can find no plaque at all on a plate of small plaques: say what
         # to do (the same sentence as the Batch and Compare tabs; no detection logic)
         if not len(df) and not det.get("n_plaques") and not det.get("plaques"):
             zero_msg = plaque_qc.zero_plaque_sentence(det.get("scale"),
                                                       published=bool(det.get("published")))
             if zero_msg:
-                flag = (flag + "  ⚠ " + zero_msg) if flag else "⚠ " + zero_msg
+                note(self._NO_SCALE, zero_msg, zero_msg)
         # CT-R2: the plate's size warnings, from the plaques NOW on screen (engine_api's one call)
-        pw = engine_api.plate_warnings(self.editor.plaques, cal,
-                                       flags=(df["QC_FLAG"].tolist() if "QC_FLAG" in df.columns else None))
-        if pw:
-            pw_msg = "  ".join("⚠ " + w for w in pw)
-            flag = (flag + "  " + pw_msg) if flag else pw_msg
+        for w in engine_api.plate_warnings(self.editor.plaques, cal, flags=(
+                df["QC_FLAG"].tolist() if "QC_FLAG" in df.columns else None)):
+            note(self._SIZE_DOUBT, w)
+        # CT-R1 detection D10a: CORE? / NO_SIZE plaques count but stay out of the size summary
+        if "QC_FLAG" in stats_df.columns:
+            flags = stats_df["QC_FLAG"].tolist()
+            out = plaque_qc.size_left_out_counts(flags)
+            if out["core"] or out["no_size"]:
+                stats_df = stats_df[[plaque_qc.size_ok(f) for f in flags]]
+                # CT-R3 F8: "1 plaque outlined at the dark centre only is counted ..."
+                note(self._INFO, "Sizes from %d of %d plaques (%s)." % (
+                    len(stats_df), n, plaque_qc.left_out_said(
+                        out, "counted but left out of the size summary", present=True)))
         if n_excl:
-            ov_msg = f"↔ {n_excl} overlapping plaque(s) excluded from the stats."
-            flag = (flag + "  " + ov_msg) if flag else ov_msg
+            note(self._INFO, f"↔ {n_excl} overlapping plaque(s) excluded from the stats.",
+                 f"↔ {n_excl} overlapping plaque(s) excluded from the stats.")
+        n_out = int(det.get("n_outside_dish") or 0)
+        if n_out:
+            note(self._INFO, "%d detection%s outside the dish %s left out." % (
+                n_out, "" if n_out == 1 else "s", "was" if n_out == 1 else "were"))
+        # CT-R1 detection D8: how Auto found each plaque's edge. CT-R2 N5/N9: counted from the
+        # plaques NOW on the plate (hand-added and Detect-area ones included), in the words of
+        # the SOURCE column
+        if det.get("sources"):
+            import plaque_gui as _pg
+            note(self._INFO, _pg.edges_sentence(_pg.source_counts_now(self.editor.plaques)))
         if not cal:
             # CT-R1 F14: no mm scale. The card switches to pixel diameters and says why, in
             # place of "0.00 mm" that looked like a measurement.
             if self.editor.plate and self.plate.value() <= 0:
-                why = ("⚠ Dish size is 0: sizes are in pixels. Type the dish diameter in the Dish "
+                why = ("Dish size is 0: sizes are in pixels. Type the dish diameter in the Dish "
                        "box, or use Set plate or the Ruler to calibrate.")
             else:
                 # coordinator B / CT-R3 F8: ONE sentence, the same as the Batch Problem column
                 # and the Compare QC note (plaque_qc.no_dish_sentence), its reason said once
-                why = "⚠ " + plaque_qc.no_dish_sentence(det.get("dish_reason"))
+                why = plaque_qc.no_dish_sentence(det.get("dish_reason"))
             if self._dish_msg:      # the user just tried the Dish box / 85 / 100 buttons
                 why += "  The Dish size has no dish outline to rescale on this image."
-            flag = (why + "  " + flag) if flag else why
+            notes.insert(0, (self._NO_SCALE, why, None))
         elif self._dish_msg:
-            flag = (flag + "  " + self._dish_msg) if flag else self._dish_msg
+            note(self._SCALE_DOUBT, self._dish_msg)
         dm =pd.to_numeric(stats_df["DIAMETER_MM" if cal else "DIAMETER_PXL"], errors="coerce").dropna()
         self._set_summary(
             n=n,
             median=(dm.median() if len(dm) else None),
             mean=(dm.mean() if len(dm) else None),
-            cal=cal, flag=flag, unit=("mm" if cal else "px"))
+            cal=cal, flags=notes, unit=("mm" if cal else "px"))
         self._show_status()
 
     # -- canvas <-> table selection link ------------------------------------ #
