@@ -332,6 +332,13 @@ def _flag_head(text):
     return re.split(r";\s|\.\s|\s—\s", t, maxsplit=1)[0].rstrip(".") + "."
 
 
+def _small_count_job(stop, path, published):
+    """(stop, plaques the Small pass finds) in the worker; None when it was no longer wanted."""
+    if stop.is_set():
+        return stop, None
+    return stop, engine_api.small_pass_count(path, published=published)
+
+
 class MeasureTab(QWidget):
     _SEL_HINT = ("Tip: click a plaque on the image to highlight its row here (and vice-versa). "
                  "Select rows and press Ctrl+C to copy them for Excel.")
@@ -381,6 +388,8 @@ class MeasureTab(QWidget):
         self._pending = None
         self._det_settings = None  # (engine key, watershed) the result on screen was made with
         self._dish_msg = None      # why a Dish action could not rescale (shown under the card)
+        self._small_msg = ""       # what the background Small pass says about this plate (ACC-3)
+        self._small_stop = None    # threading.Event of the running check, set = not wanted
         self.orient_btn = QPushButton("Orient ▾")
         self.orient_btn.setToolTip("Rotate or flip the plate to match your reference orientation "
                                    "(e.g. your Fiji hand-labelling). Re-runs detection on the new view.")
@@ -1159,6 +1168,7 @@ class MeasureTab(QWidget):
             self._detect_precise(req, src)
             return
         self._pending = req
+        self.stop_small_check()
         self._start_busy(_BUSY_STD)
         self.window().statusBar().showMessage(f"Detecting ({MODES[self.mode.currentIndex()][0]})…")
         # CT-R1 detection D1: the "Plaque size" choice (engine_api.DEFAULT_PLAQUE_SIZE for
@@ -1186,6 +1196,7 @@ class MeasureTab(QWidget):
                 req, "Precise is not installed — pick another engine"))
             return
         self._pending = req
+        self.stop_small_check()
         self._start_busy(_BUSY_PRECISE)
         self.window().statusBar().showMessage("Precise pipeline running (this can take a minute)…")
         w = Worker(engine_api.detect_precise, src, plate_mm=self.plate.value())
@@ -1268,10 +1279,41 @@ class MeasureTab(QWidget):
         if txt:
             self.window().statusBar().showMessage(txt)
 
+    # -- L12 ACC-3: would the Small pass find many more plaques? ------------- #
+    def _start_small_check(self):
+        """After a Standard result is on screen, count the plate with the Small pass in the
+        background; a big difference becomes one information line. It changes no number."""
+        det = self.det
+        if (det is None or self._small_msg or det.get("precise") or det.get("scale") != "standard"
+                or _exposure_of(det.get("dish_warnings"))):
+            return
+        self._small_stop = threading.Event()
+        w = Worker(_small_count_job, self._small_stop, self._detect_src or self.image_path,
+                   bool(det.get("published")))
+        w.signals.finished.connect(self._small_counted)      # an error here is not worth a word
+        self.pool.start(w)
+
+    def stop_small_check(self):
+        if self._small_stop is not None:
+            self._small_stop.set()
+
+    def _small_counted(self, res):
+        stop, n_small = res
+        if stop is not self._small_stop or stop.is_set() or n_small is None or self.det is None:
+            return                                           # another image or result by now
+        import plaque_qc
+        n = int(self.det["n_plaques"])
+        self._small_msg = plaque_qc.small_check_sentence(n, n_small,
+                                                         published=bool(self.det.get("published")))
+        if self._small_msg:
+            self._small_head = "The Small pass finds %d plaques, Standard found %d." % (n_small, n)
+            self.refresh_table()
+
     def on_detected(self, det):
+        opened = self._pending is not None      # not a result handed in by the self-test
         self._commit_request(det)
         self.det = det
-        self._dish_msg = None
+        self._dish_msg, self._small_msg = None, ""
         try:
             self._mount_editor()
         finally:
@@ -1279,11 +1321,13 @@ class MeasureTab(QWidget):
         self.refresh_table()
         self._set_image_info()
         self._update_stale()
+        if opened:
+            self._start_small_check()
 
     def on_precise_detected(self, det):
         self._commit_request(det)
         self.det = det
-        self._dish_msg = None
+        self._dish_msg, self._small_msg = None, ""
         try:
             self._mount_editor()
         finally:
@@ -1383,6 +1427,8 @@ class MeasureTab(QWidget):
                                                       published=bool(det.get("published")))
             if zero_msg:
                 note(self._NO_SCALE, zero_msg, zero_msg)
+        if self._small_msg:
+            note(self._INFO, self._small_msg, self._small_head)
         # CT-R2: the plate's size warnings, from the plaques NOW on screen (engine_api's one call)
         for w in engine_api.plate_warnings(self.editor.plaques, cal, flags=(
                 df["QC_FLAG"].tolist() if "QC_FLAG" in df.columns else None)):
@@ -1588,12 +1634,14 @@ class MeasureTab(QWidget):
         # the drop area keeps its instructions (L12 UX-U10)
         self._set_placeholder(text + "\n\n" + self._DROP_TEXT)
         self.window().statusBar().showMessage(self._not_opened_message(req, "Detection failed"))
+        self._start_small_check()                    # the plate still on screen was being checked
         messages.show_error(self, "Detection failed", text, details)
 
     def on_precise_error(self, msg):
         req, self._pending = self._pending, None
         self._set_busy(False)
         self._set_placeholder(self._DROP_TEXT)
+        self._start_small_check()
         self.window().statusBar().showMessage(self._not_opened_message(
             req, "Precise unavailable — pick another engine"))
         text, details = messages.image_error(msg, (req or {}).get("image_path") or self.image_path)
@@ -3827,6 +3875,7 @@ class MainWindow(QMainWindow):
             ev.ignore()
             return
         self.batch_tab.cancel()
+        self.measure_tab.stop_small_check()
         super().closeEvent(ev)
 
     def _confirm_running(self):

@@ -293,3 +293,86 @@ def test_f16_compare_shows_the_warnings_about_the_photos(window, qtbot, dark_fol
     assert "⚠ 0 plaques: dark, flat.  " in note
     assert "⚠ 0 plaques: empty. No plaques found with Plaque size: Standard." in note
     assert note.count(HINT) == 1 and "QC passed" not in note
+
+
+# =========================================================================== ACC-3
+SMALL_LINE = ("Standard found 5; the Small pass finds 42. If this plate has small plaques, choose Small "
+              "or Auto and detect again (on large haloed plaques the Small pass also outlines dark "
+              "centres, so more is not always better).")
+
+
+@pytest.fixture
+def small_pass(monkeypatch):
+    """engine_api.small_pass_count replaced by one that waits for its gate, off the UI thread."""
+    class Pass:
+        def __init__(self):
+            self.calls, self.gate, self.n, self.on_ui = [], threading.Event(), 42, []
+
+        def __call__(self, path, published=False):
+            self.calls.append((os.path.basename(path), published))
+            self.on_ui.append(threading.current_thread() is threading.main_thread())
+            assert self.gate.wait(60)
+            return self.n
+    p = Pass()
+    monkeypatch.setattr(engine_api, "small_pass_count", p)
+    yield p
+    p.gate.set()
+
+
+def test_acc3_the_small_pass_runs_behind_a_standard_result(window, qtbot, dialogs, tmp_path,
+                                                           neutral_plate_tif, small_pass):
+    tab = _open(window, qtbot, dialogs, neutral_plate_tif, scale="standard")
+    # the result is on screen and the tab is free while the check still runs
+    assert tab.model.rowCount() == 5 and tab.open_btn.isEnabled()
+    qtbot.waitUntil(lambda: small_pass.calls == [("neutral_plate.tif", False)], timeout=TIMEOUT)
+    assert small_pass.on_ui == [False] and "Small pass" not in tab.flag_label.text()
+    small_pass.gate.set()
+    qtbot.waitUntil(lambda: SMALL_LINE in tab.flag_label.text(), timeout=TIMEOUT)
+    assert "⚠ Standard found" not in tab.flag_label.text()              # information, not a warning
+    ed = tab.editor
+    ed.select_uids([ed.plaques[0]["_uid"]]); ed._remove_selected()      # an edit keeps the line
+    assert SMALL_LINE in tab.flag_label.text() and tab.det["n_plaques"] == 5
+
+
+def test_acc3_the_answer_for_an_earlier_image_is_dropped(window, qtbot, dialogs, tmp_path,
+                                                         neutral_plate_tif, small_pass):
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a", "first.tif"), scale="standard")
+    qtbot.waitUntil(lambda: len(small_pass.calls) == 1, timeout=TIMEOUT)
+    first = tab._small_stop
+    small_pass.n = 5                                                    # for the second image
+    dialogs.open_path = str(_copy(neutral_plate_tif, tmp_path / "b", "second.tif"))
+    tab.open_btn.click()
+    assert first.is_set()
+    small_pass.gate.set()
+    qtbot.waitUntil(lambda: len(small_pass.calls) == 2 and window.pool.activeThreadCount() == 0, timeout=TIMEOUT)
+    qtbot.wait(50)
+    assert tab.image_path.endswith("second.tif") and "Small pass" not in tab.flag_label.text()
+    tab._small_counted((first, 42))                                     # even if it arrives late
+    assert "Small pass" not in tab.flag_label.text()
+
+
+def test_acc3_a_check_that_has_not_started_is_not_run(small_pass):
+    stop = threading.Event()
+    stop.set()
+    assert appui._small_count_job(stop, "x.tif", False) == (stop, None) and small_pass.calls == []
+
+
+@pytest.mark.parametrize("mode,scale,called", [("current", "small", False), ("current", "auto", False),
+                                               ("published", "standard", True)])
+def test_acc3_only_after_standard(window, qtbot, dialogs, neutral_plate_tif, small_pass, mode, scale, called):
+    tab = window.measure_tab
+    small_pass.gate.set()
+    tab.mode.setCurrentIndex(_mode_index(mode)); tab.scale_box.set_scale(scale)
+    dialogs.open_path = str(neutral_plate_tif)
+    tab.open_btn.click()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    window.pool.waitForDone(); qtbot.wait(50)
+    assert small_pass.calls == ([("neutral_plate.tif", True)] if called else [])
+    assert ("choose Small and detect again" in tab.flag_label.text()) is called
+
+
+def test_acc3_on_the_bundled_sample(window, qtbot, dialogs):
+    sample = os.path.join(ROOT, "app", "resources", "sample.tif")
+    tab = _open(window, qtbot, dialogs, sample, scale="standard")
+    qtbot.waitUntil(lambda: "Standard found 16; the Small pass finds 42." in tab.flag_label.text(), timeout=TIMEOUT)
+    assert tab._metrics["count"].text() == "16"

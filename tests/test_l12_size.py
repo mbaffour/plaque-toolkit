@@ -243,8 +243,9 @@ def test_acc3_sentence_rule():
     import plaque_qc as q
     assert q.small_check_sentence(15, 45) == (
         "Standard found 15; the Small pass finds 45. If this plate has small plaques, choose "
-        "Small or Auto and detect again.")
-    assert q.small_check_sentence(0, 38, published=True).endswith("choose Small and detect again.")
+        "Small or Auto and detect again (on large haloed plaques the Small pass also outlines "
+        "dark centres, so more is not always better).")
+    assert "choose Small and detect again (" in q.small_check_sentence(0, 38, published=True)
     assert q.small_check_sentence(10, 20) and not q.small_check_sentence(10, 19)
     assert not q.small_check_sentence(2, 11)                 # fewer than 10 extra
     # (Standard, Small) on the bundled plates, command line / app: which of them fire
