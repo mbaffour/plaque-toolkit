@@ -95,3 +95,14 @@ def test_S2_a_finite_but_wrong_nct_is_not_believed(monkeypatch):
     monkeypatch.setattr(st.nct, "cdf", lambda *a, **k: 0.0)
     for n, d, want in POWER_BEFORE:
         assert ps._power_two_sample(d, n) == pytest.approx(want, abs=1e-9), (n, d)
+
+
+# --------------------------------------------------------------------------- SCI-S1: the name of the interval
+@pytest.mark.parametrize("plates,approx", [(8, True), (10, True), (12, True), (19, True), (20, False), (30, False)])
+def test_S1_median_bootstrap_is_approximate_below_20_plates(plates, approx):
+    o = ps._plot_opts(dict(ps.DEFAULTS, center="median", error="ci95"))
+    fs = ps.figure_sentence(o, True, [plates, plates + 3])
+    what = ps._what_values("median", "ci95", True, "replicate", plates)
+    assert ("approximate (too narrow with fewer than about 20 plates" in fs) is approx, fs
+    assert ("95 % CI of the median (plates resampled" in fs) is not approx, fs
+    assert ("approximate, too narrow with fewer than about 20 plates" in what) is approx, what

@@ -1718,7 +1718,9 @@ def center_table(df, order, opts, by=("group",)):
     return out
 
 
-BOOT_MIN_PLATES = 10            # from here on the plate bootstrap of the median keeps its 95 % CI name
+# L12 SCI-S1: from here on the plate bootstrap of the median keeps its 95 % CI name. Below it the interval
+# is too narrow (it was still about 90 % coverage at 10 plates in the review's simulation).
+BOOT_MIN_PLATES = 20
 # CT-R3 (stats N3): no brackets inside brackets ("median (bootstrap interval of the median
 # (approximate: ...))"); the reason follows a comma
 BOOT_APPROX = ("bootstrap interval of the median, approximate (too narrow with fewer than about "
@@ -1761,7 +1763,7 @@ def figure_sentence(opts, have_rep, n_units=None, grouped=False):
         if center == "median":
             bar = "median of all plaques"
             # CT-R2 N3: the plate-cluster bootstrap covers only 73-90 % at 3-8 plates, so below
-            # 10 plates (or when the count is unknown) it is not called a 95 % CI
+            # BOOT_MIN_PLATES (or when the count is unknown) it is not called a 95 % CI
             if error == "ci95" and ns and ns[-1] < 2:
                 # one plate per sample: center_table() resamples the plaques, not plates
                 wh = ("95 %% CI of the median (%s bootstrap resamples of the plaques, seed %d)"
@@ -2713,7 +2715,7 @@ def _centers_from(summ, omni, center, error):
 
 def _what_values(center, error, have_rep, unit, n_min=None):
     """'mean ± SEM of the plate means' -- what the quoted numbers are. `n_min`: the fewest plates
-    behind a plate-bootstrap median interval (CT-R2 N3: approximate below 10 plates)."""
+    behind a plate-bootstrap median interval (approximate below BOOT_MIN_PLATES)."""
     stat = _CENTER_WORDS.get((center, error), center)
     if (center, error) == ("median", "ci95") and have_rep and unit == "replicate" \
             and not (n_min is not None and (n_min >= BOOT_MIN_PLATES or n_min < 2)):

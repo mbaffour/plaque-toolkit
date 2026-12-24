@@ -362,11 +362,11 @@ def test_n3_median_bootstrap_wording_has_no_nested_brackets():
     o = ps._plot_opts(dict(ps.DEFAULTS, center="median", error="ci95"))
     fs = ps.figure_sentence(o, True, [3, 3])
     assert ("Whisker: bootstrap interval of the median, approximate (too narrow with fewer than about "
-            "10 plates, plates resampled, 2,000 bootstrap resamples, seed 7).") in fs
+            "20 plates, plates resampled, 2,000 bootstrap resamples, seed 7).") in fs
     assert _depth(fs) <= 1 and ";" not in fs
     w = ps._what_values("median", "ci95", True, "replicate", 3)
     assert w == ("median of all plaques, whisker: bootstrap interval of the median, approximate, too "
-                 "narrow with fewer than about 10 plates")
+                 "narrow with fewer than about 20 plates")
     df = ps.read_table(F_ONE)
     d, _ = ps.normalize(df, "group", "diameter_mm", "replicate", "metric")
     d = d[d["group"] != "mutB"]
