@@ -475,6 +475,7 @@ _FLAG_WORDS = [
     ("--annotate letters gives a compact letter display, --annotate all every bracket",
      # the engine phrase always starts a sentence (click-through round 4, N2: was "choose")
      "Choose Brackets: Letters for a compact letter display, or Brackets: All pairs for every bracket"),
+    ("(the statistical unit chosen: --unit plaque)", "(Statistical unit: per plaque)"),
     ("not in --order", "not in the sample order"),
     ("--log-y-drop-nonpositive", "removing the values ≤ 0"),
     ("--parametric nonparametric", "Test: Non-parametric"),
@@ -491,15 +492,16 @@ _FLAG_WORDS = [
     ("--annotate letters", "Brackets: Letters"), ("--annotate all", "Brackets: All pairs"),
     ("--annotate adjacent", "Brackets: Adjacent"), ("--annotate", "the Brackets control"),
     ("--posthoc", "the Compare control"), ("--control", "Compare: vs a sample"),
-    ("--unit replicate", "plates as the unit"), ("--unit plaque", "plaques as the unit"),
+    # L12 UXA-16: the tab has the control, so the engine's option is named by it
+    ("--unit replicate", "Statistical unit: per plate"), ("--unit plaque", "Statistical unit: per plaque"),
     ("--detect", "Difference to detect"),                                   # CT-R3
 ]
 
 
 # CT-R3 F9: what a table without a plate column means here, and what to do
 NO_PLATE_TEXT = ("this file has no plate (replicate) column: each sample was loaded as ONE plate, so no "
-                 "test can be run on plate means. Add a plate column, or analyse per plaque in the command "
-                 "line / web app (pseudoreplication).")
+                 "test can be run on plate means. Add a plate column, or set Statistical unit to Per plaque "
+                 "(pseudoreplication).")
 
 
 class _MsgLabel(QLabel):
@@ -826,6 +828,15 @@ class StudyTab(QWidget):
                                   "recommendation); else normality checks decide.")
         self.param_sel.currentIndexChanged.connect(self._sync_controls)       # CT-R2 F12
         self.param_sel.currentIndexChanged.connect(self._reanalyse_if_ready)
+        # L12 UXA-16: the web apps' "Statistical unit"; Auto is what the tab always did
+        self.unit_sel = QComboBox()
+        for lab, key in [("Auto", "auto"), ("Per plate", "replicate"), ("Per plaque", "plaque")]:
+            self.unit_sel.addItem(lab, key)
+        self.unit_sel.setToolTip("What one data point of the test is. Auto: plate means (the plate is the "
+                                 "experimental unit). Per plaque: every plaque counts on its own, although "
+                                 "plaques of one plate are not independent (pseudoreplication), so "
+                                 "p-values come out too small.")
+        self.unit_sel.currentIndexChanged.connect(self._reanalyse_if_ready)
         # CT-R1 new options: one control each, no dialogs
         self.var_cap = QLabel("Variances:"); self.var_cap.setObjectName("FieldLabel")
         self.var_sel = QComboBox()
@@ -856,7 +867,8 @@ class StudyTab(QWidget):
         self._bind(self.analyse_btn, self._analyse_clicked)
         # CT-R2 F16: the row wraps in a narrow window (the Analyze button used to be off screen)
         v.addWidget(_flow([_pair(QLabel("Metric:"), self.metric_sel), _pair(self.ctrl_cap, self.control_sel),
-                           _pair(QLabel("Test:"), self.param_sel), _pair(self.var_cap, self.var_sel),
+                           _pair(QLabel("Test:"), self.param_sel),
+                           _pair(QLabel("Statistical unit:"), self.unit_sel), _pair(self.var_cap, self.var_sel),
                            _pair(self.cmp_to_cap, self.cmp_to_sel), _pair(self.detect_cap, self.detect_in),
                            self.analyse_btn], hspace=14))
 
@@ -1967,13 +1979,15 @@ class StudyTab(QWidget):
         # the reference sample of "Compare: vs X" (Dunnett) is also the figure's bracket reference
         grouped = any(self._is_tagged(p.get("subgroup", "")) for p in self._plates)
         o["control"] = None if grouped else self.cmp_to_sel.currentData()
+        o["unit"] = self.unit_sel.currentData()       # the figure's bars follow the unit tested
         return o
 
     def _stat_choices(self):
         """The statistics options on screen -> engine arguments. ONE place, used by Analyze and
         by the ZIP, so the two can never disagree again (CT-R1 F2/F14)."""
         ctrl = self.cmp_to_sel.currentData()
-        return {"parametric": self.param_sel.currentData(),
+        return {"unit": self.unit_sel.currentData(),
+                "parametric": self.param_sel.currentData(),
                 "equal_var": self.var_sel.currentData(),
                 "posthoc": "dunnett" if ctrl else "auto",
                 "control": ctrl, "detect": self._detect_value()}
@@ -2195,7 +2209,7 @@ class StudyTab(QWidget):
         self._building = True
         try:
             for combo, val in ((self.metric_sel, pl.get("metric_key")), (self.param_sel, sc.get("parametric")),
-                               (self.var_sel, sc.get("equal_var"))):
+                               (self.var_sel, sc.get("equal_var")), (self.unit_sel, sc.get("unit"))):
                 i = combo.findData(val) if val is not None else -1
                 if i >= 0:
                     combo.blockSignals(True); combo.setCurrentIndex(i); combo.blockSignals(False)
@@ -2243,7 +2257,7 @@ class StudyTab(QWidget):
 
         def compute():                                      # L12 SP-1: no widgets in here
             stats = study_jobs.Computed(
-                ps.run_stats, df, order, "auto", sc["parametric"], equal_var=sc["equal_var"],
+                ps.run_stats, df, order, sc["unit"], sc["parametric"], equal_var=sc["equal_var"],
                 posthoc=sc["posthoc"], control=sc["control"], detect=sc.get("detect"))
             omni, posthoc, unit, have_rep = stats.value
             sw = ps.size_warning(df["value"].values, metric_name)      # CT-R3 F8 (as the engine's ZIP)
@@ -2264,8 +2278,8 @@ class StudyTab(QWidget):
         one_plate = bool(len(n_pl)) and int(n_pl.max()) <= 1 and unit == "replicate"
         if one_plate:
             why = ("This study has no plate (replicate) column in its file (%s): each sample was loaded "
-                   "as ONE plate, so no test can be run on plate means. Add a plate column, or analyse "
-                   "per plaque in the command line / web app (pseudoreplication)."
+                   "as ONE plate, so no test can be run on plate means. Add a plate column, or set "
+                   "Statistical unit to Per plaque (pseudoreplication)."
                    % self._no_plate_source if getattr(self, "_no_plate_source", None) else
                    "Every sample has only ONE plate, so no test can be run on plate means. Add plates "
                    "(at least 2 per sample).")
@@ -2540,11 +2554,11 @@ class StudyTab(QWidget):
             self._warn("Only one 2nd-factor value ('%s') after excluding untagged plates — nothing to "
                        "compare against the control. Clear the 2nd-factor tags to analyze these as "
                        "single-factor samples instead." % control); return False
-        parametric = self.param_sel.currentData()
+        parametric, stat_unit = self.param_sel.currentData(), self.unit_sel.currentData()
 
         def compute():                                      # L12 SP-1: no widgets in here
             return (study_jobs.Computed(ps.grouped_stats, df, group_order, sub_order, control,
-                                        parametric, return_info=True),
+                                        parametric, unit=stat_unit, return_info=True),
                     ps._plate_means_gs(df),
                     ps.size_warning(df["value"].values, metric_name))   # CT-R3 F8 (as the engine's ZIP)
         stats, pm, sw = self._off_thread(compute)
@@ -2558,7 +2572,7 @@ class StudyTab(QWidget):
                                   "control": control, "comparisons": comp, "unit": unit,
                                   "metric_name": metric_name, "metric_key": metric_key,
                                   "summary": summ, "replicates": pm, "info": info, "warns": warns,
-                                  "stat_choices": {"parametric": parametric},
+                                  "stat_choices": {"parametric": parametric, "unit": stat_unit},
                                   "data_note": self._data_note, "plate_warns": list(self._plate_warns),
                                   "computed": stats})
         self._redraw()
@@ -3024,7 +3038,8 @@ class StudyTab(QWidget):
                 cols = ["group", "subgroup", "replicate", vcol] if kind == "grouped" else ["group", "replicate", vcol]
                 args = dict(opts)
                 args.update({"data": tidy[cols].copy(), "group": "group", "value": vcol,
-                             "replicate": "replicate", "metric": None, "unit": "auto",
+                             "replicate": "replicate", "metric": None,
+                             "unit": stat_choices.get("unit", "auto"),
                              # CT-R2 F12: the statistics choices of the result ON SCREEN (a refused
                              # change keeps the last good result, so the live controls may differ)
                              "parametric": stat_choices["parametric"],

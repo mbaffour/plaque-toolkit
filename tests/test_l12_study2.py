@@ -3,6 +3,8 @@
 Real widgets of a real MainWindow, offscreen; only the modal dialogs are replaced.
 """
 import functools
+import io
+import json
 import os
 import re
 import sys
@@ -241,3 +243,52 @@ def test_uxa2_custom_is_the_default_and_a_typed_size_returns_to_it(st):
     st.width_in.setValue(5.0)
     assert st.size_sel.currentData() is None and st.width_in.value() == 5.0
     assert st.height_in.value() == 3.0
+
+
+# --------------------------------------------------------------------------- UXA-16
+def test_uxa16_auto_is_the_default_and_changes_nothing(st):
+    assert [st.unit_sel.itemText(i) for i in range(st.unit_sel.count())] == ["Auto", "Per plate",
+                                                                             "Per plaque"]
+    assert st.unit_sel.currentData() == "auto"
+    st.analyse_btn.click()
+    auto = (st.report.toPlainText(), st._chips["p"].text(), st._chips["unit"].text())
+    assert auto[2] == "plate"
+    st.unit_sel.setCurrentIndex(st.unit_sel.findData("replicate"))
+    assert (st.report.toPlainText(), st._chips["p"].text(), st._chips["unit"].text()) == auto
+
+
+def test_uxa16_per_plaque_reaches_the_test_the_report_and_the_zip(st, monkeypatch, tmp_path):
+    ps = ST._engine()
+    st.analyse_btn.click()
+    st.unit_sel.setCurrentIndex(st.unit_sel.findData("plaque"))
+    df = st._last[1]["df"]
+    omni = ps.run_stats(df, st._last[1]["order"], "plaque", "auto")[0]
+    assert st._chips["unit"].text() == "plaque"
+    assert st._last[1]["omni"]["p"] == omni["p"] and st._chips["p"].text() == ps.fmt_p(omni["p"])
+    for text in (st.report.toPlainText(), st.warn_lbl.text(), st.key_text.text()):
+        assert "--unit" not in text
+    assert "because Statistical unit: per plaque was chosen" in st.warn_lbl.text()
+    assert "(Statistical unit: per plaque)" in st.fig_caption.text()
+    save_as(monkeypatch, tmp_path / "p.zip")
+    st.zip_btn.click()
+    z = zipfile.ZipFile(tmp_path / "p.zip")
+    cfg = json.loads(z.read("run_config_diameter_mm.json"))
+    assert cfg["unit"] == "plaque"
+    tests = pd.read_csv(io.BytesIO(z.read("omnibus_test_diameter_mm.csv")))
+    assert tests["unit"][0] == "plaque" and tests["p"][0] == pytest.approx(omni["p"])
+    assert "--unit" not in z.read("report_diameter_mm.md").decode()
+
+
+def test_uxa16_grouped_takes_the_unit_and_a_refusal_puts_the_control_back(win, monkeypatch):
+    ps = ST._engine()
+    tab = win.study_tab
+    tab._load_frame(_grouped_frame())
+    tab.analyse_btn.click()
+    assert tab._chips["unit"].text() == "plate"
+    tab.unit_sel.setCurrentIndex(tab.unit_sel.findData("plaque"))
+    assert tab._chips["unit"].text() == "plaque" and tab._last[1]["unit"] == "plaque"
+    monkeypatch.setattr(ps, "grouped_stats", lambda *a, **k: (_ for _ in ()).throw(
+        ps.StatsError("[error] --unit replicate needs plates")))
+    tab.unit_sel.setCurrentIndex(tab.unit_sel.findData("replicate"))
+    assert tab.err.text().startswith("Analysis failed: Statistical unit: per plate needs plates")
+    assert tab.unit_sel.currentData() == "plaque"
