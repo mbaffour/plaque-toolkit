@@ -51,6 +51,6 @@ what lets the loop learn the boundary you actually want.
    over blank plates give the two numbers such a round needs.
 
 ## Optional: labelling in Fiji instead
-If you prefer Fiji, use **Export → Cropped plate for Fiji** (calibrated TIFF), mark plaques there,
+If you prefer Fiji, use **More ▾ → Cropped plate for Fiji** (calibrated TIFF), mark plaques there,
 and export ROIs — but the in‑app editor is faster and writes the exact label format the loop needs,
 so it's the recommended path.

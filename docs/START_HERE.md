@@ -1,15 +1,13 @@
 # Start here
 
-1. **Open the app.** No built app comes with a clone: see [INSTALL.md](INSTALL.md).
-2. **Measure one plate.** Open a photo, check the **Dish** size, choose **Engine** and **Plaque size**,
-   check the outlines, then **Export all** ([USER_GUIDE.md](USER_GUIDE.md)).
-3. **Check flagged plaques.** `QC_FLAG` in the table says which ones
-   ([what the flags mean](USER_GUIDE.md#7-output-files--data-dictionary)).
-4. **Many plates:** the **Batch** tab. **Clear or turbid:** **Compare turbidity**.
-5. **Statistics:** the **Analyze** tab. The plate, not the plaque, is the replicate.
-6. **Which engine can be cited:** only Published ([ENGINES.md](ENGINES.md)).
-7. **Before publishing:** [PUBLISHING_CHECKLIST.md](PUBLISHING_CHECKLIST.md) and
-   [METHODS_TEMPLATE.md](METHODS_TEMPLATE.md).
-8. **What changed:** [CHANGELOG](https://github.com/mbaffour/plaque-toolkit/blob/main/CHANGELOG.md).
-   **How to cite:** [CITATION.cff](https://github.com/mbaffour/plaque-toolkit/blob/main/CITATION.cff)
-   and [USER_GUIDE.md](USER_GUIDE.md#15-citation).
+1. **Get it:** [download](https://github.com/mbaffour/plaque-toolkit) (**Code** › **Download ZIP**), then
+   `conda env create -f environment.yml` ([INSTALL.md](INSTALL.md) if you have no conda).
+2. **Open:** double-click `Plaque Toolkit.command` (macOS), `.bat` (Windows) or `.sh` (Linux).
+3. **Measure:** **Open image…** (to try: `Test_plates/large/Plate_10.tif`), check **Dish** and outlines.
+4. **Figure:** tick **Place key on figure**, then **Export all**. `out/` gets the figure, legend key,
+   legend sentence and table. Recheck plaques whose `QC_FLAG` is not `OK`.
+5. **Then:** [Batch and Analyze](USER_GUIDE.md) (the plate is the replicate) ·
+   [cite only Published](ENGINES.md) · [checklist](PUBLISHING_CHECKLIST.md) ·
+   [Methods](METHODS_TEMPLATE.md) ·
+   [cite](USER_GUIDE.md#15-citation) · [turbidity](USER_GUIDE.md#8-understanding-turbidity-important) ·
+   [what changed](UPGRADING.md)

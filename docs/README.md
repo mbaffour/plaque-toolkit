@@ -17,6 +17,7 @@ index (and [`STRUCTURE.md`](STRUCTURE.md), the repo map) to navigate.
 ## 1 · Start here (using the tool)
 | Doc | What it covers |
 |---|---|
+| [UPGRADING.md](UPGRADING.md) | What changed for results made with an earlier version. |
 | [USER_GUIDE.md](USER_GUIDE.md) | Every task: measure, edit, batch, turbidity, scale bars, outputs, troubleshooting. |
 | [INSTALL.md](INSTALL.md) | Install on Windows / macOS / Linux; the two installers; the optional Precise env. |
 | [ENGINES.md](ENGINES.md) | The four detection engines in depth and **when to use each** (+ validation status). |

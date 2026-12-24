@@ -32,7 +32,12 @@ iPhone/HEIC support, overlap (watershed) segmentation, and quality control — a
 4. [Setup (one time)](#4-setup-one-time)
 5. [The drag‑and‑drop launchers](#5-the-drag-and-drop-launchers)
 5b. [Desktop app — editor tools & recent features](#5b-desktop-app--editor-tools--recent-features)
+5c. [Warnings, checks and remembered settings](#5c-desktop-app--warnings-checks-and-remembered-settings)
+5d. [Batch](#5d-desktop-app--batch)
+5e. [Analyze](#5e-desktop-app--analyze)
+5f. [The browser apps](#5f-the-browser-apps)
 6. [Command‑line reference](#6-command-line-reference)
+6b. [Exit codes](#6b-exit-codes)
 7. [Output files & data dictionary](#7-output-files--data-dictionary)
 8. [Understanding turbidity (important)](#8-understanding-turbidity-important)
 9. [Imaging protocol for publishable turbidity](#9-imaging-protocol-for-publishable-turbidity)
@@ -113,7 +118,8 @@ the dish scale is set). The loaded photo's name, dimensions and camera appear ju
 ![A detected plate — numbered outlines, the live per‑plaque table, and the calibration readout](atlas_img/measure_full.png)
 
 ### Step 3 — Correct by hand (optional)
-The editor toolbar lets you fix anything the detector missed or over‑called:
+The editor toolbar lets you fix anything the detector missed or over‑called (**Labels on the plaques**,
+**Scale bar length**, **Scale bar colour…**, **Select all plaques** and **Deselect all** are under **More ▾**):
 
 - **Add** — click a missed plaque and it *auto‑traces* the true outline (the **Trace tol** box tunes sensitivity); or drag to draw a circle.
 - **Draw shape** — freehand around an irregular / comet / fused plaque; it's measured by its *true area*, not a circle fit.
@@ -143,8 +149,8 @@ side‑by‑side, ground‑truth labels, plate crop, and the **Fiji registration
 ### Step 6 — Validate against Fiji, for a paper (the *Fiji agreement* tab)
 Measure the same plaques in the tool and by hand in Fiji/ImageJ, then paste the two columns here.
 It computes **Bland–Altman bias + 95% limits of agreement, ICC, Pearson r and the regression
-slope**, draws the method‑comparison + Bland–Altman figure (plaques outside the 95% limits turn
-red), and writes a ready‑to‑paste Methods sentence. New to the statistics? The green
+slope**, draws the method‑comparison + Bland–Altman figure (plaques outside the 95% limits are red
+triangles; plaques within them are circles), and writes a ready‑to‑paste Methods sentence. New to the statistics? The green
 **“Understanding the agreement statistics”** link opens a plain‑language explainer. (See also
 [STATS_EXPLAINED.html](STATS_EXPLAINED.html) and [PAPER_METHODS.md](PAPER_METHODS.md).)
 
@@ -338,13 +344,92 @@ method‑comparison + Bland–Altman figure, and writes a ready‑to‑paste Met
 
 ---
 
+## 5c. Desktop app — warnings, checks and remembered settings
+
+**Messages about a plate.** They appear as one short line above the results on **Measure**; the button
+beside it (**Details ▾** or **N more ▾**) opens the rest. On **Batch** they are in the **Notes** column, and the command line prints them.
+None of them changes a measured number.
+
+- **Too many plaques for Standard to see.** After a **Standard** result, the Measure tab counts the
+  plate again with the Small pass in the background. If Small finds at least twice as many plaques,
+  and 10 or more extra, you see *"Standard found N; the Small pass finds M. If this plate has small
+  plaques, choose Small or Auto and detect again (on large haloed plaques the Small pass also outlines
+  dark centres, so more is not always better)."* (with the Published engine it says **Small**). Look at
+  the plate before you switch: on large haloed plaques a higher count can be dark centres, not new
+  plaques.
+- **Exposure.** *"The image is nearly black"*, *"nearly white"* or *"has very little contrast"* means
+  plaques may be missed and the count cannot be trusted; the message says what to do. A nearly black
+  16-bit file often holds 12- or 14-bit camera data: in Fiji use *Image > Adjust >
+  Brightness/Contrast > Auto*, then *Image > Type > 8-bit*, and measure that copy.
+- **Dish size.** The **Dish** box takes a decimal comma or point (`9,5` is 9.5). A value outside 30 to
+  200 mm is accepted with a note to check it. A value above the box's maximum is not used, and the
+  note says which size is still in force.
+
+**Unsaved edits.** Closing or quitting with unsaved hand edits on Measure asks **Save**, **Discard** or
+**Cancel**.
+
+**Remembered settings.** The next launch starts with the dish size, engine, plaque size and **Place key
+on figure** switches you used last, the window size and the last folder. If a dish size, engine or
+plaque size differs from a first launch, the status line says *"Using your settings from last time"*
+and names them: check it, because a remembered dish size changes every mm value. **View > Reset to
+defaults…** puts everything back.
+
+## 5d. Desktop app — Batch
+
+- **Progress** shows how many plates are done.
+- **Cancel** starts no new plate. Plates already being measured finish and keep their files; the
+  combined tables (`per_plate.csv`, `all_plaques.csv`) are **not** written.
+- **Results folder.** Results go to `out_batch` inside the photo folder. If nothing can be written
+  there (a read-only stick or share), the app offers **Choose another folder…** before it starts.
+- **Several plates side by side.** Run from source or from the command line, a folder of three or more
+  images is measured by up to four processes at once (fewer on a small computer). This needs more
+  memory; the tables are the same as one at a time. The app has no switch for it; from the toolkit folder,
+  `python -m app.batch_measure FOLDER --workers 1` measures one at a time. The built (installed) app and the Precise engine always measure one at a time.
+- **Unfinished runs.** At the start of a run the previous combined tables are renamed
+  `stale_per_plate.csv` and `stale_all_plaques.csv` (a plate's own earlier files are renamed
+  `stale_...` too), so an interrupted run leaves no table that looks like its result. A run that
+  finishes removes the stale combined tables. `run_metadata.json` has `"complete": true` only for a
+  run that was not stopped part way; images that failed are still counted in `n_failed` and in the
+  **Problem** column.
+- **Files not measured** are listed by name with the reason: `.bmp` and `.webp` pictures, names that
+  look like the toolkit's own output (`out_`, `overlay_`, `figure_` and the like) and exported plate
+  crops. Sub-folders are not searched, and the message says so. macOS `._` files are skipped silently.
+- Two photos with the same name and different extensions (`a.tif` and `a.png`) are written as `a_tif`
+  and `a_png`.
+
+## 5e. Desktop app — Analyze
+
+- **Start from a table.** Before there are samples, **Open a CSV** and **Try the example** are offered
+  with the three columns a file needs. A single CSV with a `group` or `sample` column that names
+  several samples is **split into those samples**, one plate per plate / image / replicate value. It is
+  not pooled into one.
+- **Statistical unit.** **Auto** tests the plate means; **Per plate** asks for them explicitly. **Per
+  plaque** counts every plaque as its own data point. Plaques on one plate are not independent
+  (pseudoreplication), so **Per plaque gives p-values that are too small**. Do not use it to claim a
+  difference.
+- **Figure size** (in the plot options below the figure): **Single column (85 mm)** or **Double column
+  (174 mm)** sets width, height and point size. The figure is drawn at its final size, so place it in
+  the document **at 100 %**. Typing your own width, height or point size returns the box to **Custom**.
+- While **Analyze** and **Export everything (ZIP)** work, the window stays responsive; the tab is greyed
+  out until the job ends.
+
+## 5f. The browser apps
+
+- **Photo web app** (`webapp/`): the annotated plate has numbered outlines, the dish circle the mm
+  scale came from and a legend key. Uploads over 30 MB or 60 megapixels are refused.
+- **Plot and agreement apps** (Python): uploads over 20 MB are refused. The agreement app also takes
+  two columns pasted into its text box (tool, then reference, one plaque per line), then **Use pasted
+  values**.
+
+---
+
 ## 6. Command‑line reference
 
 Run from the `Plaque Size Tool` folder. Prefix everything with `conda run -n plaque python`.
 
 ### `plaque_size_tool.py` — size + count + turbidity index
 ```
-plaque_size_tool.py  (-i IMAGE | -d FOLDER)  [-p MM] [-small] [--watershed] [--published] [-o OUTDIR]
+plaque_size_tool.py  (-i IMAGE | -d FOLDER)  [-p MM] [-small] [--watershed] [--published] [--check-small] [--key-on-figure] [-o OUTDIR]
 ```
 | Flag | Meaning |
 |---|---|
@@ -354,10 +439,15 @@ plaque_size_tool.py  (-i IMAGE | -d FOLDER)  [-p MM] [-small] [--watershed] [--p
 | `-small` | plaques < 2.5 mm / low‑res images |
 | `--watershed` | also split touching/merged plaques ([§10](#10-special-modes)) |
 | `--published` | reproduce the *exact* published tool output ([§10](#10-special-modes)) |
+| `--check-small` | also run the Small pass and say so when it finds at least twice as many plaques and 10 or more extra (about 3x slower; changes no file; ignored with `-small`) |
+| `--key-on-figure` | also draw the legend key in a margin beside the annotated image |
 | `-o`, `--out PATH` | output folder (default `out` inside the folder you run the command from) |
 | `--version` | print the toolkit version |
 
-Output → `out\data-green-<name>.csv` and `out\out_<name>.<ext>`. Same‑named images in different
+Output → `out\data-green-<name>.csv` and `out\out_<name>.<ext>`, with the legend key
+(`out_<name>_legend_key.*`) and a ready-to-paste legend sentence (`out_<name>_legend_text.txt`) beside
+each image. Two images with the same name and different extensions (`a.tif`, `a.png`) are written as
+`a_tif` and `a_png`. Same‑named images in different
 sub‑folders of a `-d` batch are written as `<subfolder>__<name>` so neither overwrites the other.
 
 Example:
@@ -407,6 +497,24 @@ heic_to_tiff.py  -d FOLDER  [-o OUTFOLDER]
 
 ---
 
+## 6b. Exit codes
+
+A script can rely on these (0 = the run did what was asked; a plate with zero plaques is success).
+
+| Situation | Exit code |
+|---|---|
+| Size tool: no `-i` / `-d`, both of them, or `-p` that is not a positive number | 2 |
+| Size tool: missing image or folder, empty folder, output folder that cannot be written (checked before measuring), any image failed | 1 |
+| `summarize_plates.py`: folder missing or holding no plaque CSVs | 1 |
+| `python -m app.batch_measure`: no images, output folder cannot be written, or any image failed | 1 |
+| `plaque_app.py` with an unknown option | 2 |
+| `make_figure.py` without a CSV to read | 1 |
+| `plaque_turbidity.py` without `-d` | 2 |
+| `plaque_turbidity.py`: no images found | 1 |
+| `plaque_turbidity.py`: some images failed | **0** — check for `errors.csv` |
+
+---
+
 ## 7. Output files & data dictionary
 
 ### Size tool / GUI → `out\`
@@ -434,6 +542,10 @@ give `-o`. The desktop app writes to `out` next to the image: **Save results** w
 `CIRCULARITY` and `OVERLAP` exist only in the app's measurement table, its **Export all** CSV
 (`data_<stem>.csv`) and the Batch tab's `all_plaques.csv` — **not** in `data-green-*.csv`.
 
+**Names that start with `=`, `+`, `-` or `@`.** A spreadsheet would run such a cell as a formula, so
+`summary.csv`, the compiled Excel workbook and the statistics CSVs write the name with a leading
+apostrophe (`+phage` becomes `'+phage`). The apostrophe stays in the file. Numbers are not changed.
+
 A plate with **zero** plaques still writes this CSV, with the header row and no data rows —
 "0 plaques" is a real observation (negative control, empty dilution) and must not disappear from
 a count or titer experiment. `summarize_plates.py` lists it with `N_PLAQUES = 0`; pass
@@ -446,7 +558,9 @@ mm values were calibrated (blank when the CSV had no rows). The analysis helpers
 fix the sample order; `measure_samples.py` and `run_viralplaque.py` take `--no-small` (and
 `run_viralplaque.py --plate <mm>`).
 
-- **`out_<name>.<ext>`** — annotated image (plaques circled + numbered; watershed‑recovered in cyan).
+- **`out_<name>.<ext>`** — annotated image (plaques circled + numbered). A watershed‑recovered plaque is outlined cyan, dash-dot
+  by the size command line, and purple, dash-dot by the desktop app and the click editor; the legend key
+  beside the image says which is which.
 
 ### QC flags: which plaques to look at again
 `QC_FLAG` is `OK` or one or more flags joined with `|`; `QC_REASON` says what triggered them. Flags
@@ -564,7 +678,8 @@ Turbidity is only as good as the imaging. For defensible numbers (transmitted li
 The validated detector drops plaques that are fused into a non‑circular blob. `--watershed`
 (opt‑in, all tools) splits those blobs — one at a time, using a distance‑transform watershed with
 local‑maxima seeding — and recovers the extra plaques, measured by the same math and tagged
-`SOURCE=watershed` (drawn cyan). It recovers **real‑sized** plaques on dense plates and **nothing**
+`SOURCE=watershed` (outlined cyan, dash-dot by the size command line; purple, dash-dot by the
+desktop app and the click editor). It recovers **real‑sized** plaques on dense plates and **nothing**
 on well‑separated ones (no over‑segmentation). It is **off by default** and **forced off** in
 `--published` mode, so it never changes the validated result unless you ask for it. (This is the
 classical equivalent of what the deep‑learning PlaqSeg app does for overlap.)
@@ -633,6 +748,7 @@ can keep a slightly different surviving contour) — below imaging resolution. I
 | `TURBIDITY`/`OD` blank in the batch output | you didn't pass `--blank`; only relative `TRANSMITTANCE` is reported then. |
 | numpy errors after a `pip upgrade` | reinstall `numpy<2` (`conda run -n plaque pip install "numpy<2"`). |
 | Touching plaques missed | add `--watershed`. |
+| Precise says a model file is "not the file shipped with the toolkit" | The bundled model files are checked against fixed SHA-256 values before they are loaded. Download the toolkit again to restore the file. To use your own detector weights, save them under another name and set `PLAQSEG_WEIGHTS` to that path; they load with a "custom weights, not verified" notice. If you retrain, see [TRAINING_AND_MODELS.md](TRAINING_AND_MODELS.md#using-weights-you-trained-yourself). |
 | Precise mode says it's "not available" | the PlaqSeg env or `_plaqseg/models/small.pt` is missing — use the all‑in‑one installer, or create the `plaqseg` env ([INSTALL.md](INSTALL.md)). Other modes keep working. |
 | One image in a batch fails | both tools skip it and go on. The turbidity tool logs `errors.csv`; the size CLI records it in `run_metadata.json`, prints `N of M image(s) FAILED` and exits with code 1. |
 

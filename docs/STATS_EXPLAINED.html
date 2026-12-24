@@ -257,7 +257,7 @@ limits tell you the random scatter</b>, and together they describe a single futu
 <figcaption>A <b>schematic</b> (not your data): "good" looks like a <b>flat cloud</b> hugging a
 near‑zero bias line, with ~95% of points inside the dashed limits and just a few
 (<span class="r">red</span>) outside — shown here for illustration. In your <em>real</em> figure,
-<b>8 of the 100</b> plaques fell outside the limits; those are the ones worth eyeballing.</figcaption>
+<b>8 of the 100</b> plaques fell outside the limits (drawn as red triangles by the current version); those are the ones worth eyeballing.</figcaption>
 </figure>
 
 <p><b>Why plot difference‑vs‑mean instead of tool‑vs‑fiji?</b> Because a tool‑vs‑fiji scatter squashes
@@ -278,12 +278,12 @@ Spearman ρ (difference vs size) = +0.03   <span class="cm">p = 0.79</span>
 Toolkit's small −1.8% offset is the same whether a plaque is 0.6 mm or 3 mm, so one set of limits is valid
 across your whole range.</p>
 <div class="callout">
-  <span class="eyebrow">A note on "slope 0.98 vs 1.006"</span>
+  <span class="eyebrow">A note on "slope 0.985 vs 1.006"</span>
   You may see a second slope quoted: the ordinary regression of <b>Toolkit on Fiji</b> gives
-  <span class="num">0.98</span> (statistically indistinguishable from a perfect 1.0; p = 0.46). An earlier
+  <span class="num">0.985</span> (statistically indistinguishable from a perfect 1.0; p = 0.46). An earlier
   draft quoted <span class="num">1.006</span> — that was a <em>different</em> regression (Fiji‑<b>area</b>
   on Toolkit‑area). Both say the same thing (no size dependence); the app and figure use the diameter
-  value 0.98. They differ only because ordinary regression depends on which variable you call "x" and
+  value 0.985. They differ only because ordinary regression depends on which variable you call "x" and
   whether you use area or diameter — which is exactly why the difference‑vs‑mean test above is the cleaner,
   direction‑free check.
 </div>

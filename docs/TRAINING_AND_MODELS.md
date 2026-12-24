@@ -191,6 +191,22 @@ Tunable gates and their shipped defaults (source of truth = `precise/combine.py`
 
 ---
 
+## Using weights you trained yourself
+
+The three model files that ship with the toolkit (`_plaqseg/models/small.pt`,
+`_plaqseg/models/nano.pt`, `_research/clf/plaque_clf.pt`) are pinned by SHA-256 in
+`precise/weights_check.py`. A file at one of those paths that does not match is refused before it is
+loaded, because loading an untrusted `.pt` file can run code.
+
+- **Detector (PlaqSeg):** save your model under another name and set the `PLAQSEG_WEIGHTS`
+  environment variable (or `--weights` of `precise/run_precise.py`). It loads with the notice
+  "custom weights, not verified".
+- **Classifier**, or replacing a shipped file on purpose: run `shasum -a 256 <file>` and put the new
+  value on that file's line in `MANIFEST` in `precise/weights_check.py`. The values are in the code, so
+  a built app has to be rebuilt. Record which model produced which numbers.
+
+---
+
 ## 8 · Ground truth & the evaluation harness
 
 Ground-truth plaque sets were built **in the app** (auto-detect → hand-correct → `More ▾ →

@@ -18,7 +18,7 @@ Override with the **`PLAQUE_TRAINING_DIR`** environment variable (e.g. point it 
 ## Three ways to label — all land in the same store
 
 1. **In the desktop app (recommended)** — open a plate, correct the detections, then
-   **Export ▾ → Ground-truth labels**. It saves your file *and* auto-files a copy + metadata into the
+   **More ▾ → Ground-truth labels**. It saves your file *and* auto-files a copy + metadata into the
    store. Nothing else to do.
 2. **Existing `labels_*.json`** (from earlier app exports, e.g. in `Verifications\`) —
    double-click **`Ingest labels into training store.bat`** and drop a file or folder on it

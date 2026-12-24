@@ -26,22 +26,17 @@ been independently validated. The distinction matters for publication — see
 
 ### Option A — the desktop app (point-and-click)
 
-- **A clone contains no built app.** Run from source (below), or build one
-  ([INSTALL.md](docs/INSTALL.md)). If it is already installed, open **Plaque Toolkit** from the Start
-  menu.
-- **Installer:** run **`Output\PlaqueToolkitSetup.exe`** (~85 MB; Published/Current/Sensitive
-  modes) or **`Output\PlaqueToolkitFullSetup.exe`** (~302 MB; **Precise built in**, no conda
-  needed). See [INSTALL.md](docs/INSTALL.md).
-- **From source (any OS):** `conda env create -f environment.yml` then double-click
-  **`Plaque Toolkit.bat`** (Windows) / **`Plaque Toolkit.command`** (macOS) /
-  **`Plaque Toolkit.sh`** (Linux). The environment includes SciPy, which the **Analyze** and
-  **Fiji agreement** tabs need.
+1. **Get it.** A clone or ZIP contains no built app: run `conda env create -f environment.yml`
+   ([INSTALL.md](docs/INSTALL.md)), then double-click **`Plaque Toolkit.command`** (macOS),
+   **`Plaque Toolkit.bat`** (Windows) or **`Plaque Toolkit.sh`** (Linux). A Windows installer, if you were
+   given one (`PlaqueToolkitFullSetup.exe` has **Precise** built in), needs no conda.
+2. **Measure.** **Open image…** (to try: `Test_plates/large/Plate_10.tif`), check the **Dish** size and
+   the outlines, and correct them by hand if needed.
+3. **Figure.** Tick **Place key on figure**, then **Export all**: `out/` next to the photo gets the
+   annotated figure, its legend key, a legend sentence and the CSV.
 
-The app has seven tabs: **Measure** (engine dropdown, drag-and-drop, summary card, editable canvas,
-scale bar), **Batch**, **Compare turbidity**, **Analyze**, **Validate**, **Fiji agreement** and
-**About**. Plaques are numbered **1…N from
-the top** (row 1 = the topmost plaque), and the green **Export all** button writes the CSV +
-annotated figure in one click.
+Other tabs: **Batch**, **Compare turbidity**, **Analyze**, **Validate**, **Fiji agreement**, **About**.
+Plaques are numbered **1…N from the top**.
 
 ### Option B — drag-and-drop launchers (no app, no commands)
 
@@ -90,6 +85,8 @@ do not mix the two in one dataset. See [docs/ENGINES.md](docs/ENGINES.md).
 ---
 
 ## Documentation map
+
+Used an earlier version? Read [what changed for my existing results](docs/UPGRADING.md).
 
 **→ [docs/README.md](docs/README.md) is the full, categorized documentation index — start there.** The
 highlights:

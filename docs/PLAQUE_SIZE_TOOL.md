@@ -88,7 +88,7 @@ Either `-i` or `-d` is required. Output always goes to an **`out/`** folder next
 | `TURBIDITY_REL` | 0–1 | **within‑plate** clarity index (0 = clearest plaque on this plate, 1 = lawn). *Relative to this plate only — not comparable across plates.* For comparable turbidity use the batch OD tool (`plaque_turbidity.py`). |
 | `SOURCE` | – | only with `--watershed`: `auto` or `watershed` (recovered) |
 
-**`out/out_<name>.<ext>`** — the image with plaques circled (green; watershed‑recovered in cyan)
+**`out/out_<name>.<ext>`** — the image with plaques circled (green; watershed‑recovered cyan, dash-dot)
 and numbered. HEIC inputs are saved as `.png` (OpenCV can't write HEIC).
 
 ---
