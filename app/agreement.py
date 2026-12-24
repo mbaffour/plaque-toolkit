@@ -411,6 +411,23 @@ def regress(x, y):
     return slope, my - slope * mx
 
 
+REL_ZERO = 1e-9      # a spread this small beside the numbers it came from is float rounding
+
+
+def _is_zero(x, data):
+    """L12 V-web-1/2: True when ``x`` (a spread, range or width, in the units of ``data``) is zero
+    up to float rounding. Judged against the size of the numbers only, with no absolute floor, so
+    a small but real spread is never swallowed, whatever the unit."""
+    return abs(x) <= REL_ZERO * max([abs(v) for v in data] or [0.0])
+
+
+def limits_flat(s):
+    """True when the 95% limits of agreement have no width (every difference the same): limits
+    and bias are one line, and no point is outside it (L12 V-web-1)."""
+    return bool(s.get("constant_difference")) or _is_zero(
+        s["loa_hi"] - s["loa_lo"], list(s.get("tool", [])) + list(s.get("fiji", [])))
+
+
 def check_pairs(tool, fiji):
     """Plain-language refusal BEFORE any statistic is computed (CT-R1 SM-F17): too few pairs,
     unequal lengths, non-numbers, identical columns, or a column with no spread."""
@@ -436,8 +453,7 @@ def _constant_difference(diff, tool, fiji):
     """True when every tool - reference difference is the same up to float rounding (e.g. a
     fixed +0.1 offset): its spread is then 0, not 1e-17 noise that a t-test would call
     'significant' (CT-R1 SM-F17)."""
-    scale = max(1.0, max(abs(v) for v in list(tool) + list(fiji)))
-    return (max(diff) - min(diff)) <= 1e-9 * scale
+    return _is_zero(max(diff) - min(diff), list(tool) + list(fiji))
 
 
 def pct_bias_defined(bias, tool, fiji):
@@ -806,6 +822,9 @@ FIG_STYLE = {
     "zero": {"label": "zero difference", "kind": "line", "colour": "#c8d2ce", "ls": "-", "lw": 0.8},
     "bias": {"label": "mean bias", "kind": "line", "colour": _TEAL, "ls": "-", "lw": 1.7},
     "loa": {"label": "95% limits of agreement", "kind": "line", "colour": _AMB, "ls": "--", "lw": 1.3},
+    # L12 V-web-1: limits of zero width are drawn as the one line they are
+    "bias_loa": {"label": "mean bias = both 95% limits of agreement", "kind": "line", "colour": _TEAL,
+                 "ls": "-", "lw": 1.7},
 }
 FIG_FONT = "DejaVu Sans"         # ships with matplotlib: the same font on every machine
 FIG_RC = {"font.family": "sans-serif", "font.sans-serif": [FIG_FONT], "font.size": 9.0,
@@ -858,7 +877,7 @@ def key_entries(s, which="both"):
     if which in ("both", "scatter"):
         names += ["identity"] + (["fit"] if _finite(s.get("slope")) else [])
     if which in ("both", "bland"):
-        names += ["zero", "bias", "loa"]
+        names += ["zero"] + (["bias_loa"] if limits_flat(s) else ["bias", "loa"])
     return names
 
 
@@ -874,7 +893,8 @@ def figure_key(s, which="both"):
 def _out_split(s):
     """Flag which paired differences fall outside the 95% limits of agreement."""
     diff = s["diff"]
-    out = [d < s["loa_lo"] or d > s["loa_hi"] for d in diff]
+    flat = limits_flat(s)              # L12 V-web-1: float noise is not "outside" a zero width
+    out = [not flat and (d < s["loa_lo"] or d > s["loa_hi"]) for d in diff]
     keep = lambda seq, flag: [seq[i] for i in range(len(seq)) if out[i] == flag]
     return diff, keep, sum(out)
 
@@ -931,9 +951,13 @@ def _draw_bland(ax2, s, unit, label_tool, label_manual):
     """Panel B - Bland-Altman difference plot; the bias and limits carry their values."""
     diff, keep, n_out = _out_split(s)
     ax2.axhline(0, **_line_kw("zero"))
-    ax2.axhline(s["bias"], **_line_kw("bias"))
-    ax2.axhline(s["loa_hi"], **_line_kw("loa"))
-    ax2.axhline(s["loa_lo"], **_line_kw("loa"))
+    flat = limits_flat(s)
+    if flat:
+        ax2.axhline(s["bias"], **_line_kw("bias_loa"))
+    else:
+        ax2.axhline(s["bias"], **_line_kw("bias"))
+        ax2.axhline(s["loa_hi"], **_line_kw("loa"))
+        ax2.axhline(s["loa_lo"], **_line_kw("loa"))
     _scatter(ax2, keep(s["avg"], False), keep(diff, False), "within")
     if n_out:
         _scatter(ax2, keep(s["avg"], True), keep(diff, True), "outside")
@@ -944,9 +968,14 @@ def _draw_bland(ax2, s, unit, label_tool, label_manual):
     ax2.set_ylim(-yspan, yspan)
     up, dn = "+1.96 SD", "-1.96 SD"
     tr = ax2.get_yaxis_transform()
-    for y, txt, va in ((s["loa_hi"], "%s  %s" % (up, _signed(s["loa_hi"])), "bottom"),
-                       (s["bias"], "bias  %s" % _signed(s["bias"]), "bottom"),
-                       (s["loa_lo"], "%s  %s" % (dn, _signed(s["loa_lo"])), "top")):
+    values = [(s["loa_hi"], "%s  %s" % (up, _signed(s["loa_hi"])), "bottom"),
+              (s["bias"], "bias  %s" % _signed(s["bias"]), "bottom"),
+              (s["loa_lo"], "%s  %s" % (dn, _signed(s["loa_lo"])), "top")]
+    if flat:                           # one line, one label (three would print over each other)
+        values = [(s["bias"], "bias = limits  %s" % _signed(s["bias"]), "bottom")]
+        from matplotlib.transforms import offset_copy
+        tr = offset_copy(tr, fig=ax2.figure, y=5, units="points")   # clear of the points on it
+    for y, txt, va in values:
         ax2.text(0.985, y, txt, transform=tr, ha="right", va=va, fontsize=7.5, family="monospace",
                  color="#1f2430", zorder=5,
                  bbox=dict(boxstyle="square,pad=0.15", fc="#ffffff", ec="none", alpha=0.75))
