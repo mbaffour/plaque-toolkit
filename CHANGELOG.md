@@ -73,6 +73,8 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 * **Batch progress counts finished plates.** Folders of three or more images are measured up to
   four at a time (see Speed), so plates finish out of order: the status reads "k of N plates
   done (latest: ...)", and a script reading `progress` lines sees names out of order.
+* `measure_samples.py` writes a sample or photo name starting with `=`, `+`, `-` or `@` with
+  a leading apostrophe in `SUMMARY.csv` (`compile_excel.py` reads it back to the plain name).
 * **CSV text cells.** A sample or plate name starting with `=`, `+`, `-` or `@` is written with
   a leading apostrophe in the statistics CSVs and `summary.csv`, so a spreadsheet cannot run it
   as a formula (`+phage` -> `'+phage`); in the compiled Excel workbook the cell is stored as
@@ -126,6 +128,11 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   small irregular outline" class although grey was painted over every red outline (red is now
   drawn last; a class with no visible pixel is not listed); `make_figure.py`'s legend text said
   "filled violin" for an entry its key draws as a rectangle (now "filled rectangles").
+* Found by the documentation verifier: `measure_samples.py` (its normal, sensitive and
+  dish-check pictures) and `plot_sensitive_violin.py` had no key. Each picture now gets
+  `<picture>_legend_key.<its format>` (+ `.png`) and `<picture>_legend_text.txt`, and
+  `--key-on-figure` places the same key on it. With the switch off their CSVs and pictures
+  have the same checksums as before.
 
 ### Wrong answers that are now caught or explained
 
@@ -166,6 +173,9 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   measured because of their name or format are listed.
 * The Dish box accepts a decimal comma (`9,5` was read as 95), refuses over-long entries instead
   of dropping digits, and hints when the size is outside 30-200 mm.
+* A TIFF tagged with a quarter turn (orientation 5 to 8) was read correctly but printed a raw
+  OpenCV `[ERROR ...] imread_` line on the way; it is read without that line now (48
+  synthetic TIFFs, every orientation: same pixels as before).
 
 ### Speed (identical results)
 
@@ -346,6 +356,13 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   remembered settings, `--check-small`, exit codes, formula-safe names and using your own
   Precise weights; nine screenshots were regenerated from the app (`docs/make_screenshots.py`).
   The Toolkit-on-Fiji slope is quoted as 0.985 (it was rounded to 0.98).
+* After the documentation verifier's pass: the user guide has one section, "Legend key and
+  legend text", that says for every tool where the key and the text are, what "Place key on
+  figure" does and what its default is; control and file names corrected in both `GUIDE.html`
+  files and the statistics READMEs (`report_<metric>.md`, `run_config_<metric>.json`, "Place
+  key on figure"); the Fiji agreement screenshot was regenerated; `docs/UPGRADING.md` carries
+  the dash-dot outlines, the new Batch files and the new script files; the photo web app's
+  texts call Precise in-house and not validated, as the README does.
 
 ### Known issues / owner decisions (from this loop's reviews)
 
@@ -376,6 +393,11 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   at 40): the footnote is printed over the violins, "n = plaques, N = plates" over the key in
   grouped figures, a single-column figure becomes 400-700 mm tall, and the standalone key of
   a preset figure is not wrapped to the column. Use short display names.
+* Three pictures still come without a legend key unless asked: a save from the `plaque_gui.py`
+  click editor, the Precise engine's own `precise_overlay_*.jpg`, and `make_figure.py`
+  without `--legend-key` (being added).
+* `README.md` calls Precise in-house and not validated; `docs/VALIDATION_RESULTS.md` says it is
+  "validated here, on these plates". Which sentence stands is the owner's call.
 * With fonts wider than macOS's (seen on the Linux test machines) the editor's toolbar needs
   a third row in a small window instead of folding the extra buttons into "More".
 * The statistics engine draws every figure without pyplot (no global figure state), so it is
