@@ -903,16 +903,32 @@ class MeasureTab(QWidget):
         """Ask ONCE before an action that throws away unsaved hand edits (CT-R1 F8: Orient and
         Re-detect discarded erased plaques, drawn shapes and a hand calibration without a
         word). True = go ahead."""
+        return self._ask_unsaved("%s replaces them with a fresh detection." % action)
+
+    def confirm_close(self):
+        """L12 UX-U1: True when the app may close. Closing the window (or quitting) threw unsaved
+        Measure edits away without a word. As in StudyTab.confirm_close, a window that is not
+        shown (self-test, teardown) never asks."""
+        w = self.window()
+        if w is None or not w.isVisible():
+            return True
+        return self._ask_unsaved("Closing the app loses them.")
+
+    def _ask_unsaved(self, consequence):
+        """Save / Discard / Cancel for unsaved hand edits. True = go ahead (nothing was unsaved,
+        the edits were saved, or the user chose to lose them); a failed save is a Cancel."""
         ed = self.editor
         if ed is None or not getattr(ed, "dirty", False):
             return True
+        name = os.path.basename(self.image_path) if self.image_path else "this plate"
         ans = QMessageBox.question(
             self, "Unsaved edits",
-            "You have unsaved edits on this plate (plaques added or removed, a hand "
-            "calibration, a Dish size change or a scale-bar change).\n\n%s replaces them with a fresh detection. "
-            "Save results or Export all first if you want to keep them.\n\n"
-            "Discard the edits and continue?" % action,
-            QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+            "%s has unsaved edits (plaques added or removed, a hand calibration, a Dish size "
+            "change or a scale-bar change).\n\n%s\n\nSave writes the results to the 'out' folder "
+            "next to the image first (replacing an earlier save of this plate)." % (name, consequence),
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if ans == QMessageBox.Save:
+            return self._save_results()
         # Yes is accepted too: scripted callers that answer every question with Yes mean "go on"
         return ans in (QMessageBox.Discard, QMessageBox.Yes)
 
@@ -1419,8 +1435,14 @@ class MeasureTab(QWidget):
         dlg.exec()
 
     def save(self):
+        if self._save_results():
+            QMessageBox.information(self, "Saved", f"Results written to:\n{self.editor.out_dir}")
+
+    def _save_results(self):
+        """Write the results; True when they are on disk. A failure is always reported (and the
+        edits stay unsaved), so a caller about to discard them can stop (L12 UX-U1)."""
         if self.editor is None:
-            return
+            return False
         try:
             self.editor.save()
             # the folder the editor actually wrote to (it belongs to the image ON SCREEN; the
@@ -1428,9 +1450,10 @@ class MeasureTab(QWidget):
             out_dir = self.editor.out_dir
             self.editor._update_hint("✓ saved the results (CSV, annotated image, legend key) → 'out' folder")
             self.window().statusBar().showMessage(f"Saved to {out_dir}")
-            QMessageBox.information(self, "Saved", f"Results written to:\n{out_dir}")
+            return True
         except Exception as e:
             QMessageBox.critical(self, "Save failed", str(e))
+            return False
 
     def _set_placeholder(self, text):
         try:
@@ -3491,8 +3514,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, ev):
         # CT-R1 DA-F25: an unsaved Analyze study asks before the app closes (the question and
-        # its wording live in StudyTab.confirm_close)
-        if not self.study_tab.confirm_close():
+        # its wording live in StudyTab.confirm_close). L12 UX-U1: so do unsaved Measure edits.
+        if not (self.measure_tab.confirm_close() and self.study_tab.confirm_close()):
             ev.ignore()
             return
         super().closeEvent(ev)
