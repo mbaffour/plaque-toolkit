@@ -371,7 +371,13 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 * A script that sets matplotlib's `rcParams` before calling the statistics engine no longer
   changes its figures (a `matplotlibrc` file still does). Whether scripts should be able to
   restyle the engine's figures that way is the owner's call.
-* A very long x-axis title is cut off at the figure edge instead of wrapped.
+* A very long x- or y-axis title is cut off at the figure edge instead of wrapped.
+* With sample names of more than about a hundred characters (found by verification; none seen
+  at 40): the footnote is printed over the violins, "n = plaques, N = plates" over the key in
+  grouped figures, a single-column figure becomes 400-700 mm tall, and the standalone key of
+  a preset figure is not wrapped to the column. Use short display names.
+* With fonts wider than macOS's (seen on the Linux test machines) the editor's toolbar needs
+  a third row in a small window instead of folding the extra buttons into "More".
 * The statistics engine draws every figure without pyplot (no global figure state), so it is
   safe in the Analyze tab's worker thread and in a web server with several sessions; outputs
   compared with the version before: identical. Two figures drawn at the same moment from two
