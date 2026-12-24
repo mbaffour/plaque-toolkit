@@ -93,7 +93,7 @@ def test_f18_classes_follow_what_is_drawn(monkeypatch):
     monkeypatch.setattr(pst, "debug_mode", False)
     assert pst.overlay_classes(g, some, some, some) == [
         ("detected plaque", (0, 255, 0), "solid"),
-        ("plaque recovered by watershed", (0, 255, 255), "solid")]
+        ("plaque recovered by watershed", (0, 255, 255), "dashdot")]   # L12 UX-U16
     monkeypatch.setattr(pst, "debug_mode", True)
     assert [s[1] for s in pst.overlay_classes(g, some, none, some)][2:] == [(255, 0, 0), (255, 128, 0)]
     assert pst.overlay_classes(g.iloc[0:0], some, some, some) == []
