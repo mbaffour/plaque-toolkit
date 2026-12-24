@@ -555,7 +555,7 @@ def make_figure(a):
 
 def fig_bytes(fig, fmt, dpi=300):
     buf = io.BytesIO()
-    with matplotlib.rc_context(ps._FIG_RC):
+    with matplotlib.rc_context(ps._own_rc(ps._FIG_RC)):
         fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches="tight", facecolor="white")
     return buf.getvalue()
 
@@ -731,7 +731,7 @@ def table_image(df, base, title, formats=("png", "svg", "pdf")):
     for c in disp.columns:
         if pd.api.types.is_float_dtype(disp[c]):
             disp[c] = disp[c].map(lambda x: "" if x != x else "%.3g" % x)
-    with matplotlib.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42}):
+    with matplotlib.rc_context(ps._own_rc(ps._TABLE_RC)):
         # L12 stats3: no pyplot, so no figure list shared between the sessions of this server
         fig, ax = ps._new_figure((min(16, 1.6 + 1.05 * len(disp.columns)), 0.6 + 0.32 * (len(disp) + 1)))
         ax.axis("off")
@@ -807,7 +807,8 @@ def key_zip_bytes(fig, base):
     key = legend_key.from_figure(fig)
     buf = io.BytesIO()
     with tempfile.TemporaryDirectory() as tmp:
-        paths = legend_key.write_key_files(key, os.path.join(tmp, base), ["png", "svg", "pdf"]) if key else []
+        with matplotlib.rc_context(ps._own_rc(ps._FIG_RC)):
+            paths = legend_key.write_key_files(key, os.path.join(tmp, base), ["png", "svg", "pdf"]) if key else []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for fp in paths:
                 if fp.endswith(".txt"):                   # the text starter in the app's words (N5)

@@ -247,3 +247,29 @@ def test_the_web_app_shows_the_hint_under_its_size_control():
     assert A.column_hint(A.compute(df, sel), sel) == CROWD.replace("center value", "Show value (mean/median)")
     html = str(A.app_ui)
     assert html.index('id="size_preset"') < html.index('id="size_hint"')
+
+
+# ------------------------------------------------------------- item 6: nothing from the process
+def test_a_figure_does_not_depend_on_settings_changed_elsewhere_in_the_process(monkeypatch, tmp_path):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
+    monkeypatch.setitem(matplotlib.rcParams, "svg.hashsalt", "x")
+    df = _frame()
+
+    def files(name):
+        out = tmp_path / name
+        p = ps.SIZE_PRESETS["double"]
+        ps.run(dict(data=df.copy(), value="diameter_mm", out=str(out), formats=["png", "svg"],
+                    width=p["width"], height=p["height"], size_scale=p["size_scale"]))
+        web = A.make_figure(A.compute(df, _sel(df)))
+        got = {f: re.sub(rb"<dc:date>.*?</dc:date>", b"", (out / f).read_bytes())
+               for f in sorted(os.listdir(str(out))) if f.endswith((".png", ".svg"))}
+        got["web.png"] = A.fig_bytes(web, "png")
+        return got
+    clean = files("a")
+    with matplotlib.rc_context({"figure.dpi": 96, "text.hinting": "none", "text.hinting_factor": 1,
+                                "savefig.pad_inches": 0.5, "font.family": ["serif"], "font.size": 20,
+                                "axes.linewidth": 3, "axes.facecolor": "0.8", "lines.linewidth": 5}):
+        dirty = files("b")
+        assert matplotlib.rcParams["figure.dpi"] == 96             # and nothing is left changed
+    assert sorted(dirty) == sorted(clean)
+    assert [f for f in clean if clean[f] != dirty[f]] == []

@@ -57,6 +57,8 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import PathPatch
 
+# L12 stats3: every figure and table is drawn and saved under matplotlib's settings as they were when
+# it was imported (a matplotlibrc file still counts) plus _FIG_RC / _TABLE_RC -- see _own_rc().
 # Text stays EDITABLE in vector exports (Illustrator / Inkscape): every figure and table is drawn
 # and saved inside matplotlib.rc_context(_FIG_RC / _TABLE_RC). Nothing is set globally: the old
 # module-level rcParams.update changed every later figure of the process (CT-R2 group 8 d).
@@ -1672,6 +1674,20 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
 # rcParams of every figure drawn here. They are applied with matplotlib.rc_context inside each
 # plotting function, so nothing leaks into the caller's other figures (CT-R1 DA-F18: after one
 # Analyze run the Fiji agreement figure changed size and font).
+# L12 stats3: a figure must not depend on what else the process did. figure.dpi, text hinting or
+# savefig.pad_inches set elsewhere in it changed the saved size. These settings are about the process,
+# not about how a figure looks, and stay as they are:
+_PROCESS_SETTINGS = ("backend", "interactive", "toolbar", "svg.hashsalt", "webagg.", "savefig.directory",
+                     "docstring.", "date.", "timezone", "_")
+_IMPORT_RC = {k: dict.__getitem__(matplotlib.rcParamsOrig, k) for k in list(matplotlib.rcParamsOrig)
+              if not k.startswith(_PROCESS_SETTINGS)}
+
+
+def _own_rc(extra):
+    """The rc context a figure of this module is drawn and saved in."""
+    return dict(_IMPORT_RC, **extra)
+
+
 _FIG_RC = {"svg.fonttype": "none", "pdf.fonttype": 42, "ps.fonttype": 42,
            "font.size": 12, "font.family": "sans-serif", "axes.linewidth": 0.9}
 # marker shapes for plates: all circles until the palette runs out of colours, then the next
@@ -1936,7 +1952,7 @@ def _widest_mm(fig, dpi):
     widths = []
     for fmt, d in dict.fromkeys([("png", FINAL_SIZE_DPI), ("png", int(dpi)), ("svg", int(dpi))]):
         buf = io.BytesIO()
-        with matplotlib.rc_context(_FIG_RC):
+        with matplotlib.rc_context(_own_rc(_FIG_RC)):
             fig.savefig(buf, format=fmt, dpi=d, bbox_inches="tight", facecolor="white")
         if fmt == "png":
             w, h = struct.unpack(">II", buf.getvalue()[16:24])
@@ -2300,7 +2316,7 @@ def _final_size(fig, dpi=FINAL_SIZE_DPI):
     import struct
     try:
         buf = io.BytesIO()
-        with matplotlib.rc_context(_FIG_RC):
+        with matplotlib.rc_context(_own_rc(_FIG_RC)):
             fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="white")
         w, h = struct.unpack(">II", buf.getvalue()[16:24])
         return (round(w / float(dpi), 2), round(h / float(dpi), 2))
@@ -2721,7 +2737,7 @@ def plot_violin(df, order, opts, metric_name, posthoc):
     the plaques (choose --center median --error iqr for a median/IQR bar).
     Runs inside matplotlib.rc_context: the caller's rcParams are left as they were."""
     o = _plot_opts(opts)
-    with matplotlib.rc_context(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])})):
+    with matplotlib.rc_context(_own_rc(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])}))):
         return _fit_column(lambda oo: _plot_violin(df, list(order), oo, metric_name, posthoc or {}), o)
 
 
@@ -3421,7 +3437,7 @@ def save_stats_table(summ, base, metric, unit, formats=("png",)):
     """Render the descriptive-statistics table in each requested format (PNG + editable SVG/PDF).
     The per-plaque columns are unchanged; when the summary carries the unit columns
     (group_summary), 'N' and the unit mean ± SEM are added (CT-R1 SM-F7)."""
-    with matplotlib.rc_context(_TABLE_RC):                 # CT-R1 DA-F18: no rcParams leak
+    with matplotlib.rc_context(_own_rc(_TABLE_RC)):                 # CT-R1 DA-F18: no rcParams leak
         cols = ["group", "n", "n_replicates", "mean", "sd", "sem", "ci95_lo", "ci95_hi",
                 "median", "iqr", "cv_pct"]
         disp = summ[cols].copy()
@@ -3462,7 +3478,7 @@ def save_stats_table(summ, base, metric, unit, formats=("png",)):
 
 def _save_all(fig, base, formats):
     """Save a figure to every requested format (SVG/PDF keep text editable for Inkscape)."""
-    with matplotlib.rc_context(_TABLE_RC):
+    with matplotlib.rc_context(_own_rc(_TABLE_RC)):
         for fmt in formats:
             kw = {"dpi": 200, "bbox_inches": "tight", "facecolor": "white"}
             if fmt in ("tif", "tiff"):
@@ -3489,7 +3505,7 @@ def save_pairwise_table(unit_means, posthoc, base, metric, unit, formats=("png",
     if pairwise is not None:
         cols += ["95 % CI of Δ", "Hedges' g"]
     disp = pd.DataFrame(rows, columns=cols + ["p (adj)", "signif"])
-    with matplotlib.rc_context(_TABLE_RC):
+    with matplotlib.rc_context(_own_rc(_TABLE_RC)):
         nrow = len(disp)
         fig, ax = _new_figure((min(14, 2.2 + 0.95 * len(disp.columns)), 0.75 + 0.32 * (nrow + 1)))
         ax.axis("off")
@@ -3673,7 +3689,7 @@ def plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     subgroup vs the control (within its group). Legend marks the control.
     Runs inside matplotlib.rc_context (CT-R1 DA-F18)."""
     o = _plot_opts(opts)
-    with matplotlib.rc_context(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])})):
+    with matplotlib.rc_context(_own_rc(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])}))):
         return _fit_column(lambda oo: _plot_grouped(df, list(group_order), list(sub_order), control, oo,
                                                     metric_name, comp if comp is not None else pd.DataFrame()), o)
 
@@ -3953,7 +3969,7 @@ def save_figure_file(fig, path, dpi):
     kw = {"dpi": dpi, "bbox_inches": "tight", "facecolor": "white"}
     if os.path.splitext(path)[1].lower() in (".tif", ".tiff"):
         kw["pil_kwargs"] = {"compression": "tiff_lzw"}
-    with matplotlib.rc_context(_FIG_RC):
+    with matplotlib.rc_context(_own_rc(_FIG_RC)):
         fig.savefig(path, **kw)
         # L12 stats3: a preset figure saved at another dpi than it was fitted for can come out a
         # hair over its column (text is rounded to pixels): the excess comes off the white margin
@@ -4083,7 +4099,8 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     base = os.path.join(out, "grouped_%s" % mt)
     (save_figure or _save_fig)(fig, base, args)
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
-        _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
+        with matplotlib.rc_context(_own_rc(_FIG_RC)):
+            _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     final_size = _written_size(fig, base, args)           # the size of the files just written
 
     rn = palette_repeat_note(sub_order, o, "subgroup level", "a different marker")
@@ -4194,7 +4211,8 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     base = os.path.join(out, f"violin_{mt}")
     (save_figure or _save_fig)(fig, base, args)
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
-        _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
+        with matplotlib.rc_context(_own_rc(_FIG_RC)):
+            _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     ann = getattr(fig, "annotation_note", "")
     final_size = _written_size(fig, base, args)           # the size of the files just written
 
