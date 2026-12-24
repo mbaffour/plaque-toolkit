@@ -219,3 +219,31 @@ def test_the_web_app_holds_no_pyplot_state():
     r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stderr[-3000:]
     assert r.stdout.strip().splitlines()[-1] == "clean"
+
+
+# ------------------------------------------------------------- item 5: one single-column hint
+TWELVE = "12 samples do not fit a single column: use the double column."
+CROWD = ("In a single column the value labels crowd the neighbouring violin: use the double column, "
+         "or untick 'center value'.")
+
+
+def test_the_single_column_hint_rule_and_words():
+    assert ps.single_column_hint("single", 12) == TWELVE
+    assert ps.single_column_hint("single", 12, grouped=True) == TWELVE.replace("samples", "violins")
+    assert ps.single_column_hint("single", 6, grouped=True) == CROWD
+    for quiet in (("double", 30), (None, 30), ("single", 11), ("single", 6)):
+        assert ps.single_column_hint(*quiet) == ""
+    assert ps.single_column_hint("single", 5, grouped=True) == ""
+    assert ps.single_column_hint("single", 6, grouped=True, show_value=False) == ""
+
+
+def test_the_web_app_shows_the_hint_under_its_size_control():
+    df = _frame(groups=["s%02d" % i for i in range(12)])
+    sel = _sel(df, size_preset="single")
+    assert A.column_hint(A.compute(df, sel), sel) == TWELVE
+    assert A.column_hint(A.compute(df, _sel(df)), _sel(df)) == ""
+    df = _with_hosts("ABC", ["K12", "B"])
+    sel = _sel(df, size_preset="single", subgroup="host", control="K12")
+    assert A.column_hint(A.compute(df, sel), sel) == CROWD.replace("center value", "Show value (mean/median)")
+    html = str(A.app_ui)
+    assert html.index('id="size_preset"') < html.index('id="size_hint"')

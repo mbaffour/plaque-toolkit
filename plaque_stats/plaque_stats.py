@@ -1970,6 +1970,22 @@ def _fit_column(draw, opts):
     return fig
 
 
+def single_column_hint(preset, n_violins, grouped=False, show_value=True, value_control="center value"):
+    """What the single column cannot hold, for the apps to say beside their size control ("" when
+    there is nothing to say; the figure is drawn all the same). At 12 violins the n labels reach the
+    y axis; with a 2nd factor and 6 or more violins the value labels sit on the neighbouring violin.
+    `value_control` is the calling app's name for its value-label box. (L12 analyze3, stats3)"""
+    if preset != "single":
+        return ""
+    if n_violins >= 12:
+        return "%d %s do not fit a single column: use the double column." % (
+            n_violins, "violins" if grouped else "samples")
+    if grouped and n_violins >= 6 and show_value:
+        return ("In a single column the value labels crowd the neighbouring violin: use the double "
+                "column, or untick '%s'." % value_control)
+    return ""
+
+
 def _pt(opts, size):
     """A font size in points under the size preset in `opts` (unchanged without one)."""
     k = opts.get("size_scale")

@@ -618,6 +618,14 @@ def size_line(size, sel):
     return line + (": " + "; ".join(why) if why else "")
 
 
+def column_hint(a, sel):
+    """The engine's single-column hint for the analysis on screen (the desktop tab's words)."""
+    grouped = a["mode"] == "grouped"
+    n = len(a["group_order"]) * len(a["sub_order"]) if grouped else len(a["order"])
+    return ps.single_column_hint(sel.get("size_preset"), n, grouped, a["opts"].get("show_value"),
+                                 value_control="Show value (mean/median)")
+
+
 def status_line(a):
     """CT-R1 F25: under the figure, what was tested on what, n, and what bar and whisker are."""
     if a["mode"] == "grouped":
@@ -916,6 +924,7 @@ app_ui = ui.page_sidebar(
         # L12 UXA-2: journal sizes set width, height and text / line sizes together
         ui.input_select("size_preset", "Figure size",
                         {"custom": "Custom", **{k: v["label"] for k, v in ps.SIZE_PRESETS.items()}}),
+        ui.div(ui.output_text("size_hint"), class_="ct-status", id="size_hint_line"),
         ui.panel_conditional(
             "input.size_preset === 'custom'",
             ui.input_slider("width", "Width (in)", 3, 16, ps.DEFAULTS["width"], step=0.5),
@@ -1220,6 +1229,12 @@ def server(input, output, session):
         r = result()
         req("ok" in r)
         return size_line(figure_png()["size"], r["sel"])
+
+    @render.text
+    def size_hint():
+        r = result()
+        req("ok" in r)
+        return column_hint(r["ok"], r["sel"])
 
     @render.text
     def status():
