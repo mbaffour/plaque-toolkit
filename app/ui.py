@@ -23,9 +23,9 @@ from PySide6.QtWidgets import (
     QDialog, QTextBrowser, QLayout, QSizePolicy, QToolButton)
 
 from app import (__version__, engine_api, style, batch_key, batch_measure, messages,
-                 validate)
+                 small_check, validate)
 from app.study_tab import StudyTab
-from app.workers import Worker
+from app.workers import ProcessJob, Worker
 from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView, DishSpinBox
 from app.plaque_canvas import PlaqueCanvas
 
@@ -281,6 +281,33 @@ def _set_engine_prefs(tab, prefs):
     tab.plate.setValue(prefs["dish_mm"])
 
 
+class _RememberedLine(QFrame):
+    """The tab's own "these values are from last time" line, beside the boxes that hold them (L12
+    V-desktop-6: the status bar said it once, cut off in a narrow window, and lost it at the first
+    change of tab). It goes when one of `signals` says a value was changed, when it is dismissed, or
+    when something is run."""
+
+    def __init__(self, *signals):
+        super().__init__()
+        self.setObjectName("Remembered")
+        self.text = QLabel(""); self.text.setObjectName("RememberedText")
+        self.text.setTextFormat(Qt.PlainText); self.text.setWordWrap(True)
+        self.close_btn = QToolButton(); self.close_btn.setText("Dismiss")
+        self.close_btn.setToolTip("Hide this line. The values stay as they are.")
+        self.close_btn.clicked.connect(lambda _=False: self.hide())
+        row = QHBoxLayout(self); row.setContentsMargins(10, 4, 6, 4); row.setSpacing(8)
+        row.addWidget(self.text, 1); row.addWidget(self.close_btn, 0, Qt.AlignTop)
+        self.hide()
+        for s in signals:
+            s.connect(lambda *_a: self.hide())
+
+    def tell(self, values):
+        """`values` = ["dish 60 mm", ...], [] for none."""
+        self.text.setText("Using your settings from last time: %s. View > Reset to defaults puts "
+                          "them back." % ", ".join(values))
+        self.setVisible(bool(values))
+
+
 def _stored(settings, name, default):
     """One stored value in the type of `default`; `default` when it is absent or not usable (a
     settings file can be edited by hand)."""
@@ -306,6 +333,14 @@ def _start_dir(widget):
 
 def _used_dir(widget, folder):
     widget.window().last_folder = folder
+
+
+def _measuring(widget, on):
+    """A Batch / Compare / Validate run starts or ends: the Measure tab's background check makes
+    room for it, and is made afterwards if it is still wanted (L12 V-desktop-1)."""
+    tab = getattr(widget.window(), "measure_tab", None)
+    if tab is not None:
+        tab.stop_small_check() if on else tab._start_small_check()
 
 
 def _shadow(widget, blur=18, dy=2, alpha=40):
@@ -388,13 +423,6 @@ def _flag_head(text):
     return re.split(r";\s|\.\s|\s—\s", t, maxsplit=1)[0].rstrip(".") + "."
 
 
-def _small_count_job(stop, path, published):
-    """(stop, plaques the Small pass finds) in the worker; None when it was no longer wanted."""
-    if stop.is_set():
-        return stop, None
-    return stop, engine_api.small_pass_count(path, published=published)
-
-
 class _EditorFiles:
     """The editor's own file-writing code (PlaqueCanvas.save / export_all) run on a copy of what it
     reads, so it can work off the UI thread (L12 SP-3) without a second version of it. The copy is
@@ -421,6 +449,8 @@ class _EditorFiles:
         self.after.append(("mark_saved", ()))
 
     def _update_hint(self, msg=None):
+        if msg:                                # the editor's text takes the default folder for granted
+            msg = msg.replace("'out' folder", "'%s' folder" % os.path.basename(self.out_dir))
         self.after.append(("_update_hint", (msg,)))
 
     def _open_folder(self, path):
@@ -483,8 +513,12 @@ class MeasureTab(QWidget):
         self._save_pool.setStackSize(WORKER_STACK_BYTES)
         self._save_loop = None     # the QEventLoop that is waiting for that thread
         self._save_error = None
+        self._save_exc = None      # the exception itself, for the sentence about it (V-desktop-3)
+        self._out_dirs = {}        # {photo folder: where its results go}, when not its "out" folder
+        self._small_head, self._small_n = "", None
         self._small_msg = ""       # what the background Small pass says about this plate (ACC-3)
-        self._small_stop = None    # threading.Event of the running check, set = not wanted
+        self._small_job = None     # the ProcessJob counting it, while it runs
+        self._small_done = False   # this result has had its answer
         self.orient_btn = QPushButton("Orient ▾")
         self.orient_btn.setToolTip("Rotate or flip the plate to match your reference orientation "
                                    "(e.g. your Fiji hand-labelling). Re-runs detection on the new view.")
@@ -710,6 +744,9 @@ class MeasureTab(QWidget):
         lay.addWidget(params_box)
         lay.addLayout(strip)
         self._params_box, self._right, self._strip = params_box, right, strip
+        self.remembered = _RememberedLine(self.plate.valueChanged, self.mode.currentIndexChanged,
+                                          self.scale_box.currentIndexChanged)
+        lay.insertWidget(1, self.remembered)
         lay.addWidget(split, 1)
         self._split = split
         split.splitterMoved.connect(lambda *_a: self._sync_min_height())
@@ -843,7 +880,10 @@ class MeasureTab(QWidget):
             unit = "mm" if "(mm)" in self._metric_caps["median"].text() else "px"
             res = "%s plaques · median %s %s" % (self._metrics["count"].text(),
                                                  self._metrics["median"].text(), unit)
-            if self.flag_label.text():
+            if self._small_msg:                  # beside the count: the end of the line may be cut
+                res = res.replace(" plaques ", " plaques (Small finds %s) ⚠ " % self._small_n, 1)
+                flag = self.flag_label.text()
+            elif self.flag_label.text():
                 res += " ⚠"
                 flag = self.flag_label.text()
             parts.insert(0, res)
@@ -899,6 +939,7 @@ class MeasureTab(QWidget):
                        else cl.minimumSize().height())
         need = (m.top() + m.bottom() + 2 * lay.spacing()
                 + h4w(self._params_box, inner) + h4w(self._strip, inner)
+                + (0 if self.remembered.isHidden() else h4w(self.remembered, inner) + lay.spacing())
                 + max(canvas_need, 0 if self._right.isHidden() else self._right.minimumSizeHint().height()))
         if need > 0 and need != self.minimumHeight():
             self.setMinimumHeight(need)
@@ -963,11 +1004,17 @@ class MeasureTab(QWidget):
         self.flag_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         for w in (self.flag_head, self.flag_label):
             w.setTextFormat(Qt.PlainText)
+        # V-desktop-5: the small-plaque check's line is information, but the one that changes what
+        # the user should do: never only behind "more"
+        self.flag_small = QLabel(""); self.flag_small.setObjectName("FlagLine")
+        self.flag_small.setProperty("level", "action")
+        self.flag_small.setTextFormat(Qt.PlainText); self.flag_small.setWordWrap(True)
         self._flag_notes = []
         row = QHBoxLayout(); row.setSpacing(8)
         row.addWidget(self.flag_head, 1); row.addWidget(self.flag_more, 0, Qt.AlignTop)
         grid.addLayout(row, 2, 0, 1, 4)
-        grid.addWidget(self.flag_label, 3, 0, 1, 4)
+        grid.addWidget(self.flag_small, 3, 0, 1, 4)
+        grid.addWidget(self.flag_label, 4, 0, 1, 4)
         self._set_flags([])
         return card
 
@@ -988,14 +1035,20 @@ class MeasureTab(QWidget):
             self.flag_head.style().unpolish(self.flag_head); self.flag_head.style().polish(self.flag_head)
         self.flag_head.setText(head)
         self.flag_head.setToolTip(messages.plain(self.flag_label.text()))
+        said = any(text == self._small_msg for _r, text, _h in self._flag_notes[1:])
+        self.flag_small.setText(self._small_head if said else "")
+        self.flag_small.setToolTip(messages.plain(self._small_msg) if said else "")
         self._show_flag_details()
 
     def _show_flag_details(self):
         n, on = len(self._flag_notes), self.flag_more.isChecked()
+        own = bool(self.flag_small.text())                           # it has a line of its own
         hidden = self.flag_label.text() != self.flag_head.text()     # something is not shown yet
         self.flag_head.setVisible(n > 0)
         self.flag_more.setVisible(hidden)
-        self.flag_more.setText("Less ▴" if on else "%d more ▾" % (n - 1) if n > 1 else "Details ▾")
+        self.flag_small.setVisible(own and not on)                   # (it is in the details too)
+        self.flag_more.setText("Less ▴" if on else "%d more ▾" % (n - 1 - own) if n - own > 1 else
+                               "Details ▾")
         self.flag_more.setToolTip("Show or hide every message about this plate, in full.")
         self.flag_label.setVisible(hidden and on)
         QTimer.singleShot(0, self._sync_min_height)
@@ -1143,8 +1196,10 @@ class MeasureTab(QWidget):
         ans = QMessageBox.question(
             self, "Unsaved edits",
             messages.plain("%s has unsaved edits (plaques added or removed, a hand calibration, a Dish size "
-            "change or a scale-bar change).\n\n%s\n\nSave writes the results to the 'out' folder "
-            "next to the image first (replacing an earlier save of this plate)." % (name, consequence)),
+            "change or a scale-bar change).\n\n%s\n\nSave writes the results to %s "
+            "first (replacing an earlier save of this plate)." % (
+                name, consequence, "the 'out' folder next to the image"
+                if ed.out_dir == self._default_out(self.image_path) else ed.out_dir)),
             QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
         if ans == QMessageBox.Save:
             return self._save_results()
@@ -1215,18 +1270,22 @@ class MeasureTab(QWidget):
             # the editor ON that copy: exported labels then point at an image that exists
             # in the same orientation, so Validate scores them correctly. (Labels written
             # against the un-rotated original scored 0 % recall; AUDIT-2026-10.md, PT-34.)
-            out_dir = os.path.join(os.path.dirname(self.image_path), "out")
-            os.makedirs(out_dir, exist_ok=True)
+            out_dir = self._writable_out(self._out_for(self.image_path))
+            if out_dir is None:
+                return
             tmp = os.path.join(out_dir, stem + "_oriented.png")
             engine_api.write_image(tmp, cur)
         except Exception as e:
-            QMessageBox.warning(self, "Orientation failed", messages.plain(e))
+            messages.show_error(self, "Orientation failed", *messages.job_error(
+                messages.exception_text(e), "Turning the plate"))
             return
         self._detect({"image_path": self.image_path, "detect_src": tmp, "cur_img": cur,
                       "orient_ops": list(self._orient_ops) + [op]})
 
     def _set_busy(self, on, message=""):
         self.busy = on
+        if on:
+            self.remembered.hide()
         self.progress.setVisible(on)
         self.busy_label.setText(message if on else "")
         # CT-R3 N10: an empty status line takes no height (the folded window needs it)
@@ -1358,7 +1417,7 @@ class MeasureTab(QWidget):
         else:
             self.placeholder.setParent(None)
         self.editor = PlaqueCanvas(self.det, self._detect_src or self.image_path,
-                                   os.path.join(os.path.dirname(self.image_path), "out"),
+                                   self._out_for(self.image_path),
                                    on_change=self.refresh_table,
                                    face=style.LIGHT["surface"])
         for b in self.editor.findChildren(QPushButton, "Primary"):              # "Export all"
@@ -1404,41 +1463,52 @@ class MeasureTab(QWidget):
         """After a Standard result is on screen, count the plate with the Small pass in the
         background; a big difference becomes one information line. It changes no number."""
         det = self.det
-        if (det is None or self._small_msg or det.get("precise") or det.get("scale") != "standard"
+        if (det is None or self._small_done or det.get("precise") or det.get("scale") != "standard"
                 or _exposure_of(det.get("dish_warnings"))):
             return
-        # PLAQUE_NO_SMALL_CHECK=1 turns the background check off (a slow machine; and the test
-        # suite, where a check still running after its window is gone would change the engine's
-        # process-wide settings under the next test)
-        if os.environ.get("PLAQUE_NO_SMALL_CHECK"):
+        # PLAQUE_NO_SMALL_CHECK (any non-empty value) turns the check off: a slow machine, and the
+        # test suite. A packaged app makes none (small_check.enabled).
+        if not small_check.enabled() or self._small_job is not None or self.busy:
             return
-        self._small_stop = threading.Event()
-        w = Worker(_small_count_job, self._small_stop, self._detect_src or self.image_path,
-                   bool(det.get("published")))
-        w.signals.finished.connect(self._small_counted)      # an error here is not worth a word
-        self.pool.start(w)
+        win = self.window()
+        if not win.isVisible() or any(getattr(getattr(win, name, None), "busy", False)
+                                      for name in ("batch_tab", "compare_tab", "validate_tab")):
+            return                               # closing, or a run is on: made when that ends
+        # a process of its own: on the window's worker, or under the engine lock, the user's next
+        # image or run waited 10-50 s behind it (V-desktop-1)
+        self._small_job = ProcessJob(small_check.command(
+            self._detect_src or self.image_path, bool(det.get("published"))), self)
+        self._small_job.done.connect(self._small_counted)
+        self._small_job.start()
 
-    def stop_small_check(self):
-        if self._small_stop is not None:
-            self._small_stop.set()
+    def stop_small_check(self, wait=False):
+        """End the check now; its answer is not wanted any more."""
+        job, self._small_job = self._small_job, None
+        if job is not None:
+            job.stop(wait)
 
-    def _small_counted(self, res):
-        stop, n_small = res
-        if stop is not self._small_stop or stop.is_set() or n_small is None or self.det is None:
+    def _small_counted(self, job, printed):
+        if job is not self._small_job or self.det is None:
             return                                           # another image or result by now
+        self._small_job, self._small_done = None, True
+        n_small = small_check.read_answer(printed)
+        if n_small is None:                                  # it failed: not worth a word
+            return
         import plaque_qc
         n = int(self.det["n_plaques"])
         self._small_msg = plaque_qc.small_check_sentence(n, n_small,
                                                          published=bool(self.det.get("published")))
         if self._small_msg:
-            self._small_head = "The Small pass finds %d plaques, Standard found %d." % (n_small, n)
+            import re                                # the sentence without its aside in brackets
+            self._small_head = re.sub(r"\s*\([^()]*\)", "", self._small_msg)
+            self._small_n = n_small
             self.refresh_table()
 
     def on_detected(self, det):
         opened = self._pending is not None      # not a result handed in by the self-test
         self._commit_request(det)
         self.det = det
-        self._dish_msg, self._small_msg = None, ""
+        self._dish_msg, self._small_msg, self._small_done = None, "", False
         try:
             self._mount_editor()
         finally:
@@ -1452,7 +1522,7 @@ class MeasureTab(QWidget):
     def on_precise_detected(self, det):
         self._commit_request(det)
         self.det = det
-        self._dish_msg, self._small_msg = None, ""
+        self._dish_msg, self._small_msg, self._small_done = None, "", False
         try:
             self._mount_editor()
         finally:
@@ -1738,8 +1808,15 @@ class MeasureTab(QWidget):
         are on disk; raises when that failed. Meanwhile the window repaints under a wait cursor
         and clicks and keys wait, so the plate cannot change while it is being written."""
         editor, job = self.editor, _EditorFiles(self.editor)
-        w = Worker(getattr(job, what))
-        self._save_error = "The files were not finished."
+
+        def write():
+            try:
+                getattr(job, what)()
+            except Exception as e:
+                self._save_exc = e
+                raise
+        w = Worker(write)
+        self._save_error, self._save_exc = "The files were not finished.", None
         w.signals.finished.connect(self._write_done)
         w.signals.error.connect(self._write_failed)
         self._save_loop = QEventLoop()
@@ -1752,7 +1829,7 @@ class MeasureTab(QWidget):
             self._save_loop = None
             QApplication.restoreOverrideCursor()
         if self._save_error:
-            raise RuntimeError(self._save_error)
+            raise self._save_exc or RuntimeError(self._save_error)
         for name, args in job.after:
             getattr(editor, name)(*args)
 
@@ -1768,28 +1845,68 @@ class MeasureTab(QWidget):
 
     def export_all(self):
         """The editor's "Export all", with its files written in the background."""
-        if self.editor is None or self.saving:
+        if self.editor is None or self.saving or not self._ready_to_write():
             return
         try:
             self._write_files("export_all")
         except Exception as e:                       # noqa: BLE001 -- report, never crash
-            QMessageBox.critical(self, "Export failed", messages.plain(e))
+            self._not_written(e, "Export failed", self.export_all)
+
+    # -- where the files go (L12 V-desktop-3) --------------------------------- #
+    @staticmethod
+    def _default_out(image_path):
+        return os.path.join(os.path.dirname(image_path), "out")
+
+    def _out_for(self, image_path):
+        """The results folder of a photo: "out" beside it, or the folder the user chose instead
+        for the photos of that folder (it cannot be written to)."""
+        return self._out_dirs.get(os.path.dirname(image_path)) or self._default_out(image_path)
+
+    def _writable_out(self, out_dir):
+        """`out_dir`, or the folder the user picks when nothing can be written there, as Batch
+        offers; None = gave up."""
+        got = _writable_folder(self, out_dir)
+        if got is not None and got != out_dir:
+            self._use_out(got)
+        return got
+
+    def _use_out(self, folder):
+        self._out_dirs[os.path.dirname(self.image_path)] = folder
+        if self.editor is not None:
+            self.editor.out_dir = folder
+
+    def _ready_to_write(self):
+        """Asked BEFORE anything is written. False = there is no folder to write to."""
+        return self._writable_out(self.editor.out_dir) is not None
+
+    def _not_written(self, exc, title, again):
+        """One sentence, what to do, the technical text behind "Show Details...", and another
+        folder one click away (`again` then writes everything there)."""
+        def other():
+            folder = QFileDialog.getExistingDirectory(self, "Folder for the results")
+            if folder:
+                self._use_out(folder)
+                again()
+        text, details = messages.folder_save_error(
+            exc, "the results of %s" % os.path.basename(self.image_path), self.editor.out_dir)
+        messages.show_error(self, title, text, details, other_folder=other)
 
     def _save_results(self):
         """Write the results; True when they are on disk. A failure is always reported (and the
         edits stay unsaved), so a caller about to discard them can stop (L12 UX-U1)."""
-        if self.editor is None or self.saving:
+        if self.editor is None or self.saving or not self._ready_to_write():
             return False
         try:
             # the folder the editor actually wrote to (it belongs to the image ON SCREEN; the
             # tab used to rebuild the path from a file name that could be another image, F15)
             editor, out_dir = self.editor, self.editor.out_dir
             self._write_files("save")
-            editor._update_hint("✓ saved the results (CSV, annotated image, legend key) → 'out' folder")
+            editor._update_hint("✓ saved the results (CSV, annotated image, legend key) → '%s' folder"
+                                % os.path.basename(out_dir))
             self.window().statusBar().showMessage(f"Saved to {out_dir}")
             return True
         except Exception as e:
-            QMessageBox.critical(self, "Save failed", messages.plain(e))
+            self._not_written(e, "Save failed", self.save)
             return False
 
     def _set_placeholder(self, text):
@@ -2212,6 +2329,7 @@ class CompareTab(QWidget):
         self.last_out = None       # output folder of the last finished run
         self._image_warnings = {}  # {plate: [warning about the photo itself]} of that run
         self._last_df = None       # its plaque table (re-drawn when the key switch changes)
+        self._ran = self._running = None     # what _settings_now() was for the results on screen
         self._figures = []         # records of the figures the last run wrote (and nothing else)
         self._overlays = []        # records of its QC overlays (re-drawn by the key switch, N8)
         self._fig_labels = []      # (QLabel, full-size QPixmap) of the figures on screen
@@ -2331,9 +2449,21 @@ class CompareTab(QWidget):
         self._top.addWidget(inputs_box, 3); self._top.addWidget(opts_box, 2)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12); lay.setSpacing(10)
+        self.remembered = _RememberedLine(self.plate.valueChanged, self.scale_box.currentIndexChanged)
         lay.addLayout(self._top)
+        lay.addWidget(self.remembered)
         lay.addLayout(runrow)
+        # V-desktop-8: as on the Batch tab, results say so when they are not from the inputs above
+        self.old_label = QLabel(""); self.old_label.setObjectName("FlagLine")
+        self.old_label.setTextFormat(Qt.PlainText); self.old_label.setWordWrap(True)
+        self.old_label.setVisible(False)
+        lay.addWidget(self.old_label)
         lay.addWidget(self.results, 1)
+        for s in (self.folder["edit"].textChanged, self.blank["edit"].textChanged,
+                  self.flat["edit"].textChanged, self.dilution.textChanged, self.volume.textChanged,
+                  self.plate.valueChanged, self.core.valueChanged, self.scale_box.currentIndexChanged,
+                  self.watershed.toggled, self.group.toggled):
+            s.connect(lambda *_a: self._mark_old())
 
     # -- layout ------------------------------------------------------------- #
     def hideEvent(self, e):
@@ -2378,6 +2508,41 @@ class CompareTab(QWidget):
         self.scale_box.set_choices(prefs, "current")
         self.plate.setValue(prefs["dish_mm"])
         self.key_cb.setChecked(prefs["key_on_figure"])
+
+    def _settings_now(self):
+        """What decides the numbers of a run, as the tab stands now."""
+        def path(row):
+            p = row["edit"].text().strip()
+            return os.path.normpath(p) if p else ""
+        return (path(self.folder), self.scale_box.scale(), round(self.plate.value(), 3),
+                self.watershed.isChecked(), round(self.core.value(), 3), self.group.isChecked(),
+                path(self.blank), path(self.flat),
+                self.dilution.text().strip(), self.volume.text().strip())
+
+    def _mark_old(self):
+        """V-desktop-8: say so when the results are not from the inputs and options above them."""
+        old = self._ran is not None and not self.busy and self._settings_now() != self._ran
+        if old:
+            folder, size, mm, split, core, group, blank, flat, dil, vol = self._ran
+            what = [size.capitalize(), "dish %g mm" % mm, "watershed" if split else "",
+                    "core fraction %g" % core if core != 1 else "",
+                    "" if group else "replicates not grouped",
+                    "blank %s" % os.path.basename(blank) if blank else "",
+                    "flat field %s" % os.path.basename(flat) if flat else "",
+                    "titer %s, %s µL" % (dil, vol) if dil else ""]
+            self.old_label.setText("⚠ These results are from an earlier run: %s (%s). Press Run comparison to "
+                                   "measure with the settings above." % (folder, ", ".join(w for w in what if w)))
+        self.old_label.setVisible(old)
+
+    def _clear_results(self):
+        """Nothing of an earlier run stays on screen beside a new one, or after it failed."""
+        self._ran = self._last_df = self.last_out = None
+        self._image_warnings, self._figures, self._overlays = {}, [], []
+        self.model.set_dataframe(pd.DataFrame())
+        self.plate_model.set_dataframe(pd.DataFrame())
+        self.qc.setText("—")
+        self.open_btn.setEnabled(False)
+        self._show_placeholder("The figures of this run will appear here.")
 
     # -- run ---------------------------------------------------------------- #
     def _check_inputs(self):
@@ -2442,6 +2607,8 @@ class CompareTab(QWidget):
             return
         kw["out_dir"] = out_dir
         self._run_dir = directory
+        self._clear_results()
+        self._running = self._settings_now()
         self._set_busy(True)
         self.window().statusBar().showMessage("Running turbidity comparison…")
         w = Worker(_compare_job, directory, **kw)
@@ -2451,14 +2618,19 @@ class CompareTab(QWidget):
 
     def _set_busy(self, on):
         self.busy = bool(on)
+        if on:
+            self.remembered.hide()
         self.run_btn.setEnabled(not on)
         self.scale_box.setEnabled(not on)
         self.key_cb.setEnabled(not on)
         self.key_btn.setEnabled(not on and bool(self._figures))
         self.progress.setVisible(on)
+        self._mark_old()
+        _measuring(self, on)
 
     def on_done(self, res):
         out_dir = res["out_dir"]
+        self._ran, self._running = self._running, None
         self.last_out = out_dir
         self._last_df = res.get("df")
         self._image_warnings = res.get("image_warnings") or {}
@@ -2472,6 +2644,8 @@ class CompareTab(QWidget):
 
     def on_error(self, msg):
         self._set_busy(False)
+        if self._ran is None:                    # (re-drawing the figures of a run can fail too)
+            self._show_placeholder("The comparison did not finish, so there are no figures.")
         self.window().statusBar().showMessage("Comparison failed.")
         text, details = messages.job_error(msg, "The comparison")
         if not details:
@@ -2648,8 +2822,8 @@ class CompareTab(QWidget):
         try:
             paths = engine_api.save_compare_keys(self._figures, dest)
         except Exception as e:                       # noqa: BLE001 -- report, never crash
-            QMessageBox.warning(self, "Legend key",
-                                messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
+            messages.show_error(self, "Legend key",
+                                *messages.folder_save_error(e, "the legend keys", dest))
             return
         n = len([f for f in self._figures if f.get("key")])
         self.window().statusBar().showMessage(
@@ -3050,6 +3224,7 @@ class BatchTab(QWidget):
         # L12 UX-U11: the same key row as the other tabs, for the annotated images of this run
         self._all_df = None                # the last run's plaque table (its keys come from it)
         self._run_precise = False
+        self._out_names = None             # {image: the name its files got in that run}
         self.key_cap = QLabel("Legend text"); self.key_cap.setObjectName("FieldLabel")
         self.key_text = QLineEdit(); self.key_text.setReadOnly(True)
         self.key_text.setPlaceholderText("appears after a run")
@@ -3126,7 +3301,10 @@ class BatchTab(QWidget):
         cl.addWidget(cap); cl.addWidget(self.old_label); cl.addWidget(self.table); cl.addLayout(keyrow)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12); lay.setSpacing(10)
-        lay.addWidget(inputs); lay.addLayout(runrow); lay.addWidget(self.status); lay.addWidget(card, 1)
+        self.remembered = _RememberedLine(self.plate.valueChanged, self.mode.currentIndexChanged,
+                                          self.scale_box.currentIndexChanged)
+        lay.addWidget(inputs); lay.addWidget(self.remembered); lay.addLayout(runrow)
+        lay.addWidget(self.status); lay.addWidget(card, 1)
 
     def hideEvent(self, e):
         super().hideEvent(e)
@@ -3253,7 +3431,7 @@ class BatchTab(QWidget):
         self.model.set_dataframe(pd.DataFrame())
         self.last_out = None; self.open_btn.setEnabled(False)
         self._running = self._settings_now()
-        self._all_df = None
+        self._all_df = self._out_names = None
         self._run_precise = key == "precise"
         self._refresh_key()
         self._set_busy(True); self.window().statusBar().showMessage("Batch running…")
@@ -3299,11 +3477,14 @@ class BatchTab(QWidget):
 
     def _set_busy(self, on):
         self._busy = bool(on)
+        if on:
+            self.remembered.hide()
         self.progress.setVisible(on)
         self.cancel_btn.setVisible(on); self.cancel_btn.setEnabled(on)
         for x in (self.run_btn, self.mode, self.plate, self.crops, self.key_cb):
             x.setEnabled(not on)
         self._sync_options()                 # the two engine-dependent boxes
+        _measuring(self, on)
 
     def _done(self, res):
         self._ran, self._running = self._running, None
@@ -3323,6 +3504,7 @@ class BatchTab(QWidget):
             df = df[cols[:1] + front + cols[1:]]
         self.model.set_dataframe(df)
         self._all_df = res.get("all_df")
+        self._out_names = res.get("output_names")
         self._refresh_key()
         self.table.sortByColumn(0, Qt.AscendingOrder)     # by image name, natural order
         _fit_columns(self.table, max_width=300)
@@ -3391,12 +3573,14 @@ class BatchTab(QWidget):
         if not dest or not images:
             return
         try:
-            paths = batch_key.save_keys(self._all_df, images, dest, self._run_precise)
+            paths = batch_key.save_keys(self._all_df, images, dest, self._run_precise,
+                                        names=self._out_names)
         except Exception as e:                       # noqa: BLE001 -- report, never crash
-            QMessageBox.warning(self, "Legend key",
-                                messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
+            messages.show_error(self, "Legend key",
+                                *messages.folder_save_error(e, "the legend keys", dest))
             return
-        self.window().statusBar().showMessage("Legend keys saved (%d files) → %s" % (len(paths), dest), 8000)
+        self.window().statusBar().showMessage(
+            "Legend keys saved (%d files) → %s" % (len(set(paths)), dest), 8000)
 
     def _err(self, m):
         self._set_busy(False)
@@ -3416,6 +3600,7 @@ class ValidateTab(QWidget):
     def __init__(self, pool):
         super().__init__()
         self.pool = pool
+        self.busy = False
 
         self.labels = QLineEdit()
         self.labels.setPlaceholderText("Folder with labels_*.json (from Measure → More ▾ → Ground-truth labels)…")
@@ -3530,10 +3715,12 @@ class ValidateTab(QWidget):
         self.pool.start(w)
 
     def _set_busy(self, on):
+        self.busy = bool(on)
         self.progress.setVisible(on)
         for x in (self.run_btn,) + tuple(cb for k, cb in self.mode_checks.items()
                                          if k not in self._unavailable):
             x.setEnabled(not on)
+        _measuring(self, on)
 
     def _done(self, res):
         self._set_busy(False)
@@ -4017,7 +4204,8 @@ class MainWindow(QMainWindow):
         self.study_tab = StudyTab(self.measure_tab)
         # grow=False so the scroll area does NOT stretch the tab (its figure pins its own size)
         self.tabs.addTab(_scrollable(self.study_tab, grow=False), "  Analyze  ")
-        self.tabs.addTab(_scrollable(ValidateTab(self.pool)), "  Validate  ")
+        self.validate_tab = ValidateTab(self.pool)
+        self.tabs.addTab(_scrollable(self.validate_tab), "  Validate  ")
         self.agreement_tab = AgreementTab()
         self.tabs.addTab(_scrollable(self.agreement_tab), "  Fiji agreement  ")
         self.about_tab = AboutTab()
@@ -4057,9 +4245,9 @@ class MainWindow(QMainWindow):
         self._set_prefs({tab: {k: _stored(s, "%s/%s" % (tab, k), v) for k, v in d.items()}
                          for tab, d in self._defaults.items()})
         self.last_folder = _stored(s, "window/last_folder", "")
-        note = self._remembered_note()
-        if note:                 # a remembered dish size or plaque size changes every mm value
-            self.statusBar().showMessage(note)
+        for tab in ("measure", "batch", "compare"):
+            # a remembered dish size or plaque size changes every mm value: each tab says its own
+            getattr(self, tab + "_tab").remembered.tell(self._remembered(tab))
         try:
             w, h = int(s.value("window/width")), int(s.value("window/height"))
         except (TypeError, ValueError):
@@ -4067,24 +4255,19 @@ class MainWindow(QMainWindow):
         av = QApplication.primaryScreen().availableGeometry()
         self.resize(min(w, av.width() - 20), min(h, av.height() - 40))   # not below the minimum size
 
-    def _remembered_note(self):
-        """One line naming the measuring choices that differ from a first launch (dish size,
+    def _remembered(self, tab):
+        """The measuring choices of `tab` that differ from a first launch, in words (dish size,
         engine, plaque size), so a value carried over from last time is never used unseen."""
-        names = {"measure": "Measure", "batch": "Batch", "compare": "Compare"}
-        now, parts = self._prefs(), []
-        for tab, label in names.items():
-            diff = []
-            for k, v in now[tab].items():
-                if k == "key_on_figure" or v == self._defaults[tab].get(k):
-                    continue
-                diff.append({"dish_mm": "dish %g mm", "engine": "engine %s", "size_other": "plaque size %s",
-                             "size_published": "plaque size %s (Published engine)"}.get(k, k + " %s") % v)
-            if diff:
-                parts.append("%s: %s" % (label, ", ".join(diff)))
-        if not parts:
-            return ""
-        return ("Using your settings from last time  ·  %s  ·  View > Reset to defaults puts them back"
-                % "  ·  ".join(parts))
+        now, out = self._prefs()[tab], []
+        for k, say in (("dish_mm", "dish %g mm"), ("engine", "engine %s"), ("size_other", "plaque size %s"),
+                       ("size_published", "plaque size %s with the Published engine")):
+            v = now.get(k)
+            if v == self._defaults[tab].get(k):
+                continue
+            if k == "engine":
+                v = next(label for label, key, _h in MODES if key == v).split(" (")[0]
+            out.append(say % (v if k == "dish_mm" else str(v)[:1].upper() + str(v)[1:]))
+        return out
 
     def _save_settings(self):
         s = self.settings
@@ -4113,6 +4296,8 @@ class MainWindow(QMainWindow):
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self._set_prefs(self._defaults)
+        for tab in (self.measure_tab, self.batch_tab, self.compare_tab):
+            tab.remembered.hide()
         self.last_folder = ""
         self.resize(self._default_size)
         if self.settings is not None:
@@ -4136,6 +4321,7 @@ class MainWindow(QMainWindow):
 
         m = self.menuBar().addMenu("&Help")
         for label, doc in (("Start here", "START_HERE.md"),
+                           ("What changed for my results", "UPGRADING.md"),
                            ("How-to, use cases & verification", "HOWTO_AND_VERIFICATION.html"),
                            ("Understanding the agreement statistics", "STATS_EXPLAINED.html"),
                            ("Validate vs Fiji for a paper (calculator)", "FIJI_VALIDATION_PROTOCOL.html"),
@@ -4199,7 +4385,7 @@ class MainWindow(QMainWindow):
             ev.ignore()
             return
         self.batch_tab.cancel()
-        self.measure_tab.stop_small_check()
+        self.measure_tab.stop_small_check(wait=True)      # no process outlives the window
         self._save_settings()
         super().closeEvent(ev)
 
@@ -4253,6 +4439,7 @@ def launch():
         splash.finish(win)
     win.show()
     code = app.exec()
+    win.measure_tab.stop_small_check(wait=True)           # ended without a close event
     win.pool.waitForDone()                 # closed during a run: let the current plate finish
     return code
 

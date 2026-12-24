@@ -21,7 +21,8 @@ from PySide6.QtCore import Qt, QTimer                                      # noq
 from PySide6.QtTest import QTest                                   # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox   # noqa: E402
 
-from app import engine_api, style                                  # noqa: E402
+from l12_small_standin import SmallPass, alive                      # noqa: E402
+from app import engine_api, small_check, style                                  # noqa: E402
 from app import ui as appui                                        # noqa: E402
 
 TIMEOUT = 120_000
@@ -305,22 +306,14 @@ SMALL_LINE = ("Standard found 5; the Small pass finds 42. If this plate has smal
 
 
 @pytest.fixture
-def small_pass(monkeypatch):
-    """engine_api.small_pass_count replaced by one that waits for its gate, off the UI thread."""
-    class Pass:
-        def __init__(self):
-            self.calls, self.gate, self.n, self.on_ui = [], threading.Event(), 42, []
-
-        def __call__(self, path, published=False):
-            self.calls.append((os.path.basename(path), published))
-            self.on_ui.append(threading.current_thread() is threading.main_thread())
-            assert self.gate.wait(60)
-            return self.n
-    p = Pass()
+def small_pass(monkeypatch, tmp_path_factory):
+    """The check's process replaced by one that waits for its gate (since V-desktop-1 it is a
+    process of its own, so a stand-in function in this process would never be called)."""
+    p = SmallPass(tmp_path_factory.mktemp("small"))
     monkeypatch.delenv("PLAQUE_NO_SMALL_CHECK", raising=False)     # the suite runs with it off
-    monkeypatch.setattr(engine_api, "small_pass_count", p)
+    monkeypatch.setattr(small_check, "command", p.command)
     yield p
-    p.gate.set()
+    p.open_gate()
 
 
 def test_acc3_the_small_pass_runs_behind_a_standard_result(window, qtbot, dialogs, tmp_path,
@@ -329,8 +322,8 @@ def test_acc3_the_small_pass_runs_behind_a_standard_result(window, qtbot, dialog
     # the result is on screen and the tab is free while the check still runs
     assert tab.model.rowCount() == 5 and tab.open_btn.isEnabled()
     qtbot.waitUntil(lambda: small_pass.calls == [("neutral_plate.tif", False)], timeout=TIMEOUT)
-    assert small_pass.on_ui == [False] and "Small pass" not in tab.flag_label.text()
-    small_pass.gate.set()
+    assert small_pass.pids != [os.getpid()] and "Small pass" not in tab.flag_label.text()
+    small_pass.open_gate()
     qtbot.waitUntil(lambda: SMALL_LINE in tab.flag_label.text(), timeout=TIMEOUT)
     assert "⚠ Standard found" not in tab.flag_label.text()              # information, not a warning
     ed = tab.editor
@@ -342,35 +335,29 @@ def test_acc3_the_answer_for_an_earlier_image_is_dropped(window, qtbot, dialogs,
                                                          neutral_plate_tif, small_pass):
     tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a", "first.tif"), scale="standard")
     qtbot.waitUntil(lambda: len(small_pass.calls) == 1, timeout=TIMEOUT)
-    first = tab._small_stop
+    first, (pid,) = tab._small_job, small_pass.pids
     small_pass.n = 5                                                    # for the second image
     dialogs.open_path = str(_copy(neutral_plate_tif, tmp_path / "b", "second.tif"))
     tab.open_btn.click()
-    assert first.is_set()
-    small_pass.gate.set()
-    qtbot.waitUntil(lambda: len(small_pass.calls) == 2 and window.pool.activeThreadCount() == 0, timeout=TIMEOUT)
-    qtbot.wait(50)
+    qtbot.waitUntil(lambda: not alive(pid), timeout=2000)               # ended, not waited for
+    small_pass.open_gate()
+    qtbot.waitUntil(lambda: len(small_pass.calls) == 2 and tab._small_done, timeout=TIMEOUT)
     assert tab.image_path.endswith("second.tif") and "Small pass" not in tab.flag_label.text()
-    tab._small_counted((first, 42))                                     # even if it arrives late
+    tab._small_counted(first, "SMALL_PASS_COUNT 42")                    # even if it arrives late
     assert "Small pass" not in tab.flag_label.text()
-
-
-def test_acc3_a_check_that_has_not_started_is_not_run(small_pass):
-    stop = threading.Event()
-    stop.set()
-    assert appui._small_count_job(stop, "x.tif", False) == (stop, None) and small_pass.calls == []
 
 
 @pytest.mark.parametrize("mode,scale,called", [("current", "small", False), ("current", "auto", False),
                                                ("published", "standard", True)])
 def test_acc3_only_after_standard(window, qtbot, dialogs, neutral_plate_tif, small_pass, mode, scale, called):
     tab = window.measure_tab
-    small_pass.gate.set()
+    small_pass.open_gate()
     tab.mode.setCurrentIndex(_mode_index(mode)); tab.scale_box.set_scale(scale)
     dialogs.open_path = str(neutral_plate_tif)
     tab.open_btn.click()
     qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
-    window.pool.waitForDone(); qtbot.wait(50)
+    assert (tab._small_job is not None) is called
+    qtbot.waitUntil(lambda: tab._small_job is None, timeout=TIMEOUT)
     assert small_pass.calls == ([("neutral_plate.tif", True)] if called else [])
     assert ("choose Small and detect again" in tab.flag_label.text()) is called
 
@@ -381,7 +368,7 @@ def test_acc3_on_the_bundled_sample(window, qtbot, dialogs, monkeypatch):
     tab = _open(window, qtbot, dialogs, sample, scale="standard")
     qtbot.waitUntil(lambda: "Standard found 16; the Small pass finds 42." in tab.flag_label.text(), timeout=TIMEOUT)
     assert tab._metrics["count"].text() == "16"
-    window.pool.waitForDone()                                      # nothing left running behind
+    assert tab._small_job is None                                  # nothing left running behind
 
 
 # =========================================================================== UX-U18
@@ -648,7 +635,11 @@ def test_sp3_a_failed_write_is_reported_and_the_edits_stay_unsaved(window, qtbot
     monkeypatch.setattr(plaque_gui, "save_figure", full)
     tab.editor._mark_dirty()
     getattr(tab, what)()
-    assert [d[1:] for d in dialogs.of("critical")] == [(title, "No space left on device")]
+    box, = [b for b in tab.findChildren(QMessageBox) if b.isVisible()]          # V-desktop-3
+    assert box.windowTitle() in (title, "") and box.text() == (                 # no title on macOS
+        "Could not save the results of neutral_plate.tif in the folder “out”: there is no room left there "
+        "(disk full). Free some space or choose another folder, then save it again.")
+    assert "No space left on device" in box.detailedText()
     assert dialogs.of("information") == [] and tab.editor.dirty and QApplication.overrideCursor() is None
 
 
@@ -667,14 +658,17 @@ def test_u18_remembered_measuring_choices_are_named_at_launch(qtbot, ini):
     """Supervisor follow-up: a dish size or plaque size carried over from the last session changes
     every mm value, so the window says which ones it is using; a first launch says nothing."""
     first = _new_window(qtbot, ini())
-    assert first._remembered_note() == ""
+    assert not first.measure_tab.remembered.isVisibleTo(first.measure_tab)
     first.measure_tab.plate.setValue(60.0)
     first.batch_tab.plate.setValue(55.0)
     assert first.close() is True
     again = _new_window(qtbot, ini())
-    note = again._remembered_note()
-    assert "Measure: dish 60 mm" in note and "Batch: dish 55 mm" in note and "Reset to defaults" in note
-    assert again.statusBar().currentMessage() == note
+    # V-desktop-6: each tab names its own, on the tab (the status bar said it once, cut off)
+    for tab, mm in ((again.measure_tab, 60), (again.batch_tab, 55)):
+        assert tab.remembered.isVisibleTo(tab)
+        assert tab.remembered.text.text() == ("Using your settings from last time: dish %d mm. "
+                                              "View > Reset to defaults puts them back." % mm)
+    assert not again.compare_tab.remembered.isVisibleTo(again.compare_tab)
 
 
 def test_acc3_the_background_check_can_be_switched_off(window, qtbot, dialogs, neutral_plate_tif,
@@ -683,5 +677,5 @@ def test_acc3_the_background_check_can_be_switched_off(window, qtbot, dialogs, n
     monkeypatch.setenv("PLAQUE_NO_SMALL_CHECK", "1")
     tab = _open(window, qtbot, dialogs, neutral_plate_tif, scale="standard")
     assert tab.model.rowCount() == 5
-    window.pool.waitForDone()
-    assert small_pass.calls == [] and tab._small_stop is None
+    qtbot.wait(200)
+    assert small_pass.calls == [] and tab._small_job is None
