@@ -1,0 +1,235 @@
+"""Improvement loop 2026-12, lane "study": the desktop Analyze tab (app/study_tab.py).
+
+Real widgets of a real MainWindow, offscreen; only the modal dialogs are replaced. Expected
+numbers come from the files themselves (pandas), from Load study, or from the engine.
+"""
+import io
+import os
+import sys
+import zipfile
+
+import numpy as np
+import pandas as pd
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+pytest.importorskip("scipy")
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QFileDialog, QInputDialog  # noqa: E402
+
+from app import ui as appui                # noqa: E402
+from app import study_tab as ST            # noqa: E402
+
+EXAMPLE = os.path.join(ROOT, "plaque_stats", "example_data_wide.csv")
+
+
+@pytest.fixture
+def dialogs(monkeypatch):
+    """Queue answers for every modal dialog; an un-queued one is cancelled and recorded."""
+    q = {"save": [], "open": [], "openN": [], "question": [], "sample": [], "assign": [], "seen": []}
+
+    def pop(key, default):
+        return q[key].pop(0) if q[key] else default
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: pop("save", ("", ""))))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: pop("open", ("", ""))))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", staticmethod(lambda *a, **k: pop("openN", ([], ""))))
+
+    def question(*a, **k):
+        q["seen"].append(("question", a[2] if len(a) > 2 else ""))
+        return pop("question", QMessageBox.No)
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    for name in ("warning", "information", "critical"):
+        monkeypatch.setattr(QMessageBox, name, staticmethod(
+            lambda *a, _n=name, **k: q["seen"].append((_n, a[2] if len(a) > 2 else "")) or QMessageBox.Ok))
+    monkeypatch.setattr(QInputDialog, "getItem", staticmethod(lambda *a, **k: ("", False)))
+    monkeypatch.setattr(QInputDialog, "getText", staticmethod(lambda *a, **k: ("", False)))
+
+    def sample_exec(dlg):
+        q["seen"].append(("sample", dlg.name_in.text()))
+        answer = pop("sample", None)
+        if answer is None:
+            return QDialog.Rejected
+        if answer:
+            dlg.name_in.setText(answer)
+        return QDialog.Accepted
+    monkeypatch.setattr(ST._SampleDialog, "exec", sample_exec)
+
+    def assign_exec(dlg):
+        t = dlg.table
+        q["assign"].append([(t.cellWidget(i, 2).currentText(), t.item(i, 3).text(),
+                             t.item(i, 4).text(), int(t.item(i, 1).text()))
+                            for i in range(t.rowCount())])
+        return QDialog.Accepted
+    monkeypatch.setattr(ST._AssignDialog, "exec", assign_exec)
+    return q
+
+
+@pytest.fixture
+def win(qtbot):
+    w = appui.MainWindow()
+    qtbot.addWidget(w)
+    return w
+
+
+@pytest.fixture
+def st(win):
+    return win.study_tab
+
+
+def _status(win):
+    return win.statusBar().currentMessage()
+
+
+def _snap(st):
+    """Per sample: (name, 2nd factor, [(plate id, diameters, areas), ...])."""
+    return [(s["group"], s.get("subgroup", ""),
+             [(p["replicate"], [round(x, 6) for x in p["diam"]], [round(x, 6) for x in p["area"]])
+              for p in st._plates_of(s)]) for s in st._samples]
+
+
+def _counts(st):
+    return {s["group"]: (len(st._plates_of(s)), sum(len(p["diam"]) for p in st._plates_of(s)))
+            for s in st._samples if st._plates_of(s)}
+
+
+def _file_counts(path=EXAMPLE, col="group"):
+    df = pd.read_csv(path, dtype=str)
+    return {g: (int(d["replicate"].nunique()), int(d["diameter_mm"].notna().sum()))
+            for g, d in df.groupby(col, sort=False)}
+
+
+def _loaded_by_load_study(st, dialogs, path):
+    dialogs["open"].append((str(path), ""))
+    st._dirty = False
+    st.load_study_btn.click()
+    snap = _snap(st)
+    st._samples, st._plates = [], []
+    st._refresh_tree(dirty=False)
+    return snap
+
+
+def _new(st, name):
+    st._samples.append({"group": name, "subgroup": ""})
+    st._refresh_tree()
+    st._select_sample(len(st._samples) - 1)
+
+
+# =========================================================================== 1. UXA-1
+def test_uxa1_add_csv_of_a_combined_file_makes_one_sample_per_group(win, st, dialogs):
+    """The reviewer's repro: an empty sample selected, "Add CSV(s)", example_data_wide.csv. It
+    used to become ONE sample of 3 plates / 219 plaques (T4 + T7 + lambda pooled per plate)."""
+    want = _loaded_by_load_study(st, dialogs, EXAMPLE)
+    _new(st, "S1")
+    dialogs["openN"].append(([EXAMPLE], ""))
+    st.add_csv_btn.click()
+    assert _counts(st) == _file_counts()
+    assert set(_counts(st)) == {"T4", "T7", "lambda"}
+    assert _snap(st) == [("S1", "", [])] + want
+    assert _status(win).startswith("Added 3 samples x 3 plates from example_data_wide.csv. "
+                                   "Nothing was added to 'S1': the file names its own samples.")
+    assert st.err.text() == "" and dialogs["seen"] == []
+
+
+def test_uxa1_add_csv_needs_no_selected_sample_for_a_combined_file(win, st, dialogs):
+    want = _loaded_by_load_study(st, dialogs, EXAMPLE)
+    dialogs["openN"].append(([EXAMPLE], ""))
+    st.add_csv_btn.click()
+    assert _snap(st) == want and st.err.text() == ""
+    assert _status(win).startswith("Added 3 samples x 3 plates from example_data_wide.csv.")
+
+
+def test_uxa1_import_and_assign_prefills_one_sample_per_group(win, st, dialogs):
+    want = _loaded_by_load_study(st, dialogs, EXAMPLE)
+    dialogs["openN"].append(([EXAMPLE], ""))
+    st.assign_btn.click()
+    df = pd.read_csv(EXAMPLE)
+    n = df.groupby(["group", "replicate"], sort=False).size()
+    assert dialogs["assign"] == [[(g, "", r, int(c)) for (g, r), c in n.items()]]
+    assert _snap(st) == want
+    assert "3 samples x 3 plates from example_data_wide.csv" in _status(win)
+
+
+def test_uxa1_sample_column_subgroup_long_and_qc_flag(win, st, dialogs, tmp_path):
+    """A 'sample' column, a 2nd factor, unbalanced plates, a flagged row and the Long export."""
+    f = tmp_path / "s.csv"
+    f.write_text("Sample,replicate,diameter_mm,QC_FLAG\n"
+                 "WT,plate1,1.0,OK\nWT,plate1,9.0,CORE?\nWT,plate2,1.2,OK\nmut,plate1,2.0,OK\n",
+                 encoding="utf-8")
+    dialogs["openN"].append(([str(f)], ""))
+    st.add_csv_btn.click()
+    assert [(g, [(r, d) for r, d, _a in p]) for g, _s, p in _snap(st)] == [
+        ("WT", [("plate1", [1.0]), ("plate2", [1.2])]), ("mut", [("plate1", [2.0])])]
+    assert "2 samples, 3 plates from s.csv (WT: 2, mut: 1)" in _status(win)
+
+    st._samples, st._plates = [], []
+    g = tmp_path / "long.csv"
+    rows = ["group,subgroup,replicate,metric,value"]
+    for sub, mm in (("LE392", 1.0), ("C600", 2.0)):
+        rows += ["T4,%s,plate1,diameter_mm,%s" % (sub, mm), "T4,%s,plate1,area_mm2,%s" % (sub, mm * 3)]
+    g.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    want = _loaded_by_load_study(st, dialogs, g)
+    dialogs["openN"].append(([str(g)], ""))
+    st.add_csv_btn.click()
+    assert _snap(st) == want == [("T4", "LE392", [("plate1", [1.0], [3.0])]),
+                                 ("T4", "C600", [("plate1", [2.0], [6.0])])]
+
+
+def test_uxa1_a_saved_study_adds_back_as_load_study_reads_it(st, dialogs, tmp_path):
+    st._samples = [{"group": "WT", "subgroup": ""}, {"group": "mut", "subgroup": ""},
+                   {"group": "later", "subgroup": ""}]
+    st._add_plate(0, [1.0, 1.1], [], source="a.csv", left_out={"n": 2, "why": "flagged"})
+    st._add_plate(0, [], [], source="b.csv")
+    st._add_plate(1, [2.0], [], source="c.csv")
+    st._refresh_tree()
+    path = tmp_path / "study.csv"
+    dialogs["save"].append((str(path), ""))
+    st.save_study_btn.click()
+    want = _loaded_by_load_study(st, dialogs, path)
+    dialogs["openN"].append(([str(path)], ""))
+    st.add_csv_btn.click()
+    assert _snap(st) == want, st.err.text()
+    assert (st._plates[0]["left_out"], st._plates[0]["source"]) == (2, "a.csv")
+    assert dialogs["seen"] == []
+
+
+def test_uxa1_a_file_without_a_group_column_behaves_as_before(win, st, dialogs, tmp_path):
+    f = tmp_path / "plates.csv"
+    f.write_text("replicate,diameter_mm\nr1,1.0\nr1,1.1\nr2,1.2\n", encoding="utf-8")
+    one = tmp_path / "one.csv"
+    one.write_text("group,diameter_mm\nX,3.0\nX,3.1\n", encoding="utf-8")   # one group only
+    _new(st, "WT")
+    dialogs["openN"].append(([str(f), str(one)], ""))
+    st.add_csv_btn.click()
+    assert _snap(st) == [("WT", "", [("plate1", [1.0, 1.1], []), ("plate2", [1.2], []),
+                                     ("plate3", [3.0, 3.1], [])])]
+    assert _status(win).startswith("Added 3 replicate plate(s). plates.csv holds 2 replicates: "
+                                   "added as 2 plate(s).")
+
+
+def test_uxa1_legend_key_follows_the_split_samples(st, dialogs):
+    """The key lists the samples the split created, in order, and follows rename and removal."""
+    dialogs["openN"].append(([EXAMPLE], ""))
+    st.add_csv_btn.click()
+
+    st.fill_sel.setCurrentIndex(st.fill_sel.findData("group"))   # violins carry the sample colours
+
+    def entries():
+        st.analyse_btn.click()
+        key = ST._legend_key().from_figure(st._last_fig)
+        return [e["label"] for e in key["entries"]]
+    assert entries() == ["T4", "T7", "lambda"]
+    assert st.key_text.text().index("T4") < st.key_text.text().index("lambda")
+    st._select_sample(1)
+    dialogs["sample"].append("T7 delta")
+    st.edit_btn.click()
+    assert entries() == ["T4", "T7 delta", "lambda"]
+    st._select_sample(0)
+    st.remove_btn.click()
+    assert entries() == ["T7 delta", "lambda"]
+    assert "T4" not in st.key_text.text() and "T7 delta" in st.key_text.text()
