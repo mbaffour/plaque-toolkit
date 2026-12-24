@@ -101,9 +101,20 @@ def save_error(exc, what, path):
             exception_text(exc))
 
 
-def show_error(parent, title, text, details=""):
+def folder_save_error(exc, what, folder):
+    """(sentence, details) for a set of files (`what` = 'the results of x.tif', ...) that could not
+    all be written into `folder`; the file it stopped at is named when the system says which."""
+    cause, advice = save_cause(exc)
+    name = getattr(exc, "filename", None)
+    at = " (%s)" % os.path.basename(name) if isinstance(name, str) and os.path.basename(name) else ""
+    return ("Could not save %s in the folder “%s”: %s%s. %s" % (
+        what, os.path.basename(os.path.normpath(str(folder))), cause, at, advice), exception_text(exc))
+
+
+def show_error(parent, title, text, details="", other_folder=None):
     """Show an error. With `details` it is a box with a "Show Details..." button; it does not
-    block (nothing waits for its answer). Returns that box, else None."""
+    block (nothing waits for its answer). Returns that box, else None. `other_folder` = what a
+    "Choose another folder…" button does, for files that could not be written."""
     if not details:
         QMessageBox.critical(parent, title, plain(text))
         return None
@@ -115,5 +126,8 @@ def show_error(parent, title, text, details=""):
     box.setText(text)
     box.setDetailedText(details)
     box.setStandardButtons(QMessageBox.Ok)
+    if other_folder is not None:
+        box.addButton("Choose another folder…", QMessageBox.ActionRole).clicked.connect(
+            lambda _=False: other_folder())
     box.open()
     return box

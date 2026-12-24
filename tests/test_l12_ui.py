@@ -168,7 +168,9 @@ def test_u1_a_failed_save_keeps_the_window_open(window, qtbot, dialogs, tmp_path
     monkeypatch.setattr("plaque_gui.save_results", boom)
     dialogs.question = QMessageBox.Save
     assert window.close() is False and window.isVisible() and tab.editor.dirty
-    assert dialogs.of("critical") == [("critical", "Save failed", "disk full")]
+    box, = [b for b in tab.findChildren(QMessageBox) if b.isVisible()]          # V-desktop-3
+    assert "there is no room left there (disk full)" in box.text()
+    assert "OSError: disk full" in box.detailedText()
 
 
 def test_u1_nothing_unsaved_closes_without_a_question(window, qtbot, dialogs, tmp_path, neutral_plate_tif):

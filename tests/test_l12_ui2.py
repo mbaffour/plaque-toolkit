@@ -635,7 +635,11 @@ def test_sp3_a_failed_write_is_reported_and_the_edits_stay_unsaved(window, qtbot
     monkeypatch.setattr(plaque_gui, "save_figure", full)
     tab.editor._mark_dirty()
     getattr(tab, what)()
-    assert [d[1:] for d in dialogs.of("critical")] == [(title, "No space left on device")]
+    box, = [b for b in tab.findChildren(QMessageBox) if b.isVisible()]          # V-desktop-3
+    assert box.windowTitle() in (title, "") and box.text() == (                 # no title on macOS
+        "Could not save the results of neutral_plate.tif in the folder “out”: there is no room left there "
+        "(disk full). Free some space or choose another folder, then save it again.")
+    assert "No space left on device" in box.detailedText()
     assert dialogs.of("information") == [] and tab.editor.dirty and QApplication.overrideCursor() is None
 
 

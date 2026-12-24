@@ -422,6 +422,8 @@ class _EditorFiles:
         self.after.append(("mark_saved", ()))
 
     def _update_hint(self, msg=None):
+        if msg:                                # the editor's text takes the default folder for granted
+            msg = msg.replace("'out' folder", "'%s' folder" % os.path.basename(self.out_dir))
         self.after.append(("_update_hint", (msg,)))
 
     def _open_folder(self, path):
@@ -484,6 +486,8 @@ class MeasureTab(QWidget):
         self._save_pool.setStackSize(WORKER_STACK_BYTES)
         self._save_loop = None     # the QEventLoop that is waiting for that thread
         self._save_error = None
+        self._save_exc = None      # the exception itself, for the sentence about it (V-desktop-3)
+        self._out_dirs = {}        # {photo folder: where its results go}, when not its "out" folder
         self._small_msg = ""       # what the background Small pass says about this plate (ACC-3)
         self._small_job = None     # the ProcessJob counting it, while it runs
         self._small_done = False   # this result has had its answer
@@ -1145,8 +1149,10 @@ class MeasureTab(QWidget):
         ans = QMessageBox.question(
             self, "Unsaved edits",
             messages.plain("%s has unsaved edits (plaques added or removed, a hand calibration, a Dish size "
-            "change or a scale-bar change).\n\n%s\n\nSave writes the results to the 'out' folder "
-            "next to the image first (replacing an earlier save of this plate)." % (name, consequence)),
+            "change or a scale-bar change).\n\n%s\n\nSave writes the results to %s "
+            "first (replacing an earlier save of this plate)." % (
+                name, consequence, "the 'out' folder next to the image"
+                if ed.out_dir == self._default_out(self.image_path) else ed.out_dir)),
             QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
         if ans == QMessageBox.Save:
             return self._save_results()
@@ -1217,12 +1223,14 @@ class MeasureTab(QWidget):
             # the editor ON that copy: exported labels then point at an image that exists
             # in the same orientation, so Validate scores them correctly. (Labels written
             # against the un-rotated original scored 0 % recall; AUDIT-2026-10.md, PT-34.)
-            out_dir = os.path.join(os.path.dirname(self.image_path), "out")
-            os.makedirs(out_dir, exist_ok=True)
+            out_dir = self._writable_out(self._out_for(self.image_path))
+            if out_dir is None:
+                return
             tmp = os.path.join(out_dir, stem + "_oriented.png")
             engine_api.write_image(tmp, cur)
         except Exception as e:
-            QMessageBox.warning(self, "Orientation failed", messages.plain(e))
+            messages.show_error(self, "Orientation failed", *messages.job_error(
+                messages.exception_text(e), "Turning the plate"))
             return
         self._detect({"image_path": self.image_path, "detect_src": tmp, "cur_img": cur,
                       "orient_ops": list(self._orient_ops) + [op]})
@@ -1360,7 +1368,7 @@ class MeasureTab(QWidget):
         else:
             self.placeholder.setParent(None)
         self.editor = PlaqueCanvas(self.det, self._detect_src or self.image_path,
-                                   os.path.join(os.path.dirname(self.image_path), "out"),
+                                   self._out_for(self.image_path),
                                    on_change=self.refresh_table,
                                    face=style.LIGHT["surface"])
         for b in self.editor.findChildren(QPushButton, "Primary"):              # "Export all"
@@ -1749,8 +1757,15 @@ class MeasureTab(QWidget):
         are on disk; raises when that failed. Meanwhile the window repaints under a wait cursor
         and clicks and keys wait, so the plate cannot change while it is being written."""
         editor, job = self.editor, _EditorFiles(self.editor)
-        w = Worker(getattr(job, what))
-        self._save_error = "The files were not finished."
+
+        def write():
+            try:
+                getattr(job, what)()
+            except Exception as e:
+                self._save_exc = e
+                raise
+        w = Worker(write)
+        self._save_error, self._save_exc = "The files were not finished.", None
         w.signals.finished.connect(self._write_done)
         w.signals.error.connect(self._write_failed)
         self._save_loop = QEventLoop()
@@ -1763,7 +1778,7 @@ class MeasureTab(QWidget):
             self._save_loop = None
             QApplication.restoreOverrideCursor()
         if self._save_error:
-            raise RuntimeError(self._save_error)
+            raise self._save_exc or RuntimeError(self._save_error)
         for name, args in job.after:
             getattr(editor, name)(*args)
 
@@ -1779,28 +1794,68 @@ class MeasureTab(QWidget):
 
     def export_all(self):
         """The editor's "Export all", with its files written in the background."""
-        if self.editor is None or self.saving:
+        if self.editor is None or self.saving or not self._ready_to_write():
             return
         try:
             self._write_files("export_all")
         except Exception as e:                       # noqa: BLE001 -- report, never crash
-            QMessageBox.critical(self, "Export failed", messages.plain(e))
+            self._not_written(e, "Export failed", self.export_all)
+
+    # -- where the files go (L12 V-desktop-3) --------------------------------- #
+    @staticmethod
+    def _default_out(image_path):
+        return os.path.join(os.path.dirname(image_path), "out")
+
+    def _out_for(self, image_path):
+        """The results folder of a photo: "out" beside it, or the folder the user chose instead
+        for the photos of that folder (it cannot be written to)."""
+        return self._out_dirs.get(os.path.dirname(image_path)) or self._default_out(image_path)
+
+    def _writable_out(self, out_dir):
+        """`out_dir`, or the folder the user picks when nothing can be written there, as Batch
+        offers; None = gave up."""
+        got = _writable_folder(self, out_dir)
+        if got is not None and got != out_dir:
+            self._use_out(got)
+        return got
+
+    def _use_out(self, folder):
+        self._out_dirs[os.path.dirname(self.image_path)] = folder
+        if self.editor is not None:
+            self.editor.out_dir = folder
+
+    def _ready_to_write(self):
+        """Asked BEFORE anything is written. False = there is no folder to write to."""
+        return self._writable_out(self.editor.out_dir) is not None
+
+    def _not_written(self, exc, title, again):
+        """One sentence, what to do, the technical text behind "Show Details...", and another
+        folder one click away (`again` then writes everything there)."""
+        def other():
+            folder = QFileDialog.getExistingDirectory(self, "Folder for the results")
+            if folder:
+                self._use_out(folder)
+                again()
+        text, details = messages.folder_save_error(
+            exc, "the results of %s" % os.path.basename(self.image_path), self.editor.out_dir)
+        messages.show_error(self, title, text, details, other_folder=other)
 
     def _save_results(self):
         """Write the results; True when they are on disk. A failure is always reported (and the
         edits stay unsaved), so a caller about to discard them can stop (L12 UX-U1)."""
-        if self.editor is None or self.saving:
+        if self.editor is None or self.saving or not self._ready_to_write():
             return False
         try:
             # the folder the editor actually wrote to (it belongs to the image ON SCREEN; the
             # tab used to rebuild the path from a file name that could be another image, F15)
             editor, out_dir = self.editor, self.editor.out_dir
             self._write_files("save")
-            editor._update_hint("✓ saved the results (CSV, annotated image, legend key) → 'out' folder")
+            editor._update_hint("✓ saved the results (CSV, annotated image, legend key) → '%s' folder"
+                                % os.path.basename(out_dir))
             self.window().statusBar().showMessage(f"Saved to {out_dir}")
             return True
         except Exception as e:
-            QMessageBox.critical(self, "Save failed", messages.plain(e))
+            self._not_written(e, "Save failed", self.save)
             return False
 
     def _set_placeholder(self, text):
@@ -2660,8 +2715,8 @@ class CompareTab(QWidget):
         try:
             paths = engine_api.save_compare_keys(self._figures, dest)
         except Exception as e:                       # noqa: BLE001 -- report, never crash
-            QMessageBox.warning(self, "Legend key",
-                                messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
+            messages.show_error(self, "Legend key",
+                                *messages.folder_save_error(e, "the legend keys", dest))
             return
         n = len([f for f in self._figures if f.get("key")])
         self.window().statusBar().showMessage(
@@ -3409,8 +3464,8 @@ class BatchTab(QWidget):
             paths = batch_key.save_keys(self._all_df, images, dest, self._run_precise,
                                         names=self._out_names)
         except Exception as e:                       # noqa: BLE001 -- report, never crash
-            QMessageBox.warning(self, "Legend key",
-                                messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
+            messages.show_error(self, "Legend key",
+                                *messages.folder_save_error(e, "the legend keys", dest))
             return
         self.window().statusBar().showMessage(
             "Legend keys saved (%d files) → %s" % (len(set(paths)), dest), 8000)

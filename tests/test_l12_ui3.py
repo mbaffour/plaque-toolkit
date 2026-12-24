@@ -290,3 +290,130 @@ def test_v1_reading_the_answer():
     assert small_check.read_answer("engine line\n\nSMALL_PASS_COUNT 42\n") == 42
     assert small_check.read_answer("SMALL_PASS_COUNT\nSMALL_PASS_COUNT x\n") is None
     assert small_check.read_answer("") is None
+
+
+# =========================================================================== V-desktop-3
+@pytest.fixture
+def ask_folder(monkeypatch):
+    """The "Choose another folder…" question: `answer` = the user's choice, `asked` = what was said."""
+    class Ask:
+        answer, asked = True, []
+    a = Ask()
+    a.asked = []
+    monkeypatch.setattr(appui, "_ask_other_folder", lambda parent, text: a.asked.append(text) or a.answer)
+    return a
+
+
+@pytest.fixture
+def read_only(tmp_path):
+    """Folders made read-only for a test and writable again after it, whatever happens."""
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("needs folder permissions that apply to this user")
+    done = []
+
+    def lock(folder):
+        os.chmod(folder, 0o555)
+        done.append(folder)
+    yield lock
+    for folder in done:
+        os.chmod(folder, 0o755)
+
+
+def _error_box(tab):
+    boxes = [b for b in tab.findChildren(QMessageBox) if b.isVisible()]
+    assert len(boxes) == 1
+    return boxes[0]
+
+
+def _button(box, text):
+    return next(b for b in box.buttons() if b.text().replace("&", "") == text)
+
+
+@pytest.mark.parametrize("what,title,csv", [("save", "Save failed", "data-green-neutral_plate.csv"),
+                                            ("export_all", "Export failed", "data_neutral_plate.csv")])
+def test_v3_a_failed_save_is_one_sentence_and_another_folder(window, qtbot, dialogs, tmp_path, neutral_plate_tif,
+                                                             read_only, what, title, csv):
+    """The table is open in Excel / write-protected: "[Errno 13] ... '/Users/...'" was all it said."""
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a"))
+    getattr(tab, what)()
+    out = tmp_path / "a" / "out"
+    os.chmod(out / csv, 0o444)
+    dialogs.seen.clear()
+    tab.editor._mark_dirty()
+    getattr(tab, what)()
+    box = _error_box(tab)
+    assert box.windowTitle() in (title, "") and box.text() == (          # no title on macOS
+        "Could not save the results of neutral_plate.tif in the folder “out”: the app may not write there, "
+        "or the file is open in another program (%s). Close that program or choose another folder, then "
+        "save it again." % csv)
+    assert "PermissionError" in box.detailedText() and "Errno 13" in box.detailedText()
+    assert tab.editor.dirty and dialogs.seen == []
+    other = tmp_path / "other"
+    other.mkdir()
+    dialogs.folder = str(other)
+    _button(box, "Choose another folder…").click()
+    assert (other / csv).is_file() and not tab.editor.dirty and tab.editor.out_dir == str(other)
+    assert "→ 'other' folder" in tab.editor.hint.text()
+
+
+@pytest.mark.parametrize("what", ["save", "export_all"])
+def test_v3_a_read_only_photo_folder_asks_for_another_one_first(window, qtbot, dialogs, tmp_path, neutral_plate_tif,
+                                                                ask_folder, read_only, what):
+    photo = _copy(neutral_plate_tif, tmp_path / "stick")
+    read_only(tmp_path / "stick")
+    tab = _open(window, qtbot, dialogs, photo)
+    tab.editor._mark_dirty()
+    ask_folder.answer = False                                    # Cancel: nothing written, nothing lost
+    getattr(tab, what)()
+    assert ask_folder.asked == ["Results cannot be saved in %s: you do not have permission to write there. "
+                                "Choose another output folder." % (tmp_path / "stick" / "out")]
+    assert tab.editor.dirty and dialogs.seen == [] and tab._save_results() is False
+    ask_folder.answer, dialogs.folder = True, str(tmp_path / "mine")
+    (tmp_path / "mine").mkdir()
+    getattr(tab, what)()
+    csv = {"save": "data-green-neutral_plate.csv", "export_all": "data_neutral_plate.csv"}[what]
+    assert (tmp_path / "mine" / csv).is_file() and not tab.editor.dirty
+    assert "→ 'mine' folder" in tab.editor.hint.text()
+    # remembered for that photo folder: a fresh detection does not ask again
+    n = len(ask_folder.asked)
+    tab.redetect_btn.click()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert tab.editor.out_dir == str(tmp_path / "mine") and tab._save_results() is True
+    assert len(ask_folder.asked) == n
+
+
+def test_v3_closing_with_save_goes_on_only_when_the_files_are_written(window, qtbot, dialogs, tmp_path,
+                                                                      neutral_plate_tif, ask_folder, read_only):
+    photo = _copy(neutral_plate_tif, tmp_path / "stick")
+    read_only(tmp_path / "stick")
+    tab = _open(window, qtbot, dialogs, photo)
+    tab.editor._mark_dirty()
+    dialogs.question, ask_folder.answer = QMessageBox.Save, False
+    assert window.close() is False and window.isVisible() and tab.editor.dirty
+    assert "the 'out' folder next to the image" in dialogs.of("question")[0][2]
+    ask_folder.answer, dialogs.folder = True, str(tmp_path)
+    assert window.close() is True and (tmp_path / "data-green-neutral_plate.csv").is_file()
+
+
+def test_v3_turning_a_plate_from_a_read_only_folder(window, qtbot, dialogs, tmp_path, neutral_plate_tif,
+                                                    ask_folder, read_only):
+    photo = _copy(neutral_plate_tif, tmp_path / "stick")
+    read_only(tmp_path / "stick")
+    tab = _open(window, qtbot, dialogs, photo)
+    dialogs.folder = str(tmp_path)
+    tab._orient("cw")
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert (tmp_path / "neutral_plate_oriented.png").is_file() and tab._orient_ops == ["cw"]
+
+
+def test_v3_legend_keys_that_cannot_be_written(window, qtbot, dialogs, tmp_path, neutral_plate_tif, read_only):
+    _copy(neutral_plate_tif, tmp_path / "in")
+    tab = _run_batch(window, qtbot, tmp_path / "in")
+    dest = tmp_path / "keys"
+    dest.mkdir()
+    read_only(dest)
+    dialogs.folder = str(dest)
+    tab.key_btn.click()
+    box = _error_box(tab)
+    assert box.text().startswith("Could not save the legend keys in the folder “keys”: the app may not write there")
+    assert "Errno" not in box.text() and "Errno 13" in box.detailedText()
