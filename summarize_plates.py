@@ -136,12 +136,45 @@ def stale_csvs(out_dir):
                   if n.startswith(PREFIX) and n.endswith(SUFFIX) and n not in written)
 
 
+def _run_status(folder):
+    """app.batch_measure.run_status: False when the Batch run into ``folder`` did not finish.
+    A copy of this script on its own reads the same ``complete`` field itself."""
+    try:
+        from app.batch_measure import run_status
+    except Exception:
+        try:
+            with open(os.path.join(folder, "run_metadata.json"), encoding="utf-8") as fh:
+                done = json.load(fh).get("complete")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return done if isinstance(done, bool) else None
+    return run_status(folder)
+
+
+def unfinished_runs(out_dir, csvs):
+    """``out_dir`` and the folders between it and each of ``csvs`` whose last Batch run did not
+    finish (L12 engine2): out_batch keeps one run_metadata.json above its per-plate folders."""
+    top = os.path.abspath(out_dir)
+    folders = {top}
+    for path in csvs:
+        folder = os.path.dirname(os.path.abspath(path))
+        while folder.startswith(top + os.sep):
+            folders.add(folder)
+            folder = os.path.dirname(folder)
+    return [f for f in sorted(folders) if _run_status(f) is False]
+
+
 def summarize(out_dir, images_dir=None, recursive=False, status=None):
     """Write summary.csv; returns its path, or None when there is nothing to summarise.
     ``status`` (a dict) receives "no_csv": the input images that produced no CSV."""
     rows = []
     seen = set()
-    for plate, csv in _find_csvs(out_dir, recursive):
+    found = _find_csvs(out_dir, recursive)
+    for folder in unfinished_runs(out_dir, [csv for _plate, csv in found]):
+        print("NOTE: the last Batch run into %s did not finish (run_metadata.json). Plates may be "
+              "missing, or CSVs there may be left over from an earlier run. Run the batch again "
+              "to finish it." % folder)
+    for plate, csv in found:
         seen.add(plate)
         rows.append(_stats_row(plate, pd.read_csv(csv)))
 

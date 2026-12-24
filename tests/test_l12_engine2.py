@@ -219,3 +219,36 @@ def test_u16_copied_without_plaque_gui_draws_and_keys_solid(monkeypatch):
     assert np.array_equal(out, _solid_reference(frames[0]))
     assert [s for _n, _c, s in pst.overlay_classes(*frames)] == ["solid", "solid"]
     assert [e["linestyle"] for e in pst.overlay_key(*frames)["entries"]] == ["-", "-"]
+
+
+# --------------------------------------------------------------------------- #
+#  summarize_plates: say when a Batch folder's last run did not finish
+# --------------------------------------------------------------------------- #
+def _batch_folder(root, complete):
+    plate = root / "out_batch" / "Plate_1"
+    plate.mkdir(parents=True)
+    (plate / "data-green-Plate_1.csv").write_text("INDEX_COL,DIAMETER_MM,AREA_MM2\n1,2.0,3.14\n")
+    meta = {} if complete is None else {"complete": complete}
+    (root / "out_batch" / "run_metadata.json").write_text(json.dumps(meta))
+    return str(root / "out_batch")
+
+
+@pytest.mark.parametrize("copied_alone", [False, True])
+@pytest.mark.parametrize("complete", [False, True, None])
+def test_summarize_notes_an_unfinished_batch(tmp_path, capsys, monkeypatch, complete, copied_alone):
+    import summarize_plates
+    if copied_alone:
+        monkeypatch.setitem(sys.modules, "app.batch_measure", None)     # import fails
+    out = _batch_folder(tmp_path, complete)
+    summarize_plates.summarize(out, recursive=True)
+    said = capsys.readouterr().out
+    assert ("NOTE: the last Batch run into %s did not finish" % out in said) == (complete is False)
+
+
+def test_summarize_plain_run_notes_it_and_a_folder_above_the_csvs(tmp_path, capsys):
+    import summarize_plates
+    out = _batch_folder(tmp_path, False)
+    assert summarize_plates.summarize(out) is None              # plain run: no CSV at the top
+    assert "did not finish" in capsys.readouterr().out
+    summarize_plates.summarize(str(tmp_path), recursive=True)   # pointed one level higher
+    assert "run into %s did not finish" % out in capsys.readouterr().out
