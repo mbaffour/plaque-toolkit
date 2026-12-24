@@ -362,3 +362,28 @@ def test_the_other_folder_question_and_help_pages_are_gone_once_closed(window, q
     qtbot.wait(50)
     assert tab.findChildren(QMessageBox) == []
     assert _alive(appui.DocViewer) == [] and appui._DOC_VIEWERS == []
+
+
+# =========================================================================== item 4: runs
+def test_batch_and_compare_runs_do_not_pile_up(window, qtbot, photos):
+    """Three runs of each tab: the third leaves as many widgets, models and figures as the second."""
+    batch, compare = window.batch_tab, window.compare_tab
+    folder = os.path.dirname(photos[0])
+    batch.folder.setText(folder)
+    compare.folder["edit"].setText(folder)
+
+    def census():
+        qtbot.wait(100)
+        gc.collect()
+        kinds = ("PandasTableModel", "SummaryTableModel", "NaturalSortProxy", "FigureCanvasQTAgg",
+                 "Figure", "QPixmap", "Worker", "WorkerSignals")
+        names = [type(o).__name__ for o in gc.get_objects()]
+        return len(QApplication.allWidgets()), [names.count(k) for k in kinds]
+    for tab, run in ((batch, batch._run), (compare, compare.run)):
+        seen = []
+        for _ in range(3):
+            run()
+            qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+            seen.append(census())
+        assert seen[2] == seen[1]
+    assert len(compare._figures) > 0 and batch.model.rowCount() == 3
