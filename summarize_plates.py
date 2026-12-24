@@ -108,10 +108,27 @@ def _find_csvs(out_dir, recursive=False):
             found += glob.glob(os.path.join(out_dir, "**", pat), recursive=True)
     out = {}
     for csv in sorted(set(found)):
-        base = os.path.basename(csv)
-        plate = base[len(PREFIX):-len(SUFFIX)] if base.startswith(PREFIX) else base[len(APP_PREFIX):-len(SUFFIX)]
-        out.setdefault(plate, csv)                  # data-green- wins over data_ for one plate
-    return sorted(out.items())
+        # one row per plate PER FOLDER: data-green- wins over data_ there (it sorts first)
+        out.setdefault((os.path.dirname(csv), _plate_of(csv)), csv)
+    # L12 V-cli-6: two run folders can hold a plate of the same name. Keyed on the name
+    # alone, one of them was silently dropped; keep both, named by their path under out_dir.
+    names = [plate for _folder, plate in out]
+    found = []
+    for (folder, plate), csv in out.items():
+        if names.count(plate) > 1:
+            rel = os.path.relpath(folder, out_dir).replace(os.sep, "/")
+            if rel != ".":
+                plate = rel if rel.split("/")[-1] == plate else rel + "/" + plate
+        found.append((plate, csv))
+    every = [plate for plate, _csv in found]        # still equal: X/Plate_1 and X/Plate_1/...
+    return sorted((plate if every.count(plate) == 1 else "%s (%s)" % (
+        plate, os.path.relpath(csv, out_dir).replace(os.sep, "/")), csv) for plate, csv in found)
+
+
+def _plate_of(csv):
+    """The plate name a per-plate CSV carries in its file name."""
+    base = os.path.basename(csv)
+    return base[len(PREFIX if base.startswith(PREFIX) else APP_PREFIX):-len(SUFFIX)]
 
 
 # L12 SEC-S2: a spreadsheet runs a cell that starts with one of these as a formula
@@ -174,8 +191,12 @@ def summarize(out_dir, images_dir=None, recursive=False, status=None):
         print("NOTE: the last Batch run into %s did not finish (run_metadata.json). Plates may be "
               "missing, or CSVs there may be left over from an earlier run. Run the batch again "
               "to finish it." % folder)
+    renamed = [plate for plate, csv in found if plate != _plate_of(csv)]
+    if renamed:
+        print("NOTE: %d plates share a name with a plate in another folder. All are in the table, "
+              "named by their path under %s: %s" % (len(renamed), out_dir, ", ".join(renamed)))
     for plate, csv in found:
-        seen.add(plate)
+        seen.update((plate, _plate_of(csv)))        # -i knows a plate by its file name
         rows.append(_stats_row(plate, pd.read_csv(csv)))
 
     # Optionally enumerate the INPUT images too, so a plate that produced no CSV at

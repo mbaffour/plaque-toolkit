@@ -121,3 +121,44 @@ def test_vcli9_make_figure_refuses_a_table_with_nothing_to_plot(rows, tmp_path):
     assert r.stderr.strip() == ("make_figure.py: nothing to plot, t.csv has no plaque with a "
                                 "DIAMETER_MM above 0 in normal mode; no figure was written.")
     assert not list(tmp_path.glob("fig*"))
+
+
+# --------------------------------------------------------------------------- #
+#  V-cli-6: plates of the same name in different run folders are all kept
+# --------------------------------------------------------------------------- #
+def _run_folder(folder, plate, n=1):
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = "".join("%d,%d.0,3.14\n" % (i + 1, 2) for i in range(n))
+    (folder / ("data-green-%s.csv" % plate)).write_text("INDEX_COL,DIAMETER_MM,AREA_MM2\n" + rows)
+
+
+def _summary(path):
+    import pandas as pd
+    d = pd.read_csv(path / "summary.csv")
+    return list(zip(d["PLATE"], d["N_PLAQUES"]))
+
+
+def test_vcli6_same_named_plates_are_all_kept(tmp_path):
+    top = tmp_path / "top"
+    _run_folder(top / "runA" / "pl" / "Plate_1", "Plate_1", 1)
+    _run_folder(top / "runB" / "pl" / "Plate_1", "Plate_1", 2)
+    _run_folder(top / "runB" / "pl" / "Plate_2", "Plate_2", 3)
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "Plate_1.tif").write_bytes(b"")
+    r = _cli("summarize_plates.py", "-o", "top", "-r", "-i", "images", cwd=tmp_path)
+    assert r.returncode == 0, r.stderr                      # Plate_1 is not "without a CSV"
+    assert _summary(top) == [("Plate_2", 3), ("runA/pl/Plate_1", 1), ("runB/pl/Plate_1", 2)]
+    assert ("NOTE: 2 plates share a name with a plate in another folder. All are in the table, "
+            "named by their path under top: runA/pl/Plate_1, runB/pl/Plate_1") in r.stdout
+
+
+def test_vcli6_names_stay_distinct_with_a_csv_above_its_plate_folder(tmp_path):
+    _run_folder(tmp_path / "x", "Plate_1", 1)
+    _run_folder(tmp_path / "x" / "Plate_1", "Plate_1", 2)
+    _run_folder(tmp_path, "Plate_1", 3)
+    r = _cli("summarize_plates.py", "-o", ".", "-r", cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert sorted(_summary(tmp_path)) == [
+        ("Plate_1", 3), ("x/Plate_1 (x/Plate_1/data-green-Plate_1.csv)", 2),
+        ("x/Plate_1 (x/data-green-Plate_1.csv)", 1)]
