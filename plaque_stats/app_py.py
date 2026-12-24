@@ -975,7 +975,7 @@ app_ui = ui.page_sidebar(
                      ui.hr(),
                      ui.markdown("**Everything in one file** — the figure (PNG/SVG/PDF) with its "
                                  "legend key and text starter, the summary and test tables (CSV and "
-                                 "images), the report, your input file and `run_config.json`:"),
+                                 "images), the report, your input file and `run_config_<metric>.json`:"),
                      ui.download_button("dl_all", "⬇  Download EVERYTHING (ZIP)", class_="btn-primary")),
         ui.nav_panel("Learn", ui.HTML(LEARN)),
         ui.nav_panel("Interactive guide",

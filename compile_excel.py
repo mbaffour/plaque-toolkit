@@ -12,6 +12,7 @@ Usage: python compile_excel.py [--root "Plaques to measure"] [--out Plaque_data_
 import argparse, os, glob
 import numpy as np
 import pandas as pd
+from label_store import csv_name
 try:
     import openpyxl  # noqa: F401  (pandas needs it to write .xlsx)
 except ImportError:
@@ -70,7 +71,9 @@ def main():
     if os.path.exists(sump):
         sdf = pd.read_csv(sump)
         for _, r in sdf.iterrows():
-            key = (str(r.get("sample")), os.path.splitext(str(r.get("photo")))[0])
+            # L12 docs4: measure_samples.py writes a name like +S as '+S (formula guard); the
+            # folders on disk carry the plain name
+            key = (csv_name(str(r.get("sample"))), os.path.splitext(csv_name(str(r.get("photo"))))[0])
             dish[key] = dict(dish_diam_px=r.get("dish_diam_px"),
                              dish_axis_ratio=r.get("dish_axis_ratio"),
                              dish_tilt_flag=r.get("dish_tilt_flag"),

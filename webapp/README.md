@@ -1,8 +1,9 @@
 # webapp/ — Plaque Toolkit on the web
 
 A browser version of the **measurement** tool: upload a plate photo → set the dish size → detect &
-measure with the **Precise** engine → download CSV / annotated image. It reuses the repo's validated
-engine directly (`precise.pipeline.run_inprocess`), so results match the desktop Full app. Runs on any
+measure with the **Precise** engine → download CSV / annotated image. It runs the repo's Precise
+engine directly (`precise.pipeline.run_inprocess`; in-house and not validated, see the main README),
+so results match the desktop Full app. Runs on any
 device with a browser, including Chromebooks.
 
 ## Files

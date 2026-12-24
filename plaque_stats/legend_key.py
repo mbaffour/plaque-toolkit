@@ -95,6 +95,9 @@ SHIPPED_COLOUR_WORDS = {
     # near-identical oranges that the nearest-name search called "gold" / "light gold" / "dark
     # gold"; they are told apart by line type, and named apart here (L12 web app lane)
     "#FFA500": "orange", "#FFAA00": "amber",
+    # plot_sensitive_violin.py: the single-plaque dots and the median bar are two very dark
+    # blues that the nearest-name search called "dark grey" and "black" (L12 docs4)
+    "#11335A": "navy", "#10243A": "dark navy",
     # plate palette (plaque_stats.REP_PALETTE)
     "#4C6E9C": "steel blue", "#E0A458": "light orange", "#6AAA64": "green", "#B65C5C": "muted red",
     "#8A78B0": "purple", "#4FA3A5": "teal", "#C77CB5": "pink", "#9A8C6B": "olive brown",

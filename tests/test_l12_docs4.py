@@ -238,3 +238,27 @@ def test_a_quarter_turned_tiff_is_read_without_an_opencv_error_line(tmp_path, tu
     upright = {5: lambda a: a.T, 6: lambda a: np.rot90(a, -1),
                7: lambda a: np.rot90(a, 2).T, 8: lambda a: np.rot90(a, 1)}[turn](stored >> 8)
     assert np.array_equal(np.load(str(tmp_path / "a.npy"))[:, :, 0], upright)
+
+
+# =========================================================================== hand-offs (supervisor)
+def test_compiled_workbook_keeps_the_dish_columns_of_a_marked_sample(measured):
+    """SUMMARY.csv now writes +S as '+S; compile_excel.py matched it to the folder +S by the raw
+    cell and left the dish columns of that sample blank."""
+    pytest.importorskip("openpyxl")
+    run("compile_excel.py", "--root", str(measured["off"]))
+    book = pd.read_excel(str(measured["off"] / "Plaque_data_compiled.xlsx"), sheet_name=None)
+    rows = [df for df in book.values() if "DISH_DIAM_PX" in df.columns]
+    assert rows, list(book)
+    assert all(df["DISH_DIAM_PX"].notna().all() and (df["DISH_DIAM_PX"] > 0).all() for df in rows)
+    assert all(df["MM_PER_PX"].notna().all() for df in rows if "MM_PER_PX" in df.columns)
+
+
+def test_violin_legend_text_names_the_dark_blues_as_blues(tmp_path):
+    for s in ("WT", "T7"):
+        d = tmp_path / s / "p1"
+        os.makedirs(str(d))
+        pd.DataFrame({"DIAMETER_MM": np.linspace(0.5, 2.0, 30)}).to_csv(str(d / "p1_sensitive.csv"),
+                                                                       index=False)
+    run("plot_sensitive_violin.py", "--root", str(tmp_path))
+    text = (tmp_path / "sensitive_diameter_violin_legend_text.txt").read_text(encoding="utf-8")
+    assert "median of the sample (dark navy, solid line); single plaque (navy, filled circles)" in text
