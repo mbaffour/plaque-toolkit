@@ -87,6 +87,11 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   tools silently wrote no key files; fixed.
 * Agreement figures mark points outside the limits of agreement with triangles as well as
   colour; keys and legend text follow.
+* Agreement figure with a constant offset between the two methods (found by verification):
+  every point was drawn as "outside the limits of agreement", because the limits have zero
+  width and rounding put each point a hair outside. Now one line is drawn, labelled "mean bias
+  = both 95% limits of agreement", no point is marked outside, and key and legend text list
+  only what is drawn. The numbers were right before and are unchanged.
 * Every figure the Measure editor saves was checked against its key (Save results, Export all,
   annotated figure, side-by-side, Fiji map): each key lists exactly the outline classes drawn.
   Two gaps fixed: saving a plate after erasing all its plaques left the old key and legend text
@@ -230,6 +235,18 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 * Power is always computed with the integral (verified against two independent routes and R),
   no longer through SciPy's noncentral t; values moved by at most 8e-12.
 * A perfectly reversed data set no longer crashes the ICC interval.
+* Agreement, degenerate data (reversed, constant offset, every pair mean equal): one tolerance
+  relative to the data decides "this is zero" instead of exact `== 0` tests, so near-degenerate
+  data read like degenerate data. A zero-width ICC interval is reported as "no interval could
+  be estimated" with the reason (the stats CSV has empty `icc_lo` / `icc_hi` there instead of
+  two equal numbers), and a proportional-bias slope is not reported when every pair mean is
+  the same. Ordinary data: every statistic and output file identical (12 data sets compared).
+* Agreement input: cells reading NA, N/A, NaN, null or - are missing values (the pair is
+  dropped and counted) instead of making the column "not numeric"; a header-only file says it
+  has no data rows.
+* Agreement web app: the result sentence and the downloads are above the figure; `/guide/`
+  serves only the guide (it served the app's whole folder); the guide's example picture is
+  redrawn from the 100-plaque validation set.
 * Web apps: text boxes redraw after you stop typing; result line and downloads above the figure;
   the agreement app accepts two pasted columns; uploads are limited to 20 MB.
 * R: plate means no longer hide each other, the legend text explains brackets and stars, the
