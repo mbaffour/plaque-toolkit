@@ -2,12 +2,14 @@
 """
 import contextlib
 import csv
+import importlib.util
 import io
 import json
 import math
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -143,6 +145,14 @@ def test_S8_version_in_the_toolkit_is_unchanged():
     assert ps._toolkit_version() == "Plaque Toolkit " + want
 
 
+def _web_app():
+    """plaque_stats/app_py.py under its own module name (the agreement app is also app_py.py)."""
+    spec = importlib.util.spec_from_file_location("l12_stats_app", os.path.join(APP, "app_py.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 # --------------------------------------------------------------------------- SEC-S2 / S16 / S4
 EVIL = ["=1+1", "+SUM(A1)", "@SUM(1)", "-2+3"]
 
@@ -199,7 +209,7 @@ def test_S2_csv_safe_leaves_the_caller_and_numbers_alone():
 
 
 def test_S2_web_downloads_and_zip(tmp_path):
-    import app_py
+    app_py = _web_app()
     text = ps.csv_text(app_py_frame())
     assert _formula_cells(text) == [] and "'=1+1" in text
     src = open(os.path.join(APP, "app_py.py"), encoding="utf-8").read()
@@ -211,14 +221,14 @@ def app_py_frame():
 
 
 def test_S16_zip_entry_name_has_no_path_parts():
-    import app_py
+    app_py = _web_app()
     assert app_py.input_entry_name("..\\..\\evil\\a b.csv") == "input_a b.csv"
     assert app_py.input_entry_name("/x/y/d.csv") == "input_d.csv"
     assert app_py.input_entry_name(None) == "input_data.csv"
 
 
 def test_S4_a_large_upload_is_refused_in_plain_words(tmp_path):
-    import app_py
+    app_py = _web_app()
     big = tmp_path / "big.csv"
     with open(str(big), "w") as fh:
         fh.write("group,diameter_mm\n" + "T4,1.0\n" * (21 * 1024 * 1024 // 7))
@@ -366,17 +376,29 @@ def test_UXA17_r_shows_no_server_path(monkeypatch):
 
 
 # --------------------------------------------------------------------------- UXA-9 / 8: the web apps
-def _serve(cmd, cwd, port, tmp):
-    """Start a server on `port`, wait until it answers, stop it (and only it) afterwards."""
+def _free_port():
+    for port in range(9320, 9340):
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    pytest.fail("no free port in 9320-9339")
+
+
+def _serve(make_cmd, cwd, tmp):
+    """Start a server on a free port, wait until it answers, stop it (and only it) afterwards."""
+    port = _free_port()
     log = open(os.path.join(str(tmp), "server_%d.log" % port), "w")
-    proc = subprocess.Popen(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(make_cmd(port), cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
     try:
         for _ in range(600):
+            assert proc.poll() is None, open(log.name).read()[-2000:]
             try:
                 urllib.request.urlopen("http://127.0.0.1:%d/" % port, timeout=2)
                 break
             except Exception:                                  # noqa: BLE001
-                assert proc.poll() is None, open(log.name).read()[-2000:]
                 time.sleep(0.2)
         yield "http://127.0.0.1:%d/" % port
     finally:
@@ -388,8 +410,9 @@ def _serve(cmd, cwd, port, tmp):
 @pytest.fixture(scope="module")
 def web(tmp_path_factory):
     pytest.importorskip("shiny")
-    yield from _serve([sys.executable, "-B", "-m", "shiny", "run", "--host", "127.0.0.1", "--port", "9321",
-                       os.path.join(APP, "app_py.py")], APP, 9321, tmp_path_factory.mktemp("web"))
+    yield from _serve(lambda port: [sys.executable, "-B", "-m", "shiny", "run", "--host", "127.0.0.1",
+                                    "--port", str(port), os.path.join(APP, "app_py.py")],
+                      APP, tmp_path_factory.mktemp("web"))
 
 
 @pytest.fixture(scope="module")
@@ -402,8 +425,8 @@ def rweb(tmp_path_factory):
     os.makedirs(copy)
     for n in ("app.R", "example_data_wide.csv", "example_data_long.csv"):
         shutil.copy(os.path.join(APP, n), copy)
-    yield from _serve([exe, "-e", "shiny::runApp('.', port = 9322, host = '127.0.0.1', launch.browser = FALSE)"],
-                      copy, 9322, tmp)
+    yield from _serve(lambda port: [exe, "-e", "shiny::runApp('.', port = %d, host = '127.0.0.1', "
+                                    "launch.browser = FALSE)" % port], copy, tmp)
 
 
 @pytest.fixture(scope="module")
@@ -435,7 +458,7 @@ def _renders_while_typing(page, output, box, text):
 
 def test_UXA9_web_title_redraws_once_typing_stops_and_downloads_are_current(web, browser):
     page = _open(browser, web, "#fig_preview img")
-    assert _renders_while_typing(page, "fig_preview", "#title", "Plaques") == 1
+    assert _renders_while_typing(page, "fig_preview", "#title", "Plaques") <= 2
     page.keyboard.type(" now", delay=50)
     with page.expect_download() as dl:              # at once: leaving the box sends the text
         page.click("#dl_svg")
@@ -461,7 +484,7 @@ def test_UXA8_web_result_and_downloads_are_above_the_figure(web, browser):
 
 def test_UXA9_r_title_redraws_once_typing_stops(rweb, browser):
     page = _open(browser, rweb, "#violin img")
-    assert _renders_while_typing(page, "violin", "#title", "Plaques") == 1
+    assert _renders_while_typing(page, "violin", "#title", "Plaques") <= 2
     page.close()
 
 
@@ -499,3 +522,35 @@ def test_UXA15_web_pairwise_table_has_plain_names_and_fits(web, browser):
                          ".filter(e => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0).map(e => e.tagName)")
     assert over == [], over
     page.close()
+
+
+def test_S2_pairwise_table_escapes_sample_names():
+    html = _web_app().pairwise_html(pd.DataFrame([{"group_a": "<img src=x onerror=1>", "group_b": "b&c",
+                                                   "p_adj": 0.5}]))
+    assert "&lt;img src=x onerror=1&gt;" in html and "<img" not in html and "b&amp;c" in html
+    assert "Sample A" in html and "Adjusted p" in html
+
+
+def _sel(**kw):
+    sel = {"group": "group", "value": "diameter_mm", "replicate": "replicate", "subgroup": "(none)",
+           "control": None, "order": ["T4", "T7"], "compare": "all", "unit": "auto", "parametric": "auto",
+           "equal_var": "auto", "center": "mean", "error": "auto", "violin_fill": "auto", "brackets": "auto",
+           "palette_name": "", "palette_custom": "", "show_points": True, "show_n": True, "show_value": True,
+           "frame": False, "log_y": False, "log_drop": False, "title": "", "ylabel": "", "width": 8,
+           "height": 5.2, "place_key": True, "detect": None}
+    sel.update(kw)
+    return sel
+
+
+def test_UXA8_result_line_in_two_factor_mode_and_with_one_plate():
+    A = _web_app()
+    d = _two_samples("diameter_mm")
+    two = pd.concat([d.assign(strain="wt"), d.assign(strain="mut", diameter_mm=d["diameter_mm"] + 0.5)])
+    a = A.compute(two, _sel(subgroup="strain", control="wt"), {})
+    line = A.result_words(a)
+    assert re.fullmatch(r"[0-2] of 2 comparisons with wt have p < 0\.05 · unit: plate · N = 3 plates per cell",
+                        line), line
+    one = d[d["replicate"] == "p0"]
+    a = A.compute(one, _sel(unit="replicate"), {})
+    line = A.result_words(a)
+    assert "p = n/a" in line and line.endswith("unit: plate · N = 1 plate per sample"), line

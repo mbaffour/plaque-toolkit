@@ -123,11 +123,11 @@ def csv_safe(df):
     def fix(v):
         return "'" + v if _formula_like(v) else v
     out = df.copy()
-    for i in range(out.shape[1]):
-        col = out.iloc[:, i]
-        if not pd.api.types.is_numeric_dtype(col.dtype):
-            out.isetitem(i, col.astype(object).map(fix))
-    out.columns = [fix(c) for c in out.columns]
+    out.columns = range(out.shape[1])           # by position: two columns may share a name
+    for i in out.columns:
+        if not pd.api.types.is_numeric_dtype(out[i].dtype):
+            out[i] = out[i].astype(object).map(fix)      # (pandas >= 1.3: no isetitem)
+    out.columns = [fix(c) for c in df.columns]
     return out
 
 

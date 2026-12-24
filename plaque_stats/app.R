@@ -1751,10 +1751,10 @@ server <- function(input, output, session) {
     p <- palette_parsed()$colours
     if (length(p)) p else OKABE_ITO
   })
-  # (250 ms: long enough not to flash "not a colour" at every keystroke of a hex code, short enough
-  # that the status is there as soon as the typing stops -- CT-R2 N9: it looked empty at 900 ms)
+  # (L12 UXA-9: the box itself now waits for typing to stop, so the status follows at once; CT-R2 N9:
+  # it looked empty when it came 900 ms late)
   palette_settled <- debounce(reactive(list(txt = input$palette %||% "", name = input$palette_name %||% "",
-                                            n = length(current_levels()))), 250)
+                                            n = length(current_levels()))), 50)
   output$palette_status <- renderText({
     s <- palette_settled()
     if (!identical(s$name, "")) return("")
@@ -1889,8 +1889,9 @@ server <- function(input, output, session) {
         else if (!isTRUE(style_on())) {
           pn <- input$palette_name %||% ""; th <- names(THEME_CHOICES)[match(pn, THEME_CHOICES)]
           # CT-R2 N4: one rule -- a colour theme chosen after the style replaces the style's sample colours
-          sprintf("Colour theme %s replaced the paper style's sample colours (choose 'Paper style' to bring them back).",
-                  if (is.na(th)) pn else th)
+          # (L12 UXA-12: with no theme chosen it is the typed hex codes that replaced them)
+          sprintf("%s replaced the paper style's sample colours (choose 'Paper style' to bring them back).",
+                  if (identical(pn, "")) "Your custom palette" else paste("Colour theme", if (is.na(th)) pn else th))
         }
         else if (!length(hit)) sprintf("None of the style's %d sample names (%s) is in this data, so no style colour is used.",
                                        length(sp), paste(utils::head(names(sp), 4), collapse = ", "))

@@ -632,6 +632,18 @@ PAIRWISE_HEADS = {
     "mean_subgroup": "Subgroup mean", "change_pct": "Change (%)", "test": "Test", "p": "p", "note": "Note"}
 
 
+def pairwise_html(table):
+    """L12 UXA-15: the on-screen pairwise table, with plain column names (the CSV download keeps the
+    column names). Sample names are user text: to_html must escape them. (render.table would need
+    jinja2, which is not a requirement.)"""
+    df = table.copy()
+    for c in ("p", "p_adj", "tost_p"):
+        if c in df.columns:
+            df[c] = df[c].map(ps.fmt_p)
+    return df.round(4).rename(columns=PAIRWISE_HEADS).to_html(
+        index=False, border=0, classes="table table-sm", na_rep="", escape=True)
+
+
 def result_words(a):
     """L12 UXA-8: the analysis in one line: test, p, statistical unit, N."""
     unit = "plate" if a["unit"] == "replicate" else "plaque"
@@ -1203,14 +1215,7 @@ def server(input, output, session):
 
     @render.ui
     def pairwise():
-        df = _pairwise_df(analysis()).copy()
-        for c in ("p", "p_adj", "tost_p"):
-            if c in df.columns:
-                df[c] = df[c].map(ps.fmt_p)
-        # L12 UXA-15: plain column names on screen (the CSV download keeps the column names)
-        # to_html escapes the sample names (render.table would need jinja2, which is not a requirement)
-        return ui.HTML(df.round(4).rename(columns=PAIRWISE_HEADS).to_html(
-            index=False, border=0, classes="table table-sm", na_rep=""))
+        return ui.HTML(pairwise_html(_pairwise_df(analysis())))
 
     @render.text
     def omni():

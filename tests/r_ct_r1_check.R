@@ -585,7 +585,7 @@ testServer(app, {
         grepl("Colour theme Cool replaced the paper style's sample colours \\(choose 'Paper style' to bring them back\\)\\.", output$paper_style_status) &&
         !grepl("3 of the style's", output$paper_style_status), output$paper_style_status)
   session$setInputs(palette_name = ""); session$flushReact()
-  chk("R2_N4_custom_hex_replaces_too", grepl("Colour theme \\(custom hex below\\) replaced", output$paper_style_status), output$paper_style_status)
+  chk("R2_N4_custom_hex_replaces_too", grepl("Your custom palette replaced", output$paper_style_status), output$paper_style_status)
   session$setInputs(palette_name = "cool"); session$flushReact(); session$setInputs(palette_name = "paper"); session$flushReact()
   chk("R2_N4_paper_choice_still_brings_style_back", identical(unname(style()$gcol[["T4"]]), "#000000") && identical(unname(style()$gcol[["lambda"]]), "#0072B2"))
 })

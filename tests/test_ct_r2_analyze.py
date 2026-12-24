@@ -434,8 +434,9 @@ def test_report_follows_center_and_error_bars_without_reanalyze(st, dialogs, tmp
     md = z.read("report_diameter_mm.md").decode()
     assert _md_section(md, "Figure") == st.fig_caption.text()
     paste = _md_section(md, "Paste-ready sentence").lstrip("> ").strip()
-    # the same sentence; the ZIP names the metric by its column (diameter_mm), the screen by its label
-    assert paste.split(" ", 1)[1] == rep.split("\n")[0].split("Diameter (mm) ", 1)[1]
+    # the same sentence; the ZIP names the metric by its column (diameter_mm), the screen by its label.
+    # L12 UXA-5: from the column the engine also writes the unit after each value
+    assert paste.split(" ", 1)[1].replace(" mm", "") == rep.split("\n")[0].split("Diameter (mm) ", 1)[1]
     st.center_sel.setCurrentIndex(st.center_sel.findData("median"))
     rep = st.report.toPlainText()
     assert "median" in rep.split("\n")[0] and "mean ±" not in rep.split("\n")[0]
