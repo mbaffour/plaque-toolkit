@@ -282,3 +282,59 @@ def test_the_first_screen_says_what_to_upload_and_what_comes_back(web):
     page = str(web.app_ui)
     assert web.INTRO in page and "up to 30 MB" in web.INTRO
     assert "Place key on figure" in page and "Plaque size" not in page.split(web.INTRO)[0]
+
+
+# ------------------------------------------------------------- the dish outline and its key entry
+DISH = {"center": (450.0, 450.0), "radius": 400.0}
+
+
+@pytest.mark.parametrize("rows", [BOTH, []])
+def test_the_dish_is_drawn_and_keyed_exactly_when_found(web, tmp_path, monkeypatch, rows):
+    from plaque_stats import legend_key
+    pgui = web._engine().pgui
+    written, real = [], pgui.write_figure
+    monkeypatch.setattr(pgui, "write_figure", lambda a, p: written.append(a) or real(a, p))
+    path, key = web._plate_figure(_plate(), _df(rows), 0.1, DISH, str(tmp_path))
+    img = written[0]
+    dish = [e for e in key["entries"] if e["label"] == web.DISH_NAME]
+    assert len(dish) == 1 and len(key["entries"]) == 1 + (2 if rows else 0)
+    assert dish[0]["colour"] == "#%02X%02X%02X" % web.DISH_RGB and dish[0]["linestyle"] == "--"
+    assert _has_colour(img, web.DISH_RGB)
+    on_circle = [tuple(img[int(round(450 + 400 * np.sin(a))), int(round(450 + 400 * np.cos(a)))])
+                 == web.DISH_RGB[::-1] for a in np.linspace(0, 2 * np.pi, 720, endpoint=False)]
+    assert 0.2 < np.mean(on_circle) < 0.9                          # dashed, on the dish rim
+    text = web._key_text(key)
+    assert "%s (%s, dashed line)" % (web.DISH_NAME, legend_key._colour_words(key["entries"])[-1]) in text
+    with open(os.path.splitext(path)[0] + "_legend_text.txt", encoding="utf-8") as fh:
+        assert fh.read() == text + "\n"
+    alone = cv2.imread(os.path.splitext(path)[0] + "_legend_key.png")
+    assert np.array_equal(alone, pgui.key_image(key, 300 * key["fontsize"] / 72.0))
+    web._figure_to_show(path, key, True)
+    figure = web._read_bgr(path)
+    patch = pgui.key_image_for(figure.shape, key)
+    x, y = pgui.key_origin(figure.shape, patch.shape)
+    assert np.array_equal(written[-1][y:y + patch.shape[0], x:x + patch.shape[1]], patch)
+
+    # no dish found: nothing drawn, no entry
+    written.clear()
+    _p, key = web._plate_figure(_plate(), _df(rows), 0.1, None, str(tmp_path))
+    assert not _has_colour(written[0], web.DISH_RGB)
+    assert web.DISH_NAME not in web._key_text(key)
+
+
+def test_the_dish_is_drawn_as_the_desktop_canvas_draws_it(web):
+    with open(os.path.join(ROOT, "app", "plaque_canvas.py"), encoding="utf-8") as fh:
+        body = fh.read().split("def _draw_plate(self):", 1)[1].split("def _dish_tag", 1)[0]
+    assert "QPen(QColor(%d, %d, %d), 1.4, Qt.DashLine)" % web.DISH_RGB in body
+    assert web.DISH_STYLE == "dashed"
+
+
+def test_the_dish_of_a_bundled_plate_is_keyed_and_matches_its_scale(web, tmp_path, monkeypatch):
+    plate = os.path.join(ROOT, "Test_plates", "large", "Plate_4.tif")
+    base = web._engine().detect_single(plate, plate_mm=90, small=True, legacy=True)
+    csv = str(tmp_path / "precise.csv")
+    _df([(900, 900, 40, "plaqseg")]).to_csv(csv, index=False)
+    fake_pipeline(monkeypatch, csv, mm_per_px=base["pxl_per_mm"])
+    summary, _df_, _fig = web._run_precise(plate, 90, True, str(tmp_path))
+    assert web.DISH_NAME in [e["label"] for e in summary["web_key"]["entries"]]
+    assert base["pxl_per_mm"] == pytest.approx(90 / (2 * base["plate"]["radius"]))

@@ -21,7 +21,7 @@ shiny run --launch-browser webapp/app.py
 ```
 Then upload a plate, set the dish diameter, and click **Measure**.
 
-The annotated plate has a legend key: download it (JPG or PNG), copy the legend text under it, or switch
+The annotated plate shows the detected dish (dashed circle: what the mm scale came from) and has a legend key: download it (JPG or PNG), copy the legend text under it, or switch
 on **Place key on figure**. Uploads are limited to 30 MB and 60 megapixels. The page has no Plaque size
 choice: it runs the Precise engine, whose detection is fixed.
 

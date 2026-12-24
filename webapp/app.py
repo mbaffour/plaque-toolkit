@@ -83,9 +83,16 @@ def _read_bgr(path):
     return bgr
 
 
+# The dish circle as the desktop Measure canvas draws it (app/plaque_canvas.py _draw_plate:
+# QColor(255, 165, 0), dashed). A test reads that line, so the two cannot drift apart.
+DISH_RGB, DISH_STYLE = (255, 165, 0), "dashed"
+DISH_NAME = "dish outline used for the mm scale"
+
+
 def _plate_figure(bgr, df, mm_per_px, plate, out_dir):
     """L12 legend-key rule: the annotated plate as the desktop app draws a Precise result, its
-    legend key, and the key files beside it. Plaque #n is row n of the CSV.
+    legend key, and the key files beside it. Plaque #n is row n of the CSV. A detected dish
+    (``plate``) is drawn and keyed too, so the visitor can check what the mm scale came from.
     Returns (figure_path, key); key is None when nothing was outlined."""
     eng = _engine()
     pgui = eng.pgui
@@ -94,6 +101,13 @@ def _plate_figure(bgr, df, mm_per_px, plate, out_dir):
     tagged = [dict(p) for p in plaques]              # the key reads the flags the figure drew
     pgui.tag_qc(tagged, bgr, mm_per_px, plate=plate)
     key = pgui.plate_key(tagged, precise=True)
+    if plate:
+        circle = {"kind": "circle", "center": plate["center"], "radius": plate["radius"]}
+        pgui.draw_outline(figure, circle, DISH_RGB, DISH_STYLE, pgui.figure_metrics(figure.shape)["line"])
+        dish = pgui.outline_key([(DISH_NAME, DISH_RGB, DISH_STYLE)], title="Outlines")
+        if key:                              # one key: the dish after the plaque classes
+            dish["entries"] = key["entries"] + dish["entries"]
+        key = dish
     path = pgui.write_figure(figure, os.path.join(out_dir, FIGURE_NAME))
     pgui.write_key_files_for(key, path)
     return path, key
