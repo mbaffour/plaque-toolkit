@@ -166,6 +166,56 @@ def _safe_float(v):
     return f if f == f else None
 
 
+# L12 ROB-F9: the two combined tables. A run sets the previous ones aside as stale_<name> before
+# it measures anything, so a killed or failed run leaves no table that looks like its result.
+COMBINED_FILES = ("per_plate.csv", "all_plaques.csv")
+
+
+def run_status(out_dir):
+    """Did the last Batch run into ``out_dir`` finish? True / False from the ``complete`` field of
+    its run_metadata.json; None when there is no record (no run, or one from an older version).
+    Anything that reads per_plate.csv, all_plaques.csv or the per-plate folders can ask this."""
+    import json
+    try:
+        with open(os.path.join(out_dir, "run_metadata.json"), encoding="utf-8") as fh:
+            done = json.load(fh).get("complete")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return done if isinstance(done, bool) else None
+
+
+def _write_csv_atomic(df, path):
+    """df.to_csv(path) through a temporary file, so ``path`` is either whole or absent."""
+    tmp = os.path.join(os.path.dirname(path), ".tmp_" + os.path.basename(path))
+    try:
+        df.to_csv(tmp, index=False)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _write_run_record(out_dir, engine, settings, images, extra):
+    """run_metadata.json through provenance.write_metadata, replaced in one step: it writes into a
+    staging folder that holds a copy of the current record (so earlier runs stay listed)."""
+    import shutil
+    import tempfile
+    import provenance
+    current = os.path.join(out_dir, "run_metadata.json")
+    try:
+        with tempfile.TemporaryDirectory(prefix=".tmp_run_", dir=out_dir) as staging:
+            if os.path.isfile(current):
+                shutil.copy(current, staging)
+            written = provenance.write_metadata(staging, "app/batch_measure.py", engine,
+                                                settings, images, extra)
+            if written:
+                os.replace(written, current)
+                return True
+    except Exception as exc:
+        print("  (could not write run_metadata.json: %s)" % exc)
+    return False
+
+
 def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=False,
                   out_dir=None, progress=None, crops=False, scale=None, key_on_figure=False):
     """Measure every image in ``folder`` and write combined CSVs.
@@ -257,6 +307,26 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     all_frames = []     # list of per-image plaque DataFrames -> all_plaques.csv
     errors = []         # list of {"image", "error"} for failures
     det_info = {}       # image -> dish provenance (CT-R1 detection D2-D4)
+
+    # ---- mark the folder "not finished" before anything is measured (L12 ROB-F9) ------- #
+    import uuid
+    import provenance
+    engine_label = provenance.engine_name(published=(mode == "published"),
+                                          sensitive=(mode == "sensitive"),
+                                          precise=(mode == "precise"))
+    settings = {"mode": mode, "plate_size_mm": plate_mm, "small": small_used,
+                "plaque_size": scale_used, "watershed": watershed_used, "crops": bool(crops),
+                "folder": folder, "key_on_figure": bool(key_on_figure)}
+    run_id = uuid.uuid4().hex[:12]
+    for leftover in COMBINED_FILES:
+        old = os.path.join(out_dir, leftover)
+        if os.path.exists(old):
+            os.replace(old, os.path.join(out_dir, "stale_" + leftover))
+    if not _write_run_record(out_dir, engine_label, settings, [],
+                             {"run_id": run_id, "complete": False}):
+        old = os.path.join(out_dir, "run_metadata.json")     # it must not speak for this run
+        if os.path.exists(old):
+            os.replace(old, os.path.join(out_dir, "stale_run_metadata.json"))
 
     for i, path in enumerate(images, start=1):
         name = os.path.splitext(os.path.basename(path))[0]
@@ -419,30 +489,24 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
             "IMAGE", "INDEX", "AREA_PXL", "DIAMETER_PXL", "AREA_MM2",
             "DIAMETER_MM", "MEAN_GRAY", "TURBIDITY_REL", "CIRCULARITY", "OVERLAP", "SOURCE", "QC_FLAG"])
 
-    summary_df.to_csv(os.path.join(out_dir, "per_plate.csv"), index=False)
-    all_df.to_csv(os.path.join(out_dir, "all_plaques.csv"), index=False)
+    _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
+    _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
 
     # Provenance sibling: which engine, settings and toolkit version made these
-    # CSVs (PT-9). Purely additive -- no measurement column changes.
-    try:
-        import provenance
-        provenance.write_metadata(
-            out_dir, "app/batch_measure.py",
-            provenance.engine_name(published=(mode == "published"),
-                                   sensitive=(mode == "sensitive"),
-                                   precise=(mode == "precise")),
-            {"mode": mode, "plate_size_mm": plate_mm, "small": small_used,
-             "plaque_size": scale_used,
-             "watershed": watershed_used, "crops": bool(crops), "folder": folder,
-             "key_on_figure": bool(key_on_figure)},
-            [dict({"file": r.get("image"), "n_plaques": r.get("n_plaques"),
-                   "mm_per_px": r.get("mm_per_px"), "axis_ratio": r.get("axis_ratio"),
-                   "tilt_flag": r.get("tilt_flag"), "error": r.get("error")},
-                  **det_info.get(r.get("image"), {}))
-             for r in plate_rows],
-            {"n_failed": len(errors)})
-    except Exception as exc:
-        print("  (could not write run_metadata.json: %s)" % exc)
+    # CSVs (PT-9). Purely additive -- no measurement column changes. Written LAST: its
+    # ``complete`` field is the marker that the files above are this run's (L12 ROB-F9).
+    _write_run_record(
+        out_dir, engine_label, settings,
+        [dict({"file": r.get("image"), "n_plaques": r.get("n_plaques"),
+               "mm_per_px": r.get("mm_per_px"), "axis_ratio": r.get("axis_ratio"),
+               "tilt_flag": r.get("tilt_flag"), "error": r.get("error")},
+              **det_info.get(r.get("image"), {}))
+         for r in plate_rows],
+        {"run_id": run_id, "complete": True, "n_failed": len(errors)})
+    for leftover in COMBINED_FILES + ("run_metadata.json",):
+        stale = os.path.join(out_dir, "stale_" + leftover)
+        if os.path.exists(stale):
+            os.remove(stale)
 
     return {
         "summary_df": summary_df,

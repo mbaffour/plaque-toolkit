@@ -1,5 +1,7 @@
 """Improvement loop 2026-12, lane "batch": the folder-batch module and the Fiji bundle."""
+import json
 import os
+import shutil
 import sys
 
 import cv2
@@ -10,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from app import fiji_export                              # noqa: E402
+from app import batch_measure, engine_api, fiji_export   # noqa: E402
 
 
 # =========================================================================== UX-U11: Fiji map key
@@ -59,3 +61,74 @@ def test_u11_no_plaques_no_key_and_no_stale_key(tmp_path):
     assert info["legend_key"] is None and info["legend_text"] is None
     assert not (tmp_path / "p1_map_legend_key.png").exists()
     assert not (tmp_path / "p1_map_legend_text.txt").exists()
+
+
+# =========================================================================== helpers
+SAMPLE = os.path.join(ROOT, "Test_plates", "small", "Plate_1.tif")
+
+
+def _folder(tmp_path, *names, source=SAMPLE):
+    d = tmp_path / "in"
+    d.mkdir(exist_ok=True)
+    img = cv2.imread(source)
+    for n in names:
+        if os.path.splitext(n)[1].lower() in (".tif", ".tiff"):
+            shutil.copy(source, d / n)
+        else:
+            assert cv2.imwrite(str(d / n), img)
+    return str(d)
+
+
+def _kill_at(prefix):
+    def progress(line):
+        if line.startswith(prefix):
+            raise KeyboardInterrupt
+    return progress
+
+
+# =========================================================================== ROB-F9: killed run
+def test_f9_a_killed_run_leaves_nothing_that_looks_complete(tmp_path):
+    folder, out = _folder(tmp_path, "p1.tif", "p2.tif"), str(tmp_path / "out")
+    batch_measure.batch_measure(folder, out_dir=out)
+    assert batch_measure.run_status(out) is True
+    old = open(os.path.join(out, "per_plate.csv"), "rb").read()
+
+    with pytest.raises(KeyboardInterrupt):
+        batch_measure.batch_measure(folder, out_dir=out, progress=_kill_at("2/"))
+    assert batch_measure.run_status(out) is False
+    assert not os.path.exists(os.path.join(out, "per_plate.csv"))
+    assert not os.path.exists(os.path.join(out, "all_plaques.csv"))
+    assert open(os.path.join(out, "stale_per_plate.csv"), "rb").read() == old
+
+    batch_measure.batch_measure(folder, out_dir=out)         # the next full run tidies up
+    assert batch_measure.run_status(out) is True
+    assert sorted(f for f in os.listdir(out) if not os.path.isdir(os.path.join(out, f))) == [
+        "all_plaques.csv", "per_plate.csv", "run_metadata.json"]
+    meta = json.load(open(os.path.join(out, "run_metadata.json")))
+    assert [m["complete"] for m in meta["previous_runs"]] == [False, True]   # one record per run
+
+
+def test_f9_a_failed_write_leaves_no_half_file(tmp_path, monkeypatch):
+    import pandas as pd
+    folder, out = _folder(tmp_path, "p1.tif"), str(tmp_path / "out")
+    real = pd.DataFrame.to_csv
+
+    def disk_full(self, path=None, *a, **k):
+        if "all_plaques" in str(path):
+            with open(path, "w") as fh:
+                fh.write("IMAGE,IND")
+            raise OSError(28, "No space left on device")
+        return real(self, path, *a, **k)
+
+    monkeypatch.setattr(pd.DataFrame, "to_csv", disk_full)
+    with pytest.raises(OSError):
+        batch_measure.batch_measure(folder, out_dir=out)
+    assert batch_measure.run_status(out) is False
+    assert not os.path.exists(os.path.join(out, "all_plaques.csv"))
+    assert not [f for f in os.listdir(out) if f.startswith(".tmp")]
+
+
+def test_f9_status_of_a_folder_without_a_marker_is_unknown(tmp_path):
+    assert batch_measure.run_status(str(tmp_path)) is None
+    (tmp_path / "run_metadata.json").write_text('{"tool": "app/batch_measure.py"}')
+    assert batch_measure.run_status(str(tmp_path)) is None
