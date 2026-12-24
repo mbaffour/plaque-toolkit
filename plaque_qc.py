@@ -261,11 +261,57 @@ def short_dish_reason(reason):
     return r or NO_DISH_REASON
 
 
+# L12 ROB-F3 / F16: an image with (almost) no grey range gives 0 plaques and no dish; say that,
+# not "make sure the whole dish is in the frame". Nothing is stretched: no pixel changes.
+EXPOSURE_BLACK = "the image is nearly black"
+EXPOSURE_WHITE = "the image is nearly white"
+EXPOSURE_FLAT = "the image has very little contrast"
+EXPOSURE_CAUSES = (EXPOSURE_BLACK, EXPOSURE_WHITE, EXPOSURE_FLAT)
+# 8-bit grey levels of the 0.1st / 99.9th percentile. The bundled plates run from 0-2 up to
+# 129-185 at the 99th, far from all three limits.
+BLACK_MAX, WHITE_MIN, FLAT_RANGE = 40, 215, 64
+
+
+def _exposure(image_bgr):
+    """(cause or None, low, high) of an 8-bit image (BGR or grey)."""
+    import cv2
+    import numpy as np
+    g = image_bgr if image_bgr.ndim == 2 else cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+    lo, hi = (int(v) for v in np.percentile(g, (0.1, 99.9)))
+    cause = (EXPOSURE_BLACK if hi < BLACK_MAX else EXPOSURE_WHITE if lo > WHITE_MIN
+             else EXPOSURE_FLAT if hi - lo < FLAT_RANGE else None)
+    return cause, lo, hi
+
+
+def exposure_cause(image_bgr):
+    """One of EXPOSURE_CAUSES, or None for an image with a usable grey range."""
+    return _exposure(image_bgr)[0]
+
+
+def exposure_warning(image_bgr):
+    """[warning] naming why an image cannot be measured reliably, else []."""
+    cause, lo, hi = _exposure(image_bgr)
+    if cause is None:
+        return []
+    levels = "grey levels %d to %d of 0-255" % (lo, hi)
+    fix = {EXPOSURE_BLACK: ("A 16-bit file holding 12- or 14-bit camera data reads like this: in "
+                            "Fiji use Image > Adjust > Brightness/Contrast > Auto, then Image > "
+                            "Type > 8-bit, and measure that copy; or photograph with more light."),
+           EXPOSURE_WHITE: "Photograph again with less exposure or less glare.",
+           EXPOSURE_FLAT: ("Photograph with more contrast between plaques and lawn, or stretch "
+                           "the levels of a copy before measuring.")}[cause]
+    return ["%s%s (%s): plaques may be missed and counts cannot be trusted. %s"
+            % (cause[0].upper(), cause[1:], levels, fix)]
+
+
 def no_dish_sentence(reason=None):
     """CT-R3 F8: the ONE no-dish sentence of the Measure flag line, the Batch Problem column and
     the Compare QC note: NO_DISH_WARNING with its reason said once, e.g. 'No dish found (no
     round contour larger than 100,000 px): sizes are in pixels only; make sure the whole dish
     is in the frame (or set the plate by hand in the app).'"""
+    if reason in EXPOSURE_CAUSES:       # L12: the cause is the picture, not the framing
+        return ("No dish found (%s): sizes are in pixels only; fix the image first (or set the "
+                "plate by hand in the app)." % reason)
     return NO_DISH_WARNING.replace("No dish found:", "No dish found (%s):" % short_dish_reason(reason), 1)
 
 
@@ -491,12 +537,16 @@ def dish_too_small(dish, image_shape):
     return 2.0 * d[2] < DISH_MIN_FRAC * min(int(image_shape[0]), int(image_shape[1]))
 
 
-def dish_plausibility(dish, image_shape):
+def dish_plausibility(dish, image_shape, image=None, scaled=False):
     """Plain-language warnings about the dish the calibration scales from, and about images
     too small to measure reliably (CT-R1 detection D4: F4, F9, F23). Never changes a number:
     the app shows them under the summary, the CLI prints them, both record them in
     run_metadata.json. ``dish`` is the app's plate dict, ``(cx, cy, r)`` in px, or None;
-    ``image_shape`` is (H, W[, C])."""
+    ``image_shape`` is (H, W[, C]).
+
+    Give the 8-bit ``image`` to have a nearly black / white / flat picture named first (L12
+    ROB-F3); it then stands for the no-dish advice. ``scaled``: a scale is known without a
+    dish (embedded in the file), so do not say "pixels only"."""
     H, W = int(image_shape[0]), int(image_shape[1])
     short = min(H, W)
     out = []
@@ -504,6 +554,12 @@ def dish_plausibility(dish, image_shape):
         out.append("The image is only %d px on its short side: plaques under ~30 px are not "
                    "detected and the dish may be missed. Use a higher-resolution photo." % short)
     d = _dish_tuple(dish)
+    bad = exposure_warning(image) if image is not None else []
+    out += bad
+    if d is None and bad:
+        if not scaled:
+            out[-1] += " No dish could be found, so sizes are in pixels only."
+        return out
     if d is None:
         # CT-R2 detection N7: a 3 % crop or a dark border lost the dish with no word at all
         # (Batch then wrote a median of 0.0 mm)

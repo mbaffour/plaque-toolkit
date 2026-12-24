@@ -88,17 +88,27 @@ def detect_single(path, plate_mm=None, small=False, watershed=False, published=F
     # CT-R1 detection D4: plain warnings about the dish / image size, for every engine
     # (informational only: no number changes). CT-R2: built AFTER the embedded-scale fallback,
     # so a cropped image that carries its own scale is not told "pixels only".
+    image_warnings = []
     try:
         import plaque_qc
-        dw = plaque_qc.dish_plausibility(plate, orig_bgr.shape)
+        image_warnings = plaque_qc.exposure_warning(orig_bgr)
+        dw = plaque_qc.dish_plausibility(plate, orig_bgr.shape, image=orig_bgr, scaled=embedded)
         if embedded:
             dw = [EMBEDDED_SCALE_NOTE if w == plaque_qc.NO_DISH_WARNING else w for w in dw]
+            if plate is None and EMBEDDED_SCALE_NOTE not in dw:
+                dw.append(EMBEDDED_SCALE_NOTE)
         info["dish_warnings"] = dw
+        if image_warnings and not plate:
+            # the Measure flag line and the Batch Problem column build their no-dish sentence
+            # from this reason (L12 ROB-F16)
+            info["dish_reason"] = plaque_qc.exposure_cause(orig_bgr)
     except Exception:                         # a warning must never break a detection
         pass
     # CT-R2: the plate's size warnings (large plaques outlined at the core, few sized, many
-    # tiny), from the ONE call every tab uses
-    info["plate_warnings"] = plate_warnings(plaques, ppm, orig_bgr=orig_bgr, plate=plate)
+    # tiny), from the ONE call every tab uses. L12: plus the warnings about the picture itself,
+    # so the Batch Notes column carries them too.
+    info["plate_warnings"] = image_warnings + plate_warnings(plaques, ppm, orig_bgr=orig_bgr,
+                                                             plate=plate)
     return {
         "display_rgb": display_rgb,
         # which engine produced this -- carried with the result so sizing/provenance

@@ -354,8 +354,14 @@ def overlay_key(green_df, red_df, other_df, plate_df):
     """The legend key of one overlay (plaque_stats/legend_key.py through plaque_gui's one
     outline-key builder), or None when nothing is outlined or matplotlib is missing."""
     try:
-        import plaque_gui
-        return plaque_gui.outline_key(overlay_classes(green_df, red_df, other_df, plate_df))
+        # legend_key directly, not plaque_gui: a default run loads no app module
+        from plaque_stats import legend_key
+        spec = overlay_classes(green_df, red_df, other_df, plate_df)
+        if not spec:
+            return None
+        entries = [legend_key.entry(name, "#%02X%02X%02X" % rgb, kind="line", linestyle="-",
+                                    linewidth=2.0) for name, rgb, _style in spec]
+        return legend_key.make_key(entries, title="Plaque outlines", fontsize=9.0, frameon=True)
     except Exception as exc:
         _no_key(exc)
         return None
@@ -371,8 +377,9 @@ def write_overlay_key(key, overlay_path):
     if key is None:
         return
     try:
-        import plaque_gui
-        plaque_gui.write_key_files_for(key, overlay_path)
+        from plaque_stats import legend_key
+        fmt = ext.lower().lstrip(".") or "png"
+        legend_key.write_key_files(key, base, formats=[fmt] + ([] if fmt == "png" else ["png"]))
     except Exception as exc:
         _no_key(exc)
 
@@ -990,7 +997,7 @@ def _process_one(image_path, plate_size, run_images, args):
                 _b = plate_df['ENCL_DIAMETER_PXL'].idxmax()
                 _c = plate_df.loc[_b, 'ENCL_CENTER']
                 _dd = (float(_c[0]), float(_c[1]), float(plate_df.loc[_b, 'ENCL_DIAMETER_PXL']) / 2.0)
-            _dish_warn = plaque_qc.dish_plausibility(_dd, image_size)
+            _dish_warn = plaque_qc.dish_plausibility(_dd, image_size, image=orig_image)
             for _w in _dish_warn:
                 print("  WARNING: " + _w)
             if _dd is None:
@@ -1106,7 +1113,8 @@ def _process_one(image_path, plate_size, run_images, args):
             except Exception as exc:
                 _no_key(exc)
         overlay_path = write_images(out_dir_path, output, binary_image, high_contrast, image_path)
-        write_overlay_key(key, overlay_path)
+        if overlay_path:                 # None when a harness replaces write_images
+            write_overlay_key(key, overlay_path)
 
         # format float values
         # green_df_copy['ENCL_DIAMETER_MM'] = green_df_copy['ENCL_DIAMETER_MM'].apply(lambda x: f"{x:.2f}")

@@ -112,3 +112,43 @@ def test_f2_16bit_tiff_with_orientation_is_not_white(tmp_path, orientation, turn
     want = high[:, ::-1] if turns == "lr" else high.T if turns == "t" else np.rot90(high, turns)
     got = pst.read_image_bgr(str(path))
     assert got.dtype == np.uint8 and np.array_equal(got[..., 0], want)
+
+
+# ------------------------------------------------------------------ ROB-F3 / F16 exposure
+def _sample_as(path, fn):
+    cv2.imwrite(str(path), fn(cv2.imread(SAMPLE)))
+    return str(path)
+
+
+def test_f3_12bit_in_16bit_is_named(tmp_path):
+    p = _sample_as(tmp_path / "dim.tif", lambda a: a.astype(np.uint16) * 16)     # 0..4080
+    r = _cli(["-i", p, "-p", "90", "-o", "o"], tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "WARNING: The image is nearly black (grey levels 0 to" in r.stdout
+    assert "No dish could be found, so sizes are in pixels only." in r.stdout
+    assert "whole dish is in the frame" not in r.stdout
+
+
+def test_f3_causes_and_bundled_plates_quiet():
+    import glob
+    import plaque_qc as q
+    img = np.full((700, 700), 10, np.uint8)
+    img[:350] = 250
+    assert q.exposure_cause(img) is None
+    assert q.exposure_cause(np.full((700, 700), 3, np.uint8)) == q.EXPOSURE_BLACK
+    assert q.exposure_cause(np.full((700, 700), 240, np.uint8)) == q.EXPOSURE_WHITE
+    assert q.exposure_cause(np.full((700, 700), 120, np.uint8)) == q.EXPOSURE_FLAT
+    for f in glob.glob(os.path.join(ROOT, "Test_plates", "*", "*.tif")) + [SAMPLE]:
+        assert q.exposure_cause(pst.read_image_bgr(f)) is None, f
+
+
+def test_f3_app_result_carries_the_cause(tmp_path):
+    from app import engine_api
+    import plaque_qc as q
+    p = _blank(tmp_path / "black.tif", 4)
+    d = engine_api.detect_single(p, plate_mm=90, scale="standard")
+    assert d["n_plaques"] == 0 and d["dish_reason"] == q.EXPOSURE_BLACK
+    assert d["plate_warnings"][0].startswith("The image is nearly black")
+    assert d["dish_warnings"][0].startswith("The image is nearly black")
+    s = q.no_dish_sentence(d["dish_reason"])
+    assert s.startswith("No dish found (the image is nearly black)") and "in the frame" not in s
