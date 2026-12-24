@@ -411,7 +411,8 @@ defaults…** puts everything back.
   difference.
 - **Figure size** (in the plot options below the figure): **Single column (85 mm)** or **Double column
   (174 mm)** sets width, height and the text and line sizes; your point size is kept and scaled with
-  them. The desktop app, the web app and the command line use the same preset table.
+  them. The desktop app, the web apps and the R app use the same preset table (the statistics
+  command line has no preset option; a script can pass `size_preset` to `run()`).
   The figure is drawn at its final size, so place it in the document **at 100 %**. Typing your own
   width or height returns the box to **Custom**; choosing **Custom** brings your own numbers back.
   With many samples the tab says when a single column is too narrow.

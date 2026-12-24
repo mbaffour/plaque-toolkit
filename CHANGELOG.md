@@ -19,6 +19,16 @@ and fixed one file-lane at a time, each fix with a regression test that fails on
 are merged. **Not done yet:** the turbidity tool's lane (QC of over-exposed blank / flat frames,
 dark-frame warning, orientation tags, exit codes) has not run; those findings are still open.
 
+**How this entry was checked.** After the fixes were merged, seven independent read-only
+verifiers (security, command lines, web and agreement, desktop, analysis and statistics,
+documentation, and a crash investigation) tested the build against this entry; what they found
+false here was corrected and what they found broken was fixed in a second round (marked "found
+by verification" below). Independently confirmed: default and `--published` outputs equal the
+frozen baseline; Measure, Batch and the command line write identical tables for the same plate
+and settings; 477 statistics recomputed with SciPy / statsmodels and the agreement statistics
+recomputed in R agree with the toolkit. Timings and file counts quoted below are the fixing
+lanes' own before / after measurements on one Mac unless a report is named.
+
 ### Numbers that change
 
 No measured value changes (no diameter, area, count, turbidity, titer or statistic).
@@ -47,10 +57,11 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 * **File names, only on a real collision.** Two photos with the same name and different
   extensions in one folder (`a.tif` + `a.png`, a camera's raw + JPEG pair) used to overwrite each
   other's results; they are now written as `a_tif` / `a_png` (size command line and Batch).
-* **New files beside outputs.** Every command-line overlay gets `out_<name>_legend_key.*` and
-  `out_<name>_legend_text.txt`; the Fiji bundle's map gets its key and text; Batch writes
+* **New files beside outputs.** Every overlay of the size command line
+  (`plaque_size_tool.py`) gets `out_<name>_legend_key.*` and `out_<name>_legend_text.txt`; the Fiji bundle's map gets its key and text; Batch writes
   `stale_*` copies of the previous combined tables until a run completes, and
-  `run_metadata.json` gains `complete`, `cancelled`, `skipped_files`. When a plate is measured
+  `run_metadata.json` gains `complete`, `cancelled`, `skipped_files`, `planned` (and Batch's
+  record now keeps `previous_runs`, as the size tool's does). When a plate is measured
   again, its earlier per-image files are renamed `stale_<file>` first and removed once the new
   ones are written, so a plate that fails no longer leaves an old CSV looking current.
 * **Watershed outlines are dash-dot.** Plaques recovered by the watershed split were drawn with
@@ -61,8 +72,9 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   four at a time (see Speed), so plates finish out of order: the status reads "k of N plates
   done (latest: ...)", and a script reading `progress` lines sees names out of order.
 * **CSV text cells.** A sample or plate name starting with `=`, `+`, `-` or `@` is written with
-  a leading apostrophe in the statistics CSVs, `summary.csv` and the compiled Excel workbook, so
-  a spreadsheet cannot run it as a formula (`+phage` -> `'+phage`). Numbers are untouched.
+  a leading apostrophe in the statistics CSVs and `summary.csv`, so a spreadsheet cannot run it
+  as a formula (`+phage` -> `'+phage`); in the compiled Excel workbook the cell is stored as
+  text (it shows `+phage`, with no apostrophe character). Numbers are untouched.
   The same holds for the Analyze tab's saved study and tables, the Batch tables and the label
   store's catalog; the desktop readers (Load study, Add CSV(s), Import & assign, the label
   store) remove the mark again, so the name you see in the app is the name you typed. Other
@@ -119,9 +131,10 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   dish found"); it is read correctly now.
 * New plate warnings, shown in the app's flag line, Batch notes and on the command line: the
   image is nearly black / white / flat (for example 12-bit data in a 16-bit file), the dish is
-  outside the pixel size the detector was tuned for (under 600 or over 2500 px across), the mm
-  scale was taken from the image file (which value, and a warning when it implies an implausible
-  photo or X and Y differ).
+  outside the pixel size the detector was tuned for (under 600 or over 2500 px across). The
+  app and Batch (not the size command line, which does not read a scale from the file) also
+  say when the mm scale was taken from the image file (which value, and a warning when it
+  implies an implausible photo or X and Y differ).
 * `--check-small` (size command line) says when the Small pass finds at least twice as many
   plaques as Standard and 10 or more extra.
 * **A plate with zero plaques crashed `summarize_plates.py`, `compile_excel.py` and
@@ -166,7 +179,8 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   `-small` 64.8 -> 56.2, app Auto 111.4 -> 100.2; default and Published unchanged within
   noise). 246 outputs compared byte for byte, plus the frozen baseline.
 * **Plaque brightness in the app** is computed on each plaque's bounding box instead of a
-  full-image mask (727 plaques: 1.39 s -> 0.01 s; values identical).
+  full-image mask (about a hundred times faster on a 727-plaque plate; the speed review
+  measured 3.03 s -> 0.09 s for its version of the change; values identical).
 * **Analyze** runs the statistics, and "Export everything (ZIP)" the statistics, figures and
   files, off the UI thread; the ZIP draws the figure once and reuses the statistics on screen
   (shipped example, CPU: 9.3 s -> 6.4 s, one measurement each).
@@ -233,6 +247,8 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   of 660 MB); a result that arrives late for a replaced photo is dropped. Batch, Compare and
   the Fiji dialogs were checked and keep nothing per run. A table's right-click menu is
   released after use.
+* **Two buttons did nothing when clicked** (since November; found by verification): "Save
+  paired CSV..." on Fiji agreement and "Save results (CSV)..." on Validate. Both save again.
 * "Save results" and "Export all" that fail say what happened in one sentence (with "Show
   Details...") and offer another folder; a photo folder that cannot be written is asked about
   before anything is written, as in Batch. Measure, Batch and Compare each show their own
@@ -281,7 +297,8 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   sidebar scrolls on its own, no server path is shown.
 * "Figure size" presets (85 mm single column, 174 mm double column, Custom) in the Python web
   app and R, with text of at least 6 pt and a legend key in the same font; a preset records
-  `size_scale` in `run_config.json`. The width control now goes down to 3 in.
+  `size_scale` in `run_config_<metric>.json` (Python; the R app writes no run record). The
+  width control now goes down to 3 in.
 * The pip-installed statistics app serves its Interactive guide (only that file).
 
 ### Security and packaging
