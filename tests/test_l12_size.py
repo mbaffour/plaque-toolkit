@@ -98,3 +98,17 @@ def test_f18_without_matplotlib_one_note_and_measure(tmp_path):
     assert r.returncode == 0, r.stderr
     assert r.stdout.count("NOTE: no legend key was written") == 1
     assert (tmp_path / "o" / "data-green-b.csv").is_file()
+
+
+# ------------------------------------------------------------------ ROB-F2 16-bit + orientation
+@pytest.mark.parametrize("orientation,turns", [(None, 0), (2, "lr"), (3, 2), (5, "t"), (6, -1), (8, 1)])
+def test_f2_16bit_tiff_with_orientation_is_not_white(tmp_path, orientation, turns):
+    from PIL import Image
+    rng = np.random.default_rng(2)
+    grey = rng.integers(0, 65536, (60, 90)).astype(np.uint16)
+    path = tmp_path / "g16.tif"
+    Image.fromarray(grey).save(path, tiffinfo={274: orientation} if orientation else {})
+    high = (grey >> 8).astype(np.uint8)
+    want = high[:, ::-1] if turns == "lr" else high.T if turns == "t" else np.rot90(high, turns)
+    got = pst.read_image_bgr(str(path))
+    assert got.dtype == np.uint8 and np.array_equal(got[..., 0], want)

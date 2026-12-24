@@ -41,8 +41,44 @@ def read_image_bgr(path):
     img = cv2.imread(path)
     if img is not None:
         return _ensure_bgr(img)
-    im = ImageOps.exif_transpose(Image.open(path).convert('RGB'))
+    img = _read_tiff_orientation_by_hand(path)
+    if img is not None:
+        return img
+    im = Image.open(path)
+    if im.mode.startswith('I;16'):
+        # L12 ROB-F2: convert('RGB') clips 16-bit values at 255 (an all-white image); keep
+        # the high byte, as cv2.imread does for 16-bit files
+        im = Image.fromarray((np.asarray(im).astype(np.uint16) >> 8).astype(np.uint8))
+    im = ImageOps.exif_transpose(im.convert('RGB'))
     return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
+
+
+# TIFF / EXIF orientation value -> the turn that makes the stored pixels upright
+_ORIENT = {2: np.fliplr, 3: lambda a: np.rot90(a, 2), 4: np.flipud,
+           5: lambda a: a.swapaxes(0, 1), 6: lambda a: np.rot90(a, -1),
+           7: lambda a: np.rot90(a, 2).swapaxes(0, 1), 8: lambda a: np.rot90(a, 1)}
+
+
+def _read_tiff_orientation_by_hand(path):
+    """L12 ROB-F2: a TIFF with an orientation tag that cv2.imread refuses (16-bit greyscale).
+    Pillow is no substitute: it clips the values and scrambles the quarter turns. So decode the
+    file with the tag set to 1 and turn the pixels here. None when this is not such a file."""
+    with open(path, 'rb') as fh:
+        data = bytearray(fh.read())
+    order = {b'II': 'little', b'MM': 'big'}.get(bytes(data[:2]))
+    if order is None or int.from_bytes(data[2:4], order) != 42:
+        return None
+    ifd = int.from_bytes(data[4:8], order)
+    for i in range(int.from_bytes(data[ifd:ifd + 2], order)):
+        entry = ifd + 2 + 12 * i
+        if int.from_bytes(data[entry:entry + 2], order) == 274:
+            turn = int.from_bytes(data[entry + 8:entry + 10], order)
+            data[entry + 8:entry + 10] = (1).to_bytes(2, order)
+            img = cv2.imdecode(np.frombuffer(bytes(data), np.uint8), cv2.IMREAD_COLOR)
+            if img is None:
+                return None
+            return np.ascontiguousarray(_ORIENT.get(turn, lambda a: a)(img))
+    return None
 
 
 try:                                    # one source of truth: repo-root _version.py
