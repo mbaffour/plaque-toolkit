@@ -19,15 +19,17 @@ and fixed one file-lane at a time, each fix with a regression test that fails on
 are merged. **Not done yet:** the turbidity tool's lane (QC of over-exposed blank / flat frames,
 dark-frame warning, orientation tags, exit codes) has not run; those findings are still open.
 
-**How this entry was checked.** After the fixes were merged, seven independent read-only
+**How this entry was checked.** After the first fixes were merged, seven independent read-only
 verifiers (security, command lines, web and agreement, desktop, analysis and statistics,
-documentation, and a crash investigation) tested the build against this entry; what they found
-false here was corrected and what they found broken was fixed in a second round (marked "found
-by verification" below). Independently confirmed: default and `--published` outputs equal the
-frozen baseline; Measure, Batch and the command line write identical tables for the same plate
-and settings; 477 statistics recomputed with SciPy / statsmodels and the agreement statistics
-recomputed in R agree with the toolkit. Timings and file counts quoted below are the fixing
-lanes' own before / after measurements on one Mac unless a report is named.
+documentation, and a crash investigation) tested the build against this entry. Sentences they
+found false here were corrected. Faults they found are fixed where this entry says "found by
+verification"; the ones left open are under "Known issues" at the end. Confirmed by a
+verifier's own run: default and `--published` outputs equal the frozen baseline (documentation
+verifier); Measure and Batch write byte-identical tables, overlays and keys for the same plate
+and settings, and the app's Published equals `--published` (desktop verifier); 477 statistics
+recomputed with SciPy / statsmodels (analysis verifier) and the agreement statistics recomputed
+in R (web verifier) agree with the toolkit. Timings and file counts quoted below are the
+fixing lanes' own before / after measurements on one Mac.
 
 ### Numbers that change
 
@@ -179,8 +181,9 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   `-small` 64.8 -> 56.2, app Auto 111.4 -> 100.2; default and Published unchanged within
   noise). 246 outputs compared byte for byte, plus the frozen baseline.
 * **Plaque brightness in the app** is computed on each plaque's bounding box instead of a
-  full-image mask (about a hundred times faster on a 727-plaque plate; the speed review
-  measured 3.03 s -> 0.09 s for its version of the change; values identical).
+  full-image mask (727 plaques: 1.39 s -> 0.01 s of processor time in the fixing lane's
+  measurement, the sum of the values identical to the last digit; the speed review's earlier
+  prototype measured 3.03 s -> 0.09 s).
 * **Analyze** runs the statistics, and "Export everything (ZIP)" the statistics, figures and
   files, off the UI thread; the ZIP draws the figure once and reuses the statistics on screen
   (shipped example, CPU: 9.3 s -> 6.4 s, one measurement each).
