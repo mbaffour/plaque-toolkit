@@ -1,0 +1,157 @@
+"""L12 lane "stats2": speed with identical outputs (SP-2, SP-5, SP-6), the installed app's guide
+(DOC-D13) and the journal figure-size presets (UXA-2)."""
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATS = os.path.join(ROOT, "plaque_stats")
+sys.path.insert(0, STATS)
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+import app_py as A  # noqa: E402
+import plaque_stats as ps  # noqa: E402
+
+EXAMPLE = os.path.join(STATS, "example_data_wide.csv")
+
+
+def _frame(seed=1, groups=("A", "B", "C"), plates=4, host=False):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for i, g in enumerate(groups):
+        for h in (("K12", "B") if host else (None,)):
+            for p in range(plates):
+                for _ in range(6):
+                    r = {"group": g, "replicate": "p%d" % p,
+                         "diameter_mm": round(float(rng.normal(2 + .2 * i, .25)), 3),
+                         "area_mm2": round(float(rng.normal(3 + .3 * i, .4)), 3)}
+                    if h:
+                        r["host"] = h
+                    rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def _sel(df, **kw):
+    d = A.picker_defaults(df)
+    s = dict(group=d["group"], value=d["value"], replicate=d["replicate"], subgroup=A.NONE,
+             control=None, order=A.group_levels(df, d["group"]), compare="all", unit="auto",
+             parametric="auto", equal_var="auto", center="mean", error="auto", violin_fill="auto",
+             brackets="auto", palette_name="", palette_custom="", show_points=True, show_n=True,
+             show_value=True, frame=False, log_y=False, log_drop=False, title="", ylabel="",
+             width=8.0, height=5.2, place_key=True)
+    s.update(kw)
+    return s
+
+
+def _count(monkeypatch, name):
+    calls = []
+    real = getattr(ps, name)
+
+    def counted(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+    counted.__name__ = name
+    monkeypatch.setattr(ps, name, counted)
+    return calls
+
+
+def _plain(a):
+    """An analysis as comparable text."""
+    return repr({k: (v.to_dict("split") if isinstance(v, pd.DataFrame) else
+                     (getattr(v, "name", None), sorted(v.items())) if k == "posthoc" else v)
+                 for k, v in a.items()})
+
+
+# ------------------------------------------------------------------------- SP-2
+COSMETIC = [dict(title="A title"), dict(ylabel="Size"), dict(show_points=False), dict(show_n=False),
+            dict(show_value=False), dict(frame=True), dict(width=12.0), dict(height=7.0),
+            dict(place_key=False), dict(violin_fill="group"), dict(palette_name="tab10"),
+            dict(palette_custom="#112233,#445566,#778899"), dict(brackets="letters"), dict(log_y=True),
+            dict(center="median"), dict(error="sd")]
+STATISTICAL = [dict(unit="plaque"), dict(parametric="nonparametric"), dict(equal_var="no"),
+               dict(compare="B"), dict(detect=0.3), dict(value="area_mm2"), dict(order=["C", "B", "A"]),
+               dict(order=["A", "B"])]
+
+
+def test_sp2_cosmetic_inputs_reuse_the_statistics_and_give_the_uncached_analysis(monkeypatch):
+    calls = _count(monkeypatch, "run_stats")
+    df, cache = _frame(), {}
+    A.compute(df, _sel(df), None, cache)
+    assert len(calls) == 1
+    for change in COSMETIC:
+        cached = A.compute(df, _sel(df, **change), None, cache)
+        assert len(calls) == 1, change
+        fresh = A.compute(df, _sel(df, **change))
+        assert _plain(cached) == _plain(fresh), change
+        del calls[1:]
+
+
+@pytest.mark.parametrize("change", STATISTICAL, ids=lambda c: "%s-%s" % next(iter(c.items())))
+def test_sp2_every_statistical_input_computes_again_exactly_once(monkeypatch, change):
+    calls = _count(monkeypatch, "run_stats")
+    df, cache = _frame(), {}
+    A.compute(df, _sel(df), None, cache)
+    a = A.compute(df, _sel(df, **change), None, cache)
+    assert len(calls) == 2
+    A.compute(df, _sel(df, title="x", **change), None, cache)
+    assert len(calls) == 2
+    assert _plain(a) == _plain(A.compute(df, _sel(df, **change)))
+
+
+def test_sp2_changed_data_computes_again(monkeypatch):
+    calls = _count(monkeypatch, "run_stats")
+    df, cache = _frame(), {}
+    A.compute(df, _sel(df), None, cache)
+    one_cell = df.copy()
+    one_cell.loc[5, "diameter_mm"] += 0.001
+    a = A.compute(one_cell, _sel(one_cell), None, cache)
+    assert len(calls) == 2
+    assert _plain(a) == _plain(A.compute(one_cell, _sel(one_cell)))
+    del calls[2:]
+    other_plate = one_cell.copy()
+    other_plate.loc[5, "replicate"] = "p1"               # same numbers, another plate
+    A.compute(other_plate, _sel(other_plate), None, cache)
+    assert len(calls) == 3
+
+
+def test_sp2_a_log_axis_hiding_values_keeps_the_statistics(monkeypatch):
+    calls = _count(monkeypatch, "run_stats")
+    df, cache = _frame(), {}
+    df.loc[0, "diameter_mm"] = 0.0
+    a = A.compute(df, _sel(df), None, cache)
+    b = A.compute(df, _sel(df, log_y=True, log_drop=True), None, cache)
+    assert len(calls) == 1 and b["omni"]["p"] == a["omni"]["p"] and b["notes"] != a["notes"]
+
+
+def test_sp2_a_caller_cannot_change_the_cached_result():
+    df, cache = _frame(), {}
+    a = A.compute(df, _sel(df), None, cache)
+    name, p = a["posthoc"].name, a["omni"]["p"]
+    assert name                                          # the key's text starter reads it
+    a["omni"]["p"] = 0.5; a["omni"]["warnings"].append("junk"); a["posthoc"].clear()
+    b = A.compute(df, _sel(df), None, cache)
+    assert b["omni"]["p"] == p and "junk" not in b["warnings"] and len(b["posthoc"]) == 3
+    assert b["posthoc"].name == name
+    b["omni"]["pairwise"][0]["p_adj"] = -1
+    assert A.compute(df, _sel(df), None, cache)["omni"]["pairwise"][0]["p_adj"] != -1
+
+
+def test_sp2_grouped_mode(monkeypatch):
+    calls = _count(monkeypatch, "grouped_stats")
+    df, cache = _frame(host=True), {}
+    base = dict(subgroup="host", control="K12")
+    A.compute(df, _sel(df, **base), None, cache)
+    b = A.compute(df, _sel(df, title="t", width=11.0, **base), None, cache)
+    assert len(calls) == 1
+    assert _plain(b) == _plain(A.compute(df, _sel(df, title="t", width=11.0, **base)))
+    del calls[1:]
+    for n, change in enumerate((dict(control="B"), dict(unit="plaque"), dict(parametric="nonparametric"),
+                                dict(order=["B", "A"]), dict(value="area_mm2")), start=2):
+        A.compute(df, _sel(df, **dict(base, **change)), None, cache)
+        assert len(calls) == n, change

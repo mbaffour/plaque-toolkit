@@ -11,6 +11,7 @@
 #   WIDE: group,replicate,diameter_mm,area_mm2,turbidity   |   LONG: group,replicate,metric,value
 # ---------------------------------------------------------------------------------------------
 import base64
+import copy
 import io
 import json
 import os
@@ -435,10 +436,29 @@ def in_app_words(a, sel):
     return a
 
 
-def compute(df, sel, info=None):
+def engine_stats(cache, fn, d, *args, **kw):
+    """L12 SP-2: ``fn(d, *args, **kw)`` -- ps.run_stats or ps.grouped_stats -- computed once and
+    reused while nothing it reads has changed, so a title, a toggle or a size only redraws.
+    The key IS the call: the frame the engine is handed (columns, index, dtypes and every value) and
+    every argument; both functions read nothing else that can change (their other names are module
+    constants), and their random draws are seeded. One entry per `cache` (a session's dict); what is
+    stored and what is returned are deep copies, so no caller can change a later result."""
+    if cache is None:
+        return fn(d, *args, **kw)
+    call = (fn.__name__, args, kw)
+    hit = cache.get("last")
+    if hit and hit[0] == call and list(hit[1].columns) == list(d.columns) and hit[1].equals(d):
+        return copy.deepcopy(hit[2])
+    out = fn(d, *args, **kw)
+    cache["last"] = (copy.deepcopy(call), d.copy(), copy.deepcopy(out))
+    return out
+
+
+def compute(df, sel, info=None, cache=None):
     """The whole analysis of the current inputs (CT-R1 F1-F3, F5, F8, F10, F11, F13, F25 and the
     new Variances / Compare to / Letters / log-y options). Returns a plain dict; every refusal is
-    a StatsError (or Stale while the pickers catch up)."""
+    a StatsError (or Stale while the pickers catch up). `cache` (a dict) keeps the statistics of
+    the last call, see engine_stats()."""
     check_selection(df, sel)
     lay = layout_of(df)
     rep = replicate_arg(sel["replicate"])
@@ -498,8 +518,8 @@ def compute(df, sel, info=None):
                 parse_note=(info or {}).get("note", ""), layout="LONG" if lay["long"] else "WIDE",
                 rows_read=rows_read)
     if grouped:
-        summ, comp, unit, ginfo = ps.grouped_stats(d, order, sub_order, control, sel["parametric"],
-                                                    unit=sel["unit"], return_info=True)
+        summ, comp, unit, ginfo = engine_stats(cache, ps.grouped_stats, d, order, sub_order, control,
+                                               sel["parametric"], unit=sel["unit"], return_info=True)
         have_rep = unit == "replicate"
         base.update(mode="grouped", group_order=order, sub_order=sub_order, control=control,
                     summ=summ, comp=comp, unit=unit, have_rep=have_rep,
@@ -507,8 +527,8 @@ def compute(df, sel, info=None):
                     sentence=ps.paste_sentence(metric, comp=comp, unit=unit, control=control, opts=opts),
                     fig_sentence=ps.figure_sentence(o, have_rep, list(summ["n_units"]), grouped=True))
         return in_app_words(base, sel)
-    omni, posthoc, unit, have_rep = ps.run_stats(
-        d, order, sel["unit"], sel["parametric"], equal_var=sel["equal_var"],
+    omni, posthoc, unit, have_rep = engine_stats(
+        cache, ps.run_stats, d, order, sel["unit"], sel["parametric"], equal_var=sel["equal_var"],
         posthoc=opts["posthoc"], control=opts["control"], detect=opts.get("detect"))
     summ = ps.group_summary(d, order, unit=unit)
     centers = ps.center_table(d, order, o)
@@ -938,6 +958,7 @@ def server(input, output, session):
     source = reactive.value((None, None))  # (file name, bytes) for the ZIP
     compare_note = reactive.value("")     # CT-R2 N14: "Compare to" fell back to all pairs
     seen = {}                             # the frame the value picker last started from
+    stats_cache = {}                      # L12 SP-2: this session's last statistics result
 
     def _set_data(df, inf, name, data):
         raw.set(df); info.set(inf); source.set((name, data)); load_error.set(""); compare_note.set("")
@@ -1114,7 +1135,7 @@ def server(input, output, session):
             return {"wait": True}
         sel = _sel()
         try:
-            return {"ok": compute(df, sel, info.get()), "sel": sel}
+            return {"ok": compute(df, sel, info.get(), stats_cache), "sel": sel}
         except Stale:
             return {"wait": True}
         except SilentException:
