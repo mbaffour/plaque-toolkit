@@ -567,7 +567,10 @@ def test_f15_failed_open_keeps_the_image_on_screen(window, qtbot, dialogs, tmp_p
     tab.open_btn.click()
     qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
     assert tab.image_path == a and tab.editor is ed
-    assert [d[0] for d in dialogs.seen if d[0] == "critical"]
+    # L12 UX-U10: one plain sentence, the traceback behind "Show Details..."
+    box = [b for b in tab.findChildren(QMessageBox) if b.isVisible()]
+    assert len(box) == 1 and box[0].text().startswith("bad.tif could not be opened")
+    box[0].close()
     # Save writes A's results into A's folder
     tab.save()
     assert os.path.exists(os.path.join(os.path.dirname(a), "out", "data-green-neutral_plate.csv"))
@@ -679,7 +682,7 @@ def test_f24_qc_flag_is_explained_tinted_and_shown_second(window, qtbot, dialogs
                                 "MEAN_GRAY", "TURBIDITY_REL", "CIRCULARITY", "OVERLAP", "SOURCE",
                                 "QC_FLAG"]                     # CSV order unchanged
     qc = list(df.columns).index("QC_FLAG")
-    assert tab.table.horizontalHeader().visualIndex(qc) == 1  # shown second on screen
+    assert tab.table.horizontalHeader().visualIndex(qc) == 2  # after the number and the diameter (L12 UX-U9)
     tip = tab.model.headerData(qc, Qt.Horizontal, Qt.ToolTipRole)
     for word in ("EDGE", "LARGE?", "MERGED?", "TINY", "OVERLAP", "LOW_CONF"):
         assert word in tip

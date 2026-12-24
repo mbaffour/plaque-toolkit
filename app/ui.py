@@ -21,10 +21,11 @@ from PySide6.QtWidgets import (
     QFrame, QProgressBar, QStyle, QMenu, QAbstractItemView, QPlainTextEdit,
     QDialog, QTextBrowser, QLayout, QSizePolicy, QToolButton)
 
-from app import __version__, engine_api, style, batch_measure, validate
+from app import (__version__, engine_api, style, batch_key, batch_measure, messages,
+                 validate)
 from app.study_tab import StudyTab
 from app.workers import Worker
-from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView
+from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView, DishSpinBox
 from app.plaque_canvas import PlaqueCanvas
 
 IMG_FILTER = "Images (*.tif *.tiff *.jpg *.jpeg *.png *.heic *.heif)"
@@ -121,7 +122,8 @@ class _FitVBox(QVBoxLayout):
 MODES = [
     ("Published (validated)", "published",
      "The peer-reviewed Trofimova & Jaschke (2021) algorithm, unchanged. "
-     "Cite this mode for published results.  (~a few seconds)"),
+     "Cite this mode for published results. As in the published tool, each diameter is worked out "
+     "from the area rounded to 2 decimals.  (~a few seconds)"),
     ("Current (corrected)", "current",
      "The maintained engine with bug-fixes and improved dish/calibration handling. "
      "Recommended default for routine measuring.  (~a few seconds)"),
@@ -284,9 +286,22 @@ def _clear_status_on_hide(widget):
 
 
 # --------------------------------------------------------------------------- #
+def _flag_head(text):
+    """The short form of a plate message for the one-line warning (L12 UX-U7): its first
+    statement, without the figures in brackets. The full sentence is one click away."""
+    import re
+    t = re.sub(r"\s*\([^()]*\)", "", text)
+    return re.split(r";\s|\.\s|\s—\s", t, maxsplit=1)[0].rstrip(".") + "."
+
+
 class MeasureTab(QWidget):
     _SEL_HINT = ("Tip: click a plaque on the image to highlight its row here (and vice-versa). "
                  "Select rows and press Ctrl+C to copy them for Excel.")
+    _DROP_TEXT = ("🧫\n\n"
+                  "Drag a plaque photo here\n"
+                  "— or click  “Open image…”  above —\n\n"
+                  "TIFF · JPEG · PNG · iPhone HEIC\n\n"
+                  "Then set your dish size and pick an engine. Numbering runs 1→N from the top.")
 
     def __init__(self, pool):
         super().__init__()
@@ -296,6 +311,7 @@ class MeasureTab(QWidget):
         self.editor = None
         self.busy = False
         self._syncing = False          # guards the two-way canvas<->table selection link
+        self._fitted = None            # the (editor, calibrated) the table columns were sized for
         self.setAcceptDrops(True)
         # rotating, on-brand progress messages while a detection runs
         self._busy_timer = QTimer(self); self._busy_timer.setInterval(2200)
@@ -303,7 +319,7 @@ class MeasureTab(QWidget):
         self._busy_msgs = []; self._busy_i = 0
 
         # ---- parameters row ------------------------------------------------ #
-        self.plate = QDoubleSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
+        self.plate = DishSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
         self.plate.setSuffix(" mm"); self.plate.setDecimals(1)
         self.plate.setToolTip("Diameter of the Petri dish, in millimetres. Used to convert "
                               "pixels to mm via the detected dish. Set to 0 to report pixels only.\n"
@@ -395,8 +411,15 @@ class MeasureTab(QWidget):
         self.save_btn.setIcon(_icon(QStyle.SP_DialogSaveButton))
         self.save_btn.clicked.connect(self.save)
         self.save_btn.setEnabled(False)
-        self.save_btn.setToolTip("Write the measurement table, overlay and turbidity to an 'out' "
-                                 "folder next to the image (Ctrl+S).")
+        # L12 UX-U13: the two save buttons write two different sets of files; say which
+        self.save_btn.setToolTip(
+            "Save the results to an 'out' folder next to the image (Ctrl+S), in the same layout as "
+            "Batch: data-green-<name>.csv (sizes, gray, turbidity, QC flag and its reason), "
+            "out_<name> (the annotated image) and its legend key.\n"
+            "“Export all” writes a second set there and opens the folder: data_<name>.csv (the table "
+            "on the right, with roundness and overlap) and figure_<name>.png.\n"
+            "Each replaces its own files from an earlier save; run_metadata.json describes "
+            "whichever was used last.")
 
         params_box = QGroupBox("Parameters")
         # FlowLayout so the toolbar WRAPS onto more rows on narrow windows instead of overflowing
@@ -452,6 +475,7 @@ class MeasureTab(QWidget):
         self.stale_label.setStyleSheet(f"font-weight:700; color:{style.LIGHT['warn']};")
         strip = QHBoxLayout(); strip.setContentsMargins(2, 0, 2, 0)
         strip.addWidget(self.mode_help, 1)
+        strip.addWidget(self.plate.hint)           # L12 ROB-F7: refused or unusual Dish entry
         strip.addWidget(self.stale_label)
         strip.addWidget(self.busy_label); strip.addWidget(self.progress)
 
@@ -465,12 +489,7 @@ class MeasureTab(QWidget):
         self.img_info.setStyleSheet("font-family:Consolas,monospace;font-size:12px;color:#33413c;"
                                     "background:#eef4f1;border:1px solid #d7e2dc;border-radius:7px;padding:4px 9px;")
         self.canvas_layout.addWidget(self.img_info)
-        self.placeholder = QLabel(
-            "🧫\n\n"
-            "Drag a plaque photo here\n"
-            "— or click  “Open image…”  above —\n\n"
-            "TIFF · JPEG · PNG · iPhone HEIC\n\n"
-            "Then set your dish size and pick an engine. Numbering runs 1→N from the top.")
+        self.placeholder = QLabel(self._DROP_TEXT)
         self.placeholder.setObjectName("Placeholder")
         self.placeholder.setAlignment(Qt.AlignCenter)
         self.placeholder.setWordWrap(True)   # don't force the canvas panel wide on a small screen
@@ -548,6 +567,10 @@ class MeasureTab(QWidget):
         self._split = split
         split.splitterMoved.connect(lambda *_a: self._sync_min_height())
 
+        # L12 SEC-S14: labels that show a file name never treat it as rich text
+        for lab in (self.img_info, self.placeholder, self.params_summary, self.busy_label,
+                    self.sel_readout):
+            lab.setTextFormat(Qt.PlainText)
         self._apply_a11y()
         for sig in (self.mode.currentIndexChanged, self.scale_box.currentIndexChanged,
                     self.plate.valueChanged, self.watershed.stateChanged):
@@ -673,12 +696,13 @@ class MeasureTab(QWidget):
             unit = "mm" if "(mm)" in self._metric_caps["median"].text() else "px"
             res = "%s plaques · median %s %s" % (self._metrics["count"].text(),
                                                  self._metrics["median"].text(), unit)
-            if self.flag_label.text() and not self.flag_label.isHidden():
+            if self.flag_label.text():
                 res += " ⚠"
                 flag = self.flag_label.text()
             parts.insert(0, res)
         self._params_summary_full = " · ".join(x for x in parts if x)
-        self.params_summary.setToolTip(self._params_summary_full + (("\n\n" + flag) if flag else ""))
+        self.params_summary.setToolTip(messages.plain(
+            self._params_summary_full + (("\n\n" + flag) if flag else "")))
         if hasattr(self, "results_toggle"):
             self.results_toggle.setToolTip((flag + "\n\n" if flag else "") +
                                            "Show or hide the results column (the summary numbers "
@@ -781,13 +805,55 @@ class MeasureTab(QWidget):
         metric(1, "median", "MEDIAN Ø (mm)")
         metric(2, "mean", "MEAN Ø (mm)")
         metric(3, "cal", "CALIBRATION")
-        self.flag_label = QLabel("")
+        # L12 UX-U7: ONE short line, the most important message first; the button opens the rest
+        # (every message as a full sentence). It was up to six lines of bold orange.
+        self.flag_head = QLabel(""); self.flag_head.setObjectName("FlagLine")
+        self.flag_head.setWordWrap(True)
+        self.flag_more = QToolButton(); self.flag_more.setCheckable(True)
+        self.flag_more.toggled.connect(lambda _on: self._show_flag_details())
+        self.flag_label = QLabel(""); self.flag_label.setObjectName("FlagDetails")
         self.flag_label.setWordWrap(True)
-        self.flag_label.setStyleSheet("font-size:12px; font-weight:600;")
-        grid.addWidget(self.flag_label, 2, 0, 1, 4)
+        self.flag_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        for w in (self.flag_head, self.flag_label):
+            w.setTextFormat(Qt.PlainText)
+        self._flag_notes = []
+        row = QHBoxLayout(); row.setSpacing(8)
+        row.addWidget(self.flag_head, 1); row.addWidget(self.flag_more, 0, Qt.AlignTop)
+        grid.addLayout(row, 2, 0, 1, 4)
+        grid.addWidget(self.flag_label, 3, 0, 1, 4)
+        self._set_flags([])
         return card
 
-    def _set_summary(self, n=None, median=None, mean=None, cal=None, flag=None, mode=None, unit="mm"):
+    # how much a message matters: the shown one is the first of the lowest rank
+    _NO_SCALE, _SCALE_DOUBT, _SIZE_DOUBT, _INFO = range(4)
+
+    def _set_flags(self, notes):
+        """`notes` = [(rank, full sentence, short form or None)] about the plate on screen."""
+        self._flag_notes = sorted(notes, key=lambda n: n[0])         # stable: ties keep their order
+        self.flag_label.setText("\n".join(
+            ("" if rank == self._INFO else "⚠ ") + text for rank, text, _h in self._flag_notes))
+        head = ""
+        if self._flag_notes:
+            rank, text, short = self._flag_notes[0]
+            info = rank == self._INFO
+            head = ("" if info else "⚠ ") + (short or _flag_head(text))
+            self.flag_head.setProperty("level", "info" if info else "warn")
+            self.flag_head.style().unpolish(self.flag_head); self.flag_head.style().polish(self.flag_head)
+        self.flag_head.setText(head)
+        self.flag_head.setToolTip(messages.plain(self.flag_label.text()))
+        self._show_flag_details()
+
+    def _show_flag_details(self):
+        n, on = len(self._flag_notes), self.flag_more.isChecked()
+        hidden = self.flag_label.text() != self.flag_head.text()     # something is not shown yet
+        self.flag_head.setVisible(n > 0)
+        self.flag_more.setVisible(hidden)
+        self.flag_more.setText("Less ▴" if on else "%d more ▾" % (n - 1) if n > 1 else "Details ▾")
+        self.flag_more.setToolTip("Show or hide every message about this plate, in full.")
+        self.flag_label.setVisible(hidden and on)
+        QTimer.singleShot(0, self._sync_min_height)
+
+    def _set_summary(self, n=None, median=None, mean=None, cal=None, flags=(), mode=None, unit="mm"):
         """`unit` = "mm", or "px" when there is no mm scale: the card then shows PIXEL
         diameters under headings that say so, instead of 0.00 "mm" (CT-R1 F14)."""
         self._metrics["count"].setText("—" if n is None else str(n))
@@ -807,13 +873,7 @@ class MeasureTab(QWidget):
             cal_lbl.setToolTip("No mm scale yet — sizes are in pixels only. In the editor use "
                                "“Set plate” (click 3 points on the agar rim, then type its diameter), "
                                "or set the Dish size before detecting.")
-        if flag:
-            self.flag_label.setText(flag)
-            self.flag_label.setStyleSheet(
-                f"font-size:12px; font-weight:600; color:{style.LIGHT['warn']};")
-            self.flag_label.setVisible(True)
-        else:
-            self.flag_label.setVisible(False)
+        self._set_flags(list(flags))
         self._update_params_summary()          # CT-R3 N10: the folded line shows these too
 
     # -- mode handling ------------------------------------------------------ #
@@ -903,16 +963,32 @@ class MeasureTab(QWidget):
         """Ask ONCE before an action that throws away unsaved hand edits (CT-R1 F8: Orient and
         Re-detect discarded erased plaques, drawn shapes and a hand calibration without a
         word). True = go ahead."""
+        return self._ask_unsaved("%s replaces them with a fresh detection." % action)
+
+    def confirm_close(self):
+        """L12 UX-U1: True when the app may close. Closing the window (or quitting) threw unsaved
+        Measure edits away without a word. As in StudyTab.confirm_close, a window that is not
+        shown (self-test, teardown) never asks."""
+        w = self.window()
+        if w is None or not w.isVisible():
+            return True
+        return self._ask_unsaved("Closing the app loses them.")
+
+    def _ask_unsaved(self, consequence):
+        """Save / Discard / Cancel for unsaved hand edits. True = go ahead (nothing was unsaved,
+        the edits were saved, or the user chose to lose them); a failed save is a Cancel."""
         ed = self.editor
         if ed is None or not getattr(ed, "dirty", False):
             return True
+        name = os.path.basename(self.image_path) if self.image_path else "this plate"
         ans = QMessageBox.question(
             self, "Unsaved edits",
-            "You have unsaved edits on this plate (plaques added or removed, a hand "
-            "calibration, a Dish size change or a scale-bar change).\n\n%s replaces them with a fresh detection. "
-            "Save results or Export all first if you want to keep them.\n\n"
-            "Discard the edits and continue?" % action,
-            QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+            messages.plain("%s has unsaved edits (plaques added or removed, a hand calibration, a Dish size "
+            "change or a scale-bar change).\n\n%s\n\nSave writes the results to the 'out' folder "
+            "next to the image first (replacing an earlier save of this plate)." % (name, consequence)),
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if ans == QMessageBox.Save:
+            return self._save_results()
         # Yes is accepted too: scripted callers that answer every question with Yes mean "go on"
         return ans in (QMessageBox.Discard, QMessageBox.Yes)
 
@@ -983,7 +1059,7 @@ class MeasureTab(QWidget):
             tmp = os.path.join(out_dir, stem + "_oriented.png")
             engine_api.write_image(tmp, cur)
         except Exception as e:
-            QMessageBox.warning(self, "Orientation failed", str(e))
+            QMessageBox.warning(self, "Orientation failed", messages.plain(e))
             return
         self._detect({"image_path": self.image_path, "detect_src": tmp, "cur_img": cur,
                       "orient_ops": list(self._orient_ops) + [op]})
@@ -1107,7 +1183,11 @@ class MeasureTab(QWidget):
         det["orientation"] = list(self._orient_ops)
 
     def _mount_editor(self):
+        # L12 UX-U11: "Place key on figure" starts ON on every tab; a user who switched it off
+        # keeps it off for the next image too (each detection makes a new editor)
+        key_on = True
         if self.editor is not None:
+            key_on = self.editor.key_cb.isChecked()
             self.editor.setParent(None)
         else:
             self.placeholder.setParent(None)
@@ -1115,6 +1195,8 @@ class MeasureTab(QWidget):
                                    os.path.join(os.path.dirname(self.image_path), "out"),
                                    on_change=self.refresh_table,
                                    face=style.LIGHT["surface"])
+        self.editor.key_cb.setChecked(key_on)
+        self.editor._update_hint()                 # the normal hint, not "legend key placed on"
         self.editor.selection_changed.connect(self._on_canvas_selection)
         self.editor.calibration_changed.connect(self._on_calibration_changed)
         self.editor.dirty_changed.connect(lambda _on=True: self._show_status())
@@ -1199,7 +1281,7 @@ class MeasureTab(QWidget):
         except Exception:
             pass
         self.img_info.setText("📷  " + "   ·   ".join(parts))
-        self.img_info.setToolTip(os.path.abspath(self.image_path))
+        self.img_info.setToolTip(messages.plain(os.path.abspath(self.image_path)))
         self.img_info.setVisible(not self._params_collapsed)
         self._update_params_summary()
 
@@ -1207,49 +1289,38 @@ class MeasureTab(QWidget):
         if self.det is None or self.editor is None:
             return
         det = self.det
-        flag = None
+        notes = []                       # (rank, full sentence, short form or None): _set_flags
+
+        def note(rank, text, short=None):
+            notes.append((rank, text, short))
         plate = det.get("plate")
         if plate and plate.get("axis_ratio") and plate["axis_ratio"] > 1.03:
-            flag = (f"⚠ Dish looks tilted (axis ratio {plate['axis_ratio']:.2f}). "
-                    "mm calibration may be biased — re-shoot square-on for best accuracy.")
+            note(self._SCALE_DOUBT, f"Dish looks tilted (axis ratio {plate['axis_ratio']:.2f}). "
+                 "mm calibration may be biased — re-shoot square-on for best accuracy.",
+                 "Dish looks tilted: the mm sizes may be biased.")
         # CT-R1 detection D2-D4: say what is wrong with the dish instead of silently scaling off it
         import plaque_qc
         # (the no-dish sentence is said once, below, from the CURRENT calibration: a plate set
         # by hand or a Ruler scale must not keep "pixels only" from detection time)
-        extras = ["⚠ " + w for w in (det.get("dish_warnings") or []) if w != plaque_qc.NO_DISH_WARNING]
+        for w in det.get("dish_warnings") or []:
+            if w != plaque_qc.NO_DISH_WARNING:
+                note(self._SCALE_DOUBT, w)
         # CT-R3 F8: the reason ("no round contour ...") is said once, inside the no-dish
         # sentence below (it was a second "No dish found" sentence here)
-        # CT-R1 detection D8: how Auto found each plaque's edge. CT-R2 N5/N9: counted from the
-        # plaques NOW on the plate (hand-added and Detect-area ones included), in the words of
-        # the SOURCE column
-        if det.get("sources"):
-            import plaque_gui as _pg
-            extras.append(_pg.edges_sentence(_pg.source_counts_now(self.editor.plaques)))
-        n_out = int(det.get("n_outside_dish") or 0)
-        if n_out:
-            extras.append("%d detection%s outside the dish %s left out." % (
-                n_out, "" if n_out == 1 else "s", "was" if n_out == 1 else "were"))
-        if extras:
-            flag = "  ".join(([flag] if flag else []) + extras)
-
+        summ = det.get("precise_summary") or {}
         if isinstance(precise, dict) and precise.get("precise"):
             summ = precise.get("precise_summary", {})
+        if summ.get("uncertainty_flag"):
+            note(self._SCALE_DOUBT, "Detectors disagree on count — verify by eye.",
+                 "Detectors disagree on the count: verify by eye.")
+
+        if isinstance(precise, dict) and precise.get("precise"):
             df = precise.get("precise_df")
             self._set_table_df(df)
-            n = int(summ.get("n_final", len(df)))
-            median = summ.get("median_diam_mm")
-            mean = summ.get("mean_diam_mm")
-            cal = det.get("pxl_per_mm")
-            if summ.get("uncertainty_flag"):
-                extra = "⚠ Detectors disagree on count — verify by eye."
-                flag = (flag + "  " + extra) if flag else extra
-            self._set_summary(n=n, median=median, mean=mean, cal=cal, flag=flag)
+            self._set_summary(n=int(summ.get("n_final", len(df))), median=summ.get("median_diam_mm"),
+                              mean=summ.get("mean_diam_mm"), cal=det.get("pxl_per_mm"), flags=notes)
             return
 
-        summ = det.get("precise_summary") or {}
-        if summ.get("uncertainty_flag"):
-            extra = "⚠ Detectors disagree on count — verify by eye."
-            flag = (flag + "  " + extra) if flag else extra
         # The table comes from the EDITOR (its plaques, its current plate and calibration, the
         # result's own engine flag) -- the same call every export makes, so the screen and the
         # files cannot disagree (CT-R1 F7).
@@ -1263,58 +1334,69 @@ class MeasureTab(QWidget):
         if self.exclude_overlaps.isChecked() and "OVERLAP" in df.columns:
             stats_df = df[df["OVERLAP"] != "yes"]
         n_excl = n - len(stats_df)
-        # CT-R1 detection D10a: CORE? / NO_SIZE plaques count but stay out of the size summary
-        if "QC_FLAG" in stats_df.columns:
-            import plaque_qc
-            flags = stats_df["QC_FLAG"].tolist()
-            out = plaque_qc.size_left_out_counts(flags)
-            if out["core"] or out["no_size"]:
-                stats_df = stats_df[[plaque_qc.size_ok(f) for f in flags]]
-                # CT-R3 F8: "1 plaque outlined at the dark centre only is counted ..."
-                size_msg = ("Sizes from %d of %d plaques (%s)." % (len(stats_df), n, plaque_qc.left_out_said(
-                    out, "counted but left out of the size summary", present=True)))
-                flag = (flag + "  " + size_msg) if flag else size_msg
         # Standard (the default) can find no plaque at all on a plate of small plaques: say what
         # to do (the same sentence as the Batch and Compare tabs; no detection logic)
         if not len(df) and not det.get("n_plaques") and not det.get("plaques"):
             zero_msg = plaque_qc.zero_plaque_sentence(det.get("scale"),
                                                       published=bool(det.get("published")))
             if zero_msg:
-                flag = (flag + "  ⚠ " + zero_msg) if flag else "⚠ " + zero_msg
+                note(self._NO_SCALE, zero_msg, zero_msg)
         # CT-R2: the plate's size warnings, from the plaques NOW on screen (engine_api's one call)
-        pw = engine_api.plate_warnings(self.editor.plaques, cal,
-                                       flags=(df["QC_FLAG"].tolist() if "QC_FLAG" in df.columns else None))
-        if pw:
-            pw_msg = "  ".join("⚠ " + w for w in pw)
-            flag = (flag + "  " + pw_msg) if flag else pw_msg
+        for w in engine_api.plate_warnings(self.editor.plaques, cal, flags=(
+                df["QC_FLAG"].tolist() if "QC_FLAG" in df.columns else None)):
+            note(self._SIZE_DOUBT, w)
+        # CT-R1 detection D10a: CORE? / NO_SIZE plaques count but stay out of the size summary
+        if "QC_FLAG" in stats_df.columns:
+            flags = stats_df["QC_FLAG"].tolist()
+            out = plaque_qc.size_left_out_counts(flags)
+            if out["core"] or out["no_size"]:
+                stats_df = stats_df[[plaque_qc.size_ok(f) for f in flags]]
+                # CT-R3 F8: "1 plaque outlined at the dark centre only is counted ..."
+                note(self._INFO, "Sizes from %d of %d plaques (%s)." % (
+                    len(stats_df), n, plaque_qc.left_out_said(
+                        out, "counted but left out of the size summary", present=True)))
         if n_excl:
-            ov_msg = f"↔ {n_excl} overlapping plaque(s) excluded from the stats."
-            flag = (flag + "  " + ov_msg) if flag else ov_msg
+            note(self._INFO, f"↔ {n_excl} overlapping plaque(s) excluded from the stats.",
+                 f"↔ {n_excl} overlapping plaque(s) excluded from the stats.")
+        n_out = int(det.get("n_outside_dish") or 0)
+        if n_out:
+            note(self._INFO, "%d detection%s outside the dish %s left out." % (
+                n_out, "" if n_out == 1 else "s", "was" if n_out == 1 else "were"))
+        # CT-R1 detection D8: how Auto found each plaque's edge. CT-R2 N5/N9: counted from the
+        # plaques NOW on the plate (hand-added and Detect-area ones included), in the words of
+        # the SOURCE column
+        if det.get("sources"):
+            import plaque_gui as _pg
+            note(self._INFO, _pg.edges_sentence(_pg.source_counts_now(self.editor.plaques)))
         if not cal:
             # CT-R1 F14: no mm scale. The card switches to pixel diameters and says why, in
             # place of "0.00 mm" that looked like a measurement.
             if self.editor.plate and self.plate.value() <= 0:
-                why = ("⚠ Dish size is 0: sizes are in pixels. Type the dish diameter in the Dish "
+                why = ("Dish size is 0: sizes are in pixels. Type the dish diameter in the Dish "
                        "box, or use Set plate or the Ruler to calibrate.")
             else:
                 # coordinator B / CT-R3 F8: ONE sentence, the same as the Batch Problem column
                 # and the Compare QC note (plaque_qc.no_dish_sentence), its reason said once
-                why = "⚠ " + plaque_qc.no_dish_sentence(det.get("dish_reason"))
+                why = plaque_qc.no_dish_sentence(det.get("dish_reason"))
             if self._dish_msg:      # the user just tried the Dish box / 85 / 100 buttons
                 why += "  The Dish size has no dish outline to rescale on this image."
-            flag = (why + "  " + flag) if flag else why
+            notes.insert(0, (self._NO_SCALE, why, None))
         elif self._dish_msg:
-            flag = (flag + "  " + self._dish_msg) if flag else self._dish_msg
+            note(self._SCALE_DOUBT, self._dish_msg)
         dm =pd.to_numeric(stats_df["DIAMETER_MM" if cal else "DIAMETER_PXL"], errors="coerce").dropna()
         self._set_summary(
             n=n,
             median=(dm.median() if len(dm) else None),
             mean=(dm.mean() if len(dm) else None),
-            cal=cal, flag=flag, unit=("mm" if cal else "px"))
+            cal=cal, flags=notes, unit=("mm" if cal else "px"))
         self._show_status()
 
     # -- canvas <-> table selection link ------------------------------------ #
     _MM_COLUMNS = ("AREA_MM2", "DIAMETER_MM")
+    # L12 UX-U9: what is SHOWN first, so the diameter needs no scrolling at the default window
+    # size (it was the 6th column); pixels lead when there is no mm scale
+    _SHOWN_FIRST = ("INDEX", "DIAMETER_MM", "QC_FLAG", "AREA_MM2", "TURBIDITY_REL", "MEAN_GRAY")
+    _SHOWN_FIRST_PX = ("INDEX", "DIAMETER_PXL", "QC_FLAG", "AREA_PXL", "TURBIDITY_REL", "MEAN_GRAY")
 
     def _set_table_df(self, df, reasons=None, calibrated=True):
         """Refresh the table without letting the model-reset wipe the canvas selection,
@@ -1322,8 +1404,9 @@ class MeasureTab(QWidget):
 
         Display only (the model keeps the measure_table frame as it is, in CSV column order):
         mm cells read "—" when there is no mm scale (CT-R1 F14); a flagged row is tinted, its
-        QC_FLAG cell explains itself on hover, and the QC_FLAG column is SHOWN second, where it
-        can be seen without scrolling (F24)."""
+        QC_FLAG cell explains itself on hover, and the diameter and QC_FLAG columns are SHOWN
+        right after the number, where they can be seen without scrolling (F24, L12 UX-U9). The
+        CSV files and Copy keep the CSV column order."""
         self._syncing = True
         try:
             has_qc = df is not None and "QC_FLAG" in df.columns
@@ -1331,11 +1414,18 @@ class MeasureTab(QWidget):
                 df, dash_columns=(() if calibrated else self._MM_COLUMNS),
                 cell_tooltips=({"QC_FLAG": reasons} if (has_qc and reasons is not None) else None),
                 flag_column=("QC_FLAG" if has_qc else None))
-            if has_qc:
-                hdr = self.table.horizontalHeader()
-                vis = hdr.visualIndex(list(df.columns).index("QC_FLAG"))
-                if vis != 1 and hdr.count() > 1:
-                    hdr.moveSection(vis, 1)
+            if df is not None and len(df.columns):
+                hdr, cols = self.table.horizontalHeader(), list(df.columns)
+                first = self._SHOWN_FIRST if calibrated else self._SHOWN_FIRST_PX
+                order = [c for c in first if c in cols]
+                for pos, c in enumerate(order + [c for c in cols if c not in order]):
+                    vis = hdr.visualIndex(cols.index(c))
+                    if vis != pos:
+                        hdr.moveSection(vis, pos)
+                if self._fitted != (self.editor, bool(calibrated)):
+                    # once per detection: an edit must not undo a width the user dragged
+                    self._fitted = (self.editor, bool(calibrated))
+                    _fit_columns(self.table, max_width=130)
         finally:
             self._syncing = False
         if self.editor is not None:
@@ -1419,8 +1509,15 @@ class MeasureTab(QWidget):
         dlg.exec()
 
     def save(self):
+        if self._save_results():
+            QMessageBox.information(self, "Saved", messages.plain(
+                f"Results written to:\n{self.editor.out_dir}"))
+
+    def _save_results(self):
+        """Write the results; True when they are on disk. A failure is always reported (and the
+        edits stay unsaved), so a caller about to discard them can stop (L12 UX-U1)."""
         if self.editor is None:
-            return
+            return False
         try:
             self.editor.save()
             # the folder the editor actually wrote to (it belongs to the image ON SCREEN; the
@@ -1428,9 +1525,10 @@ class MeasureTab(QWidget):
             out_dir = self.editor.out_dir
             self.editor._update_hint("✓ saved the results (CSV, annotated image, legend key) → 'out' folder")
             self.window().statusBar().showMessage(f"Saved to {out_dir}")
-            QMessageBox.information(self, "Saved", f"Results written to:\n{out_dir}")
+            return True
         except Exception as e:
-            QMessageBox.critical(self, "Save failed", str(e))
+            QMessageBox.critical(self, "Save failed", messages.plain(e))
+            return False
 
     def _set_placeholder(self, text):
         try:
@@ -1442,17 +1540,22 @@ class MeasureTab(QWidget):
     def on_error(self, msg):
         req, self._pending = self._pending, None     # nothing was opened: the tab is unchanged
         self._set_busy(False)
-        self._set_placeholder("Detection failed. Try another image or mode.")
+        text, details = messages.image_error(msg, (req or {}).get("image_path") or self.image_path)
+        # the drop area keeps its instructions (L12 UX-U10)
+        self._set_placeholder(text + "\n\n" + self._DROP_TEXT)
         self.window().statusBar().showMessage(self._not_opened_message(req, "Detection failed"))
-        QMessageBox.critical(self, "Detection failed", msg[:1000])
+        messages.show_error(self, "Detection failed", text, details)
 
     def on_precise_error(self, msg):
         req, self._pending = self._pending, None
         self._set_busy(False)
-        self._set_placeholder("Precise detection unavailable.")
+        self._set_placeholder(self._DROP_TEXT)
         self.window().statusBar().showMessage(self._not_opened_message(
             req, "Precise unavailable — pick another engine"))
-        QMessageBox.information(self, "Precise engine unavailable", msg[:1200])
+        text, details = messages.image_error(msg, (req or {}).get("image_path") or self.image_path)
+        if "PreciseUnavailable" in details:          # its text is already written for the user
+            text = messages.split_error(msg)[0]
+        messages.show_error(self, "Precise engine unavailable", text, details)
 
 
 # --------------------------------------------------------------------------- #
@@ -1519,7 +1622,7 @@ class SummaryTableModel(PandasTableModel):
             return val
         if role == Qt.ToolTipRole:
             if isinstance(val, str) and len(val) > 30:
-                return val                       # long text (an error) is readable on hover
+                return messages.plain(val)       # long text (an error) is readable on hover
             return self._meta.get(col, (col, None, None))[1]
         if role == Qt.TextAlignmentRole:
             numeric = not isinstance(val, (str, bool)) and type(val).__name__ != "bool_"
@@ -1767,7 +1870,20 @@ def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
         parts.append("Lawn-relative only (the blank could not be applied): polarity not assessed "
                      "for %s." % ", ".join(rel))
     if not (nod or bad or uneven or failed or zero):
-        parts.append("✓ QC passed (dish found%s)." % (", polarity" if len(rel) < n else ""))
+        # L12 UX-U14: say what was checked. "QC passed" stood beside a PFU/mL from plates with
+        # a handful of plaques, as if the counts had been judged too.
+        did = ["dish found", "plaques found"]
+        if all(v == v for v in cv):
+            did.append("even lighting")
+        if len(rel) < n:
+            did.append("polarity (plaques not darker than the lawn%s)"
+                       % ("; only where the blank was applied" if rel else ""))
+        parts.append("✓ QC passed on every photo: %s. The counts themselves are not judged."
+                     % ", ".join(did))
+    if titer:
+        off = [p for p, c in zip(plates, counts) if c and not 30 <= c <= 300]
+        if off:
+            parts.append("Counts outside 30–300 make PFU/mL uncertain: %s." % ", ".join(off))
     if not titer:
         parts.append("No titer: fill in both Titer boxes (dilution factor and plated volume) "
                      "to get PFU/mL.")
@@ -1811,7 +1927,7 @@ class CompareTab(QWidget):
                                   tip="An even-illumination reference image to correct uneven "
                                       "lighting across the plate.")
 
-        self.plate = QDoubleSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
+        self.plate = DishSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
         self.plate.setSuffix(" mm")
         # CT-R2 N1: the same "Plaque size" box as Measure and Batch (it replaces the "Small
         # plaques" box, whose unticked default was Standard: up to 38x fewer plaques than
@@ -1840,6 +1956,8 @@ class CompareTab(QWidget):
         opts.addWidget(QLabel("Core fraction"), 1, 2); opts.addWidget(self.core, 1, 3)
         opts.addWidget(QLabel("Titer"), 2, 0)
         opts.addWidget(self.dilution, 2, 1); opts.addWidget(self.volume, 2, 2)
+        self.plate.hint.setWordWrap(True)
+        opts.addWidget(self.plate.hint, 3, 0, 1, 4)
 
         self.run_btn = QPushButton(" Run comparison"); self.run_btn.setObjectName("Primary")
         self.run_btn.setIcon(_icon(QStyle.SP_MediaPlay))
@@ -1853,7 +1971,7 @@ class CompareTab(QWidget):
         runrow = QHBoxLayout(); runrow.addWidget(self.run_btn); runrow.addWidget(self.open_btn)
         runrow.addStretch(); runrow.addWidget(self.progress)
 
-        self.qc = QLabel("—"); self.qc.setWordWrap(True); self.qc.setObjectName("ModeHelp")
+        self.qc = QLabel("—"); self.qc.setTextFormat(Qt.PlainText); self.qc.setWordWrap(True); self.qc.setObjectName("ModeHelp")
         # per-phage summary (per_phage.csv) and per-plate counts + titer (qc.csv)
         self.table, self.model, self.proxy = _summary_table(PHAGE_COLUMNS)
         self.plate_table, self.plate_model, self.plate_proxy = _summary_table(PLATE_COLUMNS)
@@ -1958,7 +2076,7 @@ class CompareTab(QWidget):
         message that says what is wrong and what to do (CT-R1 F2, F3). Returns the keyword
         arguments for engine_api.run_compare, or None after showing a warning."""
         def stop(title, text):
-            QMessageBox.warning(self, title, text)
+            QMessageBox.warning(self, title, messages.plain(text))
             return None
 
         directory = self.folder["edit"].text().strip()
@@ -2040,8 +2158,10 @@ class CompareTab(QWidget):
     def on_error(self, msg):
         self._set_busy(False)
         self.window().statusBar().showMessage("Comparison failed.")
-        QMessageBox.critical(self, "Comparison failed",
-                             "The comparison could not run:\n\n" + str(msg)[:1000])
+        text, details = messages.job_error(msg, "The comparison")
+        if not details:
+            text = "The comparison could not run:\n\n" + text
+        messages.show_error(self, "Comparison failed", text, details)
 
     # -- tables ------------------------------------------------------------- #
     def _load_tables(self, out_dir):
@@ -2213,7 +2333,7 @@ class CompareTab(QWidget):
             paths = engine_api.save_compare_keys(self._figures, dest)
         except Exception as e:                       # noqa: BLE001 -- report, never crash
             QMessageBox.warning(self, "Legend key",
-                                "Could not save the legend keys to %s:\n%s" % (dest, e))
+                                messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
             return
         n = len([f for f in self._figures if f.get("key")])
         self.window().statusBar().showMessage(
@@ -2274,15 +2394,17 @@ class AboutTab(QWidget):
             "ICC, r, a method-comparison figure and a sentence for your paper.</li>"
             "<li><b>About</b> — this page.</li></ul>"
 
-            "<p><b>Legend key</b> — every figure (Analyze, Compare turbidity, Fiji agreement) "
-            "has a <b>Legend key…</b> button that saves a small image listing each sample, point "
+            "<p><b>Legend key</b> — every figure (Measure, Batch, Compare turbidity, Analyze, Fiji "
+            "agreement) has a <b>Legend key…</b> button (in Measure: under <b>More ▾</b>) that saves a small image listing each sample, point "
             "and line style with its exact colour, in the figure’s format; a <b>legend text starter</b> "
             "sentence to paste into your figure legend (with Copy); and a <b>Place key on figure</b> "
             "switch that draws the same key on the figure itself.</p>"
 
             "<p><b>Detection engines</b> (Measure dropdown)</p><ul>"
             "<li><b>Published (validated)</b> — the exact Trofimova &amp; Jaschke 2021 algorithm. "
-            "<i>The only citable mode.</i></li>"
+            "<i>The only citable mode.</i> As in the published tool, each diameter (mm) is worked out from "
+            "the plaque area rounded to 2 decimals, so it can differ slightly from the other engines’ "
+            "for the same outline, most for the smallest plaques.</li>"
             "<li><b>Current (corrected)</b> — same algorithm + bug-fixes + better dish calibration. "
             "Good routine default.</li>"
             "<li><b>Sensitive</b> — lowers the size gates to catch tiny plaques; more false positives "
@@ -2576,7 +2698,7 @@ class BatchTab(QWidget):
         self.folder.setToolTip("Folder with one plate photo per file. Tip: drag a folder onto this tab to set it.")
         browse = QPushButton("Browse…"); browse.clicked.connect(self._pick)
         browse.setToolTip("Choose the folder of plate images.")
-        self.plate = QDoubleSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
+        self.plate = DishSpinBox(); self.plate.setRange(0, 500); self.plate.setValue(100)
         self.plate.setSuffix(" mm")
         self.plate.setToolTip("Dish diameter (mm) applied to every plate. Use the agar diameter (~85 mm), "
                               "not the lid. 0 = report pixels only.")
@@ -2604,11 +2726,27 @@ class BatchTab(QWidget):
                               "cropping a plaque keeps the scale for a scale bar.")
         # CT-R2 N8 (standing figure rule): every annotated image gets its legend key + legend
         # text beside it; this switch also draws the key ON each annotated image
-        self.key_cb = QCheckBox("Place key on figure")
+        self.key_cb = QCheckBox("Place key on figure"); self.key_cb.setChecked(True)
         self.key_cb.setToolTip("Draw the legend key (what each outline colour and line means) on "
-                               "every annotated image. The stand-alone key and the legend text are "
-                               "saved beside each annotated image either way "
+                               "every annotated image of the next run. The stand-alone key and the "
+                               "legend text are saved beside each annotated image either way "
                                "(out_<name>_legend_key.*, out_<name>_legend_text.txt).")
+        # L12 UX-U11: the same key row as the other tabs, for the annotated images of this run
+        self._all_df = None                # the last run's plaque table (its keys come from it)
+        self._run_precise = False
+        self.key_cap = QLabel("Legend text"); self.key_cap.setObjectName("FieldLabel")
+        self.key_text = QLineEdit(); self.key_text.setReadOnly(True)
+        self.key_text.setPlaceholderText("appears after a run")
+        self.key_text.setToolTip("Legend text starter: every outline colour on the annotated images "
+                                 "in words. Select plates in the table for their own text; with "
+                                 "nothing selected it covers every plate of the run.")
+        self.key_copy = QPushButton("Copy"); self.key_copy.setToolTip("Copy the legend text to the clipboard.")
+        self.key_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.key_text.text()))
+        self.key_btn = QPushButton("Legend key…"); self.key_btn.clicked.connect(self._save_keys)
+        self.key_btn.setToolTip("Save the legend key of the annotated images: each outline colour and "
+                                "line style with its name, as an image, with the legend text. For the "
+                                "plates selected in the table, or for all of them (plus one key for "
+                                "the whole run).")
 
         self.run_btn = QPushButton(" Run batch"); self.run_btn.setObjectName("Primary")
         self.run_btn.setIcon(_icon(QStyle.SP_MediaPlay)); self.run_btn.clicked.connect(self._run)
@@ -2621,17 +2759,22 @@ class BatchTab(QWidget):
         self.progress.setMaximumWidth(220)
         self.status = QLabel("Pick a folder of plate photos (one plate per image). Writes a per-plate "
                              "CSV, an all-plaques CSV and an annotated image for each.")
+        self.status.setTextFormat(Qt.PlainText)
         self.status.setObjectName("ModeHelp"); self.status.setWordWrap(True)
 
         # whole counts, blanks instead of "nan", 4 significant digits, full header labels,
         # natural image order (CT-R1 F18) -- see SummaryTableModel
         self.table, self.model, self.proxy = _summary_table(BATCH_COLUMNS)
+        self.table.selectionModel().selectionChanged.connect(lambda *_: self._refresh_key())
+        self._refresh_key()
         self._sync_options()
 
         inputs = QGroupBox("Batch inputs")
         gl = QGridLayout(inputs); gl.setHorizontalSpacing(10); gl.setVerticalSpacing(8)
         gl.addWidget(QLabel("Folder"), 0, 0); gl.addWidget(self.folder, 0, 1); gl.addWidget(browse, 0, 2)
-        gl.addWidget(QLabel("Dish"), 1, 0); gl.addWidget(self.plate, 1, 1)
+        gl.addWidget(QLabel("Dish"), 1, 0)
+        dish = QHBoxLayout(); dish.addWidget(self.plate, 1); dish.addWidget(self.plate.hint)
+        gl.addLayout(dish, 1, 1)
         opt = QHBoxLayout(); opt.addWidget(QLabel("Engine")); opt.addWidget(self.mode)
         opt.addWidget(self.watershed); opt.addStretch()
         gl.addLayout(opt, 2, 1)
@@ -2647,7 +2790,9 @@ class BatchTab(QWidget):
 
         card = QFrame(); card.setObjectName("Card"); cl = QVBoxLayout(card); cl.setContentsMargins(12, 10, 12, 12)
         cap = QLabel("Per-plate summary"); cap.setObjectName("SummaryHeading")
-        cl.addWidget(cap); cl.addWidget(self.table)
+        keyrow = QHBoxLayout(); keyrow.addWidget(self.key_cap); keyrow.addWidget(self.key_text, 1)
+        keyrow.addWidget(self.key_copy); keyrow.addWidget(self.key_btn)
+        cl.addWidget(cap); cl.addWidget(self.table); cl.addLayout(keyrow)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(14, 12, 14, 12); lay.setSpacing(10)
         lay.addWidget(inputs); lay.addLayout(runrow); lay.addWidget(self.status); lay.addWidget(card, 1)
@@ -2725,10 +2870,10 @@ class BatchTab(QWidget):
             self.status.setText(msg + " — nothing was measured.")
             self.window().statusBar().showMessage(msg)
             QMessageBox.warning(self, "No images found",
-                                msg + ".\n\nThe folder must hold the plate photos themselves "
+                                messages.plain(msg + ".\n\nThe folder must hold the plate photos themselves "
                                 "(.tif, .jpg, .png or .heic), one plate per file; sub-folders "
                                 "are not searched." + (("\n\n" + batch_measure.subfolder_note(folder))
-                                                       if batch_measure.unsearched_subfolders(folder) else ""))
+                                                       if batch_measure.unsearched_subfolders(folder) else "")))
             return
         key = self._mode_key()
         watershed, scale = self._applied_options()
@@ -2739,6 +2884,9 @@ class BatchTab(QWidget):
             QMessageBox.information(self, "Heads-up",
                                     "Precise runs the deep model on every image (~1 min each). "
                                     "For a large folder, Current is far faster.")
+        self._all_df = None                    # the previous run's keys do not describe this one
+        self._run_precise = key == "precise"
+        self._refresh_key()
         self._set_busy(True); self.window().statusBar().showMessage("Batch running…")
         # only what applies to this engine is passed on (and so recorded in run_metadata.json)
         w = Worker(batch_measure.batch_measure, folder, plate_mm=self.plate.value(), mode=key,
@@ -2772,6 +2920,8 @@ class BatchTab(QWidget):
             cols = [c for c in df.columns if c not in front]
             df = df[cols[:1] + front + cols[1:]]
         self.model.set_dataframe(df)
+        self._all_df = res.get("all_df")
+        self._refresh_key()
         self.table.sortByColumn(0, Qt.AscendingOrder)     # by image name, natural order
         _fit_columns(self.table, max_width=300)
         self.last_out = res["out_dir"]; self.open_btn.setEnabled(True)
@@ -2797,9 +2947,47 @@ class BatchTab(QWidget):
             msg += "   " + sub
         self.status.setText(msg); self.window().statusBar().showMessage(msg)
 
+    # -- legend key of the annotated images (L12 UX-U11) ---------------------- #
+    def _key_images(self):
+        """(images the key row describes, True when the user selected them): the plates selected
+        in the table, else every plate of the run on screen."""
+        df = self.model.dataframe()
+        if self._all_df is None or "image" not in df.columns:
+            return [], False
+        rows = sorted({self.proxy.mapToSource(ix).row()
+                       for ix in self.table.selectionModel().selectedIndexes()})
+        images = [str(v) for v in df["image"]]
+        return ([images[r] for r in rows], True) if rows else (images, False)
+
+    def _refresh_key(self):
+        images, picked = self._key_images()
+        text = batch_key.run_text(self._all_df, images, self._run_precise)
+        self.key_text.setText(text)
+        self.key_text.setCursorPosition(0)
+        self.key_text.setPlaceholderText("no plaques, so there is no legend" if images
+                                         else "appears after a run")
+        self.key_cap.setText("Legend text" if not images else "Legend text (%s)" % (
+            "all plates" if not picked else
+            "selected plate" if len(images) == 1 else "%d selected plates" % len(images)))
+        self.key_copy.setEnabled(bool(text)); self.key_btn.setEnabled(bool(text))
+
+    def _save_keys(self):
+        """One click: the legend keys of the annotated images, into a folder the user picks."""
+        images, _picked = self._key_images()
+        dest = QFileDialog.getExistingDirectory(self, "Save the legend keys to…", self.last_out or "")
+        if not dest or not images:
+            return
+        try:
+            paths = batch_key.save_keys(self._all_df, images, dest, self._run_precise)
+        except Exception as e:                       # noqa: BLE001 -- report, never crash
+            QMessageBox.warning(self, "Legend key",
+                                messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
+            return
+        self.window().statusBar().showMessage("Legend keys saved (%d files) → %s" % (len(paths), dest), 8000)
+
     def _err(self, m):
         self._set_busy(False)
-        QMessageBox.critical(self, "Batch failed", m[:1200])
+        messages.show_error(self, "Batch failed", *messages.job_error(m, "The batch"))
         self.window().statusBar().showMessage("Batch failed.")
 
     def _open_out(self):
@@ -2842,6 +3030,7 @@ class ValidateTab(QWidget):
         self.progress.setMaximumWidth(220)
         self.status = QLabel("First build ground truth: in Measure, correct a few plates by hand, then "
                              "Export → Ground-truth labels. Point here at that folder and score the engines.")
+        self.status.setTextFormat(Qt.PlainText)
         self.status.setObjectName("ModeHelp"); self.status.setWordWrap(True)
         self._res = None
         self.save_btn = QPushButton("Save results (CSV)…"); self.save_btn.clicked.connect(self._save)
@@ -2968,14 +3157,14 @@ class ValidateTab(QWidget):
             self._res["per_mode_df"].to_csv(out[0], index=False, float_format="%.6g")
             self._res["per_plate_df"].to_csv(out[1], index=False, float_format="%.6g")
         except OSError as e:
-            QMessageBox.warning(self, "Could not save", "Saving the results failed:\n%s" % e)
+            QMessageBox.warning(self, "Could not save", messages.plain("Saving the results failed:\n%s" % e))
             return None
         self.window().statusBar().showMessage("Saved %s and %s" % out, 6000)
         return out
 
     def _err(self, m):
         self._set_busy(False)
-        QMessageBox.critical(self, "Validation failed", m[:1500])
+        messages.show_error(self, "Validation failed", *messages.job_error(m, "The validation"))
         self.window().statusBar().showMessage("Validation failed.")
 
 
@@ -3322,7 +3511,7 @@ class AgreementTab(QWidget):
         try:
             agreement.save_figure(self._make_fig(), path, dpi=dpi)
         except Exception as e:
-            QMessageBox.warning(self, "Could not save figure", "Saving %s failed:\n%s" % (ext, e))
+            QMessageBox.warning(self, "Could not save figure", messages.plain("Saving %s failed:\n%s" % (ext, e)))
             return None
         self._fig_ext = ".tiff" if ext == ".tif" else ext
         vec = ext in (".svg", ".pdf", ".eps")
@@ -3344,7 +3533,7 @@ class AgreementTab(QWidget):
             key = legend_key.from_figure(self._make_fig())
             legend_key.save_key(key, path, dpi=self._dpi_for(ext))
         except Exception as e:
-            QMessageBox.warning(self, "Could not save the legend key", "Saving %s failed:\n%s" % (ext, e))
+            QMessageBox.warning(self, "Could not save the legend key", messages.plain("Saving %s failed:\n%s" % (ext, e)))
             return None
         self.window().statusBar().showMessage("Legend key saved: %s" % path, 6000)
         return path
@@ -3491,8 +3680,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, ev):
         # CT-R1 DA-F25: an unsaved Analyze study asks before the app closes (the question and
-        # its wording live in StudyTab.confirm_close)
-        if not self.study_tab.confirm_close():
+        # its wording live in StudyTab.confirm_close). L12 UX-U1: so do unsaved Measure edits.
+        if not (self.measure_tab.confirm_close() and self.study_tab.confirm_close()):
             ev.ignore()
             return
         super().closeEvent(ev)
