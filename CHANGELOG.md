@@ -124,6 +124,12 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   files, off the UI thread; the ZIP draws the figure once and reuses the statistics on screen
   (shipped example, CPU: 9.3 s -> 6.4 s, one measurement each).
 * **Save results / Export all** write in the background under a wait cursor.
+* **Statistics web app:** a title, toggle or size change redraws without recomputing the
+  statistics (12 samples x 8 plates x 200 plaques, CPU: 7.3 s -> 1.5 s); the result is reused
+  only when the data and every statistical choice are the same. Tukey and Games-Howell are
+  computed once per analysis instead of twice, and the figure is not rendered an extra time to
+  learn its saved size. 322 output files compared with the version before: identical apart
+  from timestamps.
 
 ### Desktop app
 
@@ -133,7 +139,9 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   earlier run are cleared by a new run and marked as old when the folder or settings change.
 * **Measure:** after a Standard detection a background Small pass adds one information line when
   it finds at least twice as many plaques and 10 or more extra (on large haloed plaques the Small
-  pass also outlines dark centres, so more is not always better). A dark, bright or flat photo is
+  pass also outlines dark centres, so more is not always better). It changes no number; a
+  Re-detect started while it runs waits for it; `PLAQUE_NO_SMALL_CHECK=1` in the environment
+  switches it off. A dark, bright or flat photo is
   named as the cause on Measure, Batch and Compare instead of the "choose Small or Auto" hint.
   The toolbar takes two rows instead of three at the default window size (plate image
   21 % -> 29 % of the window); labels, scale bar and Select / Deselect all moved under More.
@@ -166,6 +174,10 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   the agreement app accepts two pasted columns; uploads are limited to 20 MB.
 * R: plate means no longer hide each other, the legend text explains brackets and stars, the
   sidebar scrolls on its own, no server path is shown.
+* "Figure size" presets (85 mm single column, 174 mm double column, Custom) in the Python web
+  app and R, with text of at least 6 pt and a legend key in the same font; a preset records
+  `size_scale` in `run_config.json`. The width control now goes down to 3 in.
+* The pip-installed statistics app serves its Interactive guide (only that file).
 
 ### Security and packaging
 
@@ -183,6 +195,12 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   test). Plaque size, QC flags, the convex-hull definition of `DIAMETER_MM`, the two meanings of
   `TRANSMITTANCE`, the exposure dependence of `OD`, and what the Toolkit-vs-Fiji file does and
   does not record are documented. New: `docs/START_HERE.md`, `docs/COUNT_GROUND_TRUTH.md`.
+* New `docs/UPGRADING.md`: what changed for existing results, by question. The guides name the
+  app's menus, colours and line types as they are now ("More", dash-dot watershed outlines,
+  triangles outside the limits of agreement), document Batch cancel / progress / `--workers`,
+  remembered settings, `--check-small`, exit codes, formula-safe names and using your own
+  Precise weights; nine screenshots were regenerated from the app (`docs/make_screenshots.py`).
+  The Toolkit-on-Fiji slope is quoted as 0.985 (it was rounded to 0.98).
 
 ### Known issues / owner decisions (from this loop's reviews)
 
