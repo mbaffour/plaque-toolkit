@@ -2319,6 +2319,8 @@ class StudyTab(QWidget):
         lines, sentence = (self._report_lines_single(pl) if kind == "single"
                            else self._report_lines_grouped(pl))
         self._set_report(lines, sentence)
+        if self.canvas is not None:          # L12 UXA-18: a screen reader hears the result
+            self.canvas.setAccessibleName(self._words(sentence[0]))
         # L12 UXA-14: the engine's notes about spread, verbatim, beside the chips
         notes = (pl["omni"] if kind == "single" else pl.get("info") or {}).get("notes") or []
         self.caution_lbl.setText(self._words("\n".join("Note: " + n for n in notes if "spread" in n)))
@@ -2711,6 +2713,7 @@ class StudyTab(QWidget):
             model.set_dataframe(df if df is not None else pd.DataFrame())
         else:
             view.setModel(PandasTableModel(df))
+        view.resizeColumnsToContents()          # L12 UXA-15: the 95 % CI was cut off with "..."
 
     def _invalidate_analysis(self):
         """A change to the compiled samples makes a prior analysis stale — clear everything shown or

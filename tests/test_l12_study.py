@@ -413,3 +413,33 @@ def test_uxa14_grouped_report_has_one_line_per_differing_comparison(st, dialogs)
     assert result == ["WT: treat vs ctrl, Holm-adjusted %s" % p]
     assert why[0].startswith("p-values are Holm-adjusted within each sample")
     assert sentence[0].startswith("Each subgroup was compared with the control ctrl")
+
+
+# =========================================================================== 5. UXA-15 / UXA-18
+def test_uxa15_comparison_columns_fit_their_contents(win, st, dialogs, qtbot):
+    win.show()
+    win.resize(1320, 880)
+    st.example_btn.click()
+    st.analyse_btn.click()
+    st.results.setCurrentIndex(2)
+    qtbot.wait(100)
+    tv = st.tbl_cmp
+    m = tv.model()
+    heads = [m.headerData(c, ST.Qt.Horizontal) for c in range(m.columnCount())]
+    col = heads.index("95% CI")
+    for row in range(m.rowCount()):
+        text = m.data(m.index(row, col))
+        assert tv.columnWidth(col) >= tv.fontMetrics().horizontalAdvance(text) + 6, text
+    for c in range(m.columnCount() - 1):                     # the last one stretches
+        assert tv.columnWidth(c) >= tv.sizeHintForColumn(c), heads[c]
+
+
+def test_uxa18_the_figure_canvas_is_named_with_the_result_sentence(st, dialogs):
+    st.example_btn.click()
+    st.analyse_btn.click()
+    name = st.canvas.accessibleName()
+    assert name == _sections(st.report.toPlainText())[3][0]
+    assert name.startswith("Diameter (mm) differed between the 3 samples")
+    st.center_sel.setCurrentIndex(st.center_sel.findData("median"))   # a new canvas, a new name
+    assert "median" in st.canvas.accessibleName()
+    assert st.canvas.accessibleName() == _sections(st.report.toPlainText())[3][0]
