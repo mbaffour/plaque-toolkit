@@ -210,3 +210,38 @@ def test_f1_embedded_scale_is_said(tmp_path, x_res, y_res, implausible, differ):
         assert want in text
         assert ("implausible for a plate photo" in text) is implausible
         assert ("X and Y resolutions differ" in text) is differ
+
+
+# ------------------------------------------------------------------ ACC-3 small-plaque check
+def _plate(name):
+    import glob
+    return glob.glob(os.path.join(ROOT, "Test_plates", "*", name + ".tif"))[0]
+
+
+def test_acc3_sentence_rule():
+    import plaque_qc as q
+    assert q.small_check_sentence(15, 45) == (
+        "Standard found 15; the Small pass finds 45. If this plate has small plaques, choose "
+        "Small or Auto and detect again.")
+    assert q.small_check_sentence(0, 38, published=True).endswith("choose Small and detect again.")
+    assert q.small_check_sentence(10, 20) and not q.small_check_sentence(10, 19)
+    assert not q.small_check_sentence(2, 11)                 # fewer than 10 extra
+
+
+@pytest.mark.parametrize("name,n,m", [("Plate_9", 15, 45), ("Plate_11", 0, 38),
+                                      ("Plate_13", 1, 37)])
+def test_acc3_small_pass_count(name, n, m):
+    from app import engine_api
+    import plaque_qc as q
+    assert pst.small_pass_count(_plate(name)) == m and pst.small_plaques is False
+    assert engine_api.detect_single(_plate(name), scale="standard")["n_plaques"] == n
+    assert q.small_check_sentence(n, engine_api.small_pass_count(_plate(name)))
+
+
+def test_acc3_cli_check_small_and_zero_hint(tmp_path):
+    r = _cli(["-i", _plate("Plate_11"), "-p", "55", "-o", "o", "--check-small"], tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "No plaques found with Plaque size: Standard. If the plate has small plaques" in r.stdout
+    assert "WARNING: Standard found 0; the Small pass finds 38." in r.stdout
+    r = _cli(["-i", _plate("Plate_9"), "-p", "55", "-o", "p"], tmp_path)
+    assert "Small pass finds" not in r.stdout and "No plaques found" not in r.stdout

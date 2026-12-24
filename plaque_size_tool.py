@@ -157,6 +157,9 @@ def parse_args():
                     help="add QC_FLAG / QC_REASON columns (EDGE, LARGE?, MERGED?, NESTED, TINY, BRIGHT, "
                          "OVERLAP) to every CSV; purely additive -- no measurement changes "
                          "(see plaque_qc.py)")
+    ap.add_argument("--check-small", dest="check_small", action="store_true",
+                    help="also run the -small pass and say so when it finds at least twice as "
+                         "many plaques (about 3x slower; changes no file)")
     ap.add_argument("--key-on-figure", dest="key_on_figure", action="store_true",
                     help="also place the legend key on the annotated image, in a margin beside it "
                          "(the key is always written next to it as out_<name>_legend_key)")
@@ -927,6 +930,10 @@ def main():
             print("(-small is not needed with --multiscale: the -small pass is part of it)")
             small_plaques = False
 
+    if args.get('check_small') and (small_plaques or multiscale or sensitive):
+        print("(--check-small compares with the Standard pass; ignored with -small, "
+              "--multiscale or --sensitive)")
+
     run_images = []                      # provenance rows, one per image (PT-9)
     failed = []
 
@@ -1138,6 +1145,18 @@ def _process_one(image_path, plate_size, run_images, args):
                                "provenance_error": str(exc)})
         print("Process completed successfully")
         print(str(len(green_df_copy)) + ' plaques were found\n')
+        try:                                 # L12 ACC-3: advice only
+            import plaque_qc
+            if not len(green_df_copy) and not plaque_qc.exposure_cause(orig_image):
+                scale = "auto" if multiscale else "small" if small_plaques else "standard"
+                print("  " + plaque_qc.zero_plaque_sentence(scale, published=use_published))
+            if args.get('check_small') and not (small_plaques or multiscale or sensitive):
+                sentence = plaque_qc.small_check_sentence(
+                    len(green_df_copy), small_pass_count(image_path), published=use_published)
+                if sentence:
+                    print("  WARNING: " + sentence)
+        except Exception as exc:
+            print("  (small-plaque check skipped: %s)" % exc)
 
 
 multiscale = False    # --multiscale = the app's Auto (CT-R1 detection D1/D10b); never under --published
@@ -1228,6 +1247,21 @@ def _multiscale_flags(green_df, plaques, plate, image_size, orig_image):
     green_df['QC_FLAG'] = [f for f, _ in res]
     green_df['QC_REASON'] = [w for _, w in res]
     return green_df
+
+
+def small_pass_count(image_path):
+    """L12 ACC-3: how many plaques the -small pass finds on this image (one extra detection,
+    nothing written). The count `-small` itself would report."""
+    global small_plaques
+    previous, small_plaques = small_plaques, True
+    try:
+        image = read_and_dim(image_path)[0]
+        binary, _high, clr = process_image(image, 2.5)
+        green = filter_contours(get_contours(binary), binary.shape)[0]
+        green = check_duplicate_plaques(green.copy())
+        return sum(1 for c in green['CONTOURS'] if abs(get_mean_grey_colour(clr, c)) >= 40)
+    finally:
+        small_plaques = previous
 
 
 def renumerate_df(df):

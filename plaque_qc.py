@@ -340,6 +340,21 @@ def zero_plaque_sentence(scale, names=None, published=False):
             % (where, _ZERO_SIZE_WORD[scale], have, choose))
 
 
+# L12 ACC-3: Standard can miss most plaques of a small-plaque plate without finding zero
+SMALL_CHECK_RATIO, SMALL_CHECK_MIN_EXTRA = 2.0, 10
+
+
+def small_check_sentence(n_standard, n_small, published=False):
+    """The sentence for a plate where the Small pass finds at least twice as many plaques as
+    Standard did, and 10 or more extra; else ''. ``n_small`` comes from
+    plaque_size_tool.small_pass_count / engine_api.small_pass_count (about 3x Standard's time,
+    so no detection calls it by itself)."""
+    if n_small < SMALL_CHECK_RATIO * n_standard or n_small - n_standard < SMALL_CHECK_MIN_EXTRA:
+        return ""
+    return ("Standard found %d; the Small pass finds %d. If this plate has small plaques, choose "
+            "%s and detect again." % (n_standard, n_small, "Small" if published else "Small or Auto"))
+
+
 def _point_in_poly(x, y, poly):
     """Ray casting; ``poly`` is a sequence of (x, y)."""
     inside = False

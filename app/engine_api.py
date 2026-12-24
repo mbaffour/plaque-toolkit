@@ -36,6 +36,13 @@ def read_image(path):
     return pst.read_image_bgr(path)
 
 
+def small_pass_count(path, published=False):
+    """L12 ACC-3: how many plaques Plaque size "Small" finds on this image -- for
+    plaque_qc.small_check_sentence(n_standard, n_small). It is a whole detection (about 3x
+    Standard's time): call it off the UI thread. It takes the engine lock itself."""
+    return detect_single(path, scale="small", published=published)["n_plaques"]
+
+
 def rotate_flip(bgr, op):
     """Return a rotated/flipped copy of a BGR image. op ∈ {cw, ccw, fliph, flipv}."""
     import cv2
