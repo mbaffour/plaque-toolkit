@@ -53,12 +53,12 @@ def _victim(tmp_path, *names):
 # =========================================================================== V-security-1: links
 needs_links = pytest.mark.skipif(sys.platform.startswith("win"), reason="needs symbolic links")
 
-LINKS = ["out folder", "plate folder", "per_plate.csv", "all_plaques.csv", "stale_per_plate.csv",
+LINKS = ["plate folder", "per_plate.csv", "all_plaques.csv", "stale_per_plate.csv",
          "run_metadata.json", "stale_run_metadata.json", "a/data-green-a.csv",
          "a/stale_data-green-a.csv", "a/out_a.tif", "a/out_a_legend_text.txt",
          "a/out_a_legend_key.png", "a/a_plate.fiji.txt", "a/precise_a.csv", "a/a_pst.json",
          "a/plaqseg_a.csv", "a/plaqseg_overlay_a.jpg", "dangling table",
-         "dangling plate folder", "dangling out folder"]
+         "dangling plate folder"]
 
 
 @needs_links
@@ -69,21 +69,16 @@ def test_a_link_in_the_output_folder_is_refused_and_nothing_is_written(tmp_path,
     folder = _folder(tmp_path, "a.tif", "b.tif", "c.tif")
     out = os.path.join(folder, "out_batch")
     v = _victim(tmp_path, "file.txt", "per_plate.csv", "data-green-a.csv", "out_a.tif")
-    if what == "out folder":
-        link, target = out, str(v)
-    elif what == "dangling out folder":
-        link, target = out, str(tmp_path / "nowhere")
+    os.makedirs(out)
+    if what == "plate folder":
+        link, target = os.path.join(out, "a"), str(v)
+    elif what == "dangling plate folder":
+        link, target = os.path.join(out, "b"), str(tmp_path / "nowhere")
+    elif what == "dangling table":
+        link, target = os.path.join(out, "all_plaques.csv"), str(tmp_path / "nowhere")
     else:
-        os.makedirs(out)
-        if what == "plate folder":
-            link, target = os.path.join(out, "a"), str(v)
-        elif what == "dangling plate folder":
-            link, target = os.path.join(out, "b"), str(tmp_path / "nowhere")
-        elif what == "dangling table":
-            link, target = os.path.join(out, "all_plaques.csv"), str(tmp_path / "nowhere")
-        else:
-            link, target = os.path.join(out, what), str(v / "file.txt")
-            os.makedirs(os.path.dirname(link), exist_ok=True)
+        link, target = os.path.join(out, what), str(v / "file.txt")
+        os.makedirs(os.path.dirname(link), exist_ok=True)
     os.symlink(target, link)
     measured = []
     monkeypatch.setattr(engine_api, "detect_single", lambda *a, **k: measured.append(1))
@@ -98,6 +93,41 @@ def test_a_link_in_the_output_folder_is_refused_and_nothing_is_written(tmp_path,
     with pytest.raises(batch_measure.OutputFolderError):            # the Batch tab's pre-run check
         batch_measure.check_output_folder(out + os.sep, folder)
     assert measured == [] and _tree(str(tmp_path)) == before
+
+
+@needs_links
+@pytest.mark.parametrize("workers", [1, 3])
+def test_a_linked_output_folder_is_written_into(tmp_path, workers):
+    folder = _folder(tmp_path, "a.tif", "b.tif", "c.tif")
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    out = os.path.join(folder, "out_batch")
+    os.symlink(str(drive), out)
+    for _again in range(2):
+        res = batch_measure.batch_measure(folder, workers=workers)
+        assert res["errors"] == [] and res["out_dir"] == out
+        assert os.path.islink(out) and batch_measure.run_status(str(drive)) is True
+        assert sorted(os.listdir(drive)) == ["a", "all_plaques.csv", "b", "c", "per_plate.csv",
+                                             "run_metadata.json"]
+        assert (drive / "a" / "data-green-a.csv").is_file()
+    v = _victim(tmp_path, "file.txt")                      # a link inside it is still refused
+    os.remove(drive / "per_plate.csv")
+    os.symlink(str(v / "file.txt"), str(drive / "per_plate.csv"))
+    before = _tree(str(tmp_path))
+    with pytest.raises(batch_measure.OutputFolderError):
+        batch_measure.batch_measure(folder, workers=workers)
+    assert _tree(str(tmp_path)) == before
+
+
+@needs_links
+def test_an_output_folder_link_that_leads_nowhere_creates_nothing(tmp_path):
+    folder = _folder(tmp_path, "a.tif")
+    out = os.path.join(folder, "out_batch")
+    os.symlink(str(tmp_path / "unplugged"), out)
+    before = _tree(str(tmp_path))
+    with pytest.raises(batch_measure.OutputFolderError):
+        batch_measure.batch_measure(folder)
+    assert _tree(str(tmp_path)) == before
 
 
 @needs_links

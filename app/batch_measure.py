@@ -237,8 +237,10 @@ class OutputFolderError(OSError):
 
 # ---- links (L12 V-security-1) ---------------------------------------------------------- #
 # A symbolic link in the output folder sends a write, rename or delete somewhere else, so a run
-# that would meet one is refused before anything is written. Every path Batch writes is either
-# in this list, inside a folder that is checked, or a temporary one made new by tempfile.
+# that would meet one is refused before anything is written. The output folder itself may be a
+# link: it is the folder the user chose, and the run writes into what it leads to. Every path Batch
+# writes is either in this list, inside a folder that is checked, or a temporary one made new by
+# tempfile.
 def _is_outside(path, root):
     real, root = os.path.realpath(path), os.path.realpath(root)
     return real != root and not real.startswith(os.path.join(root, ""))
@@ -265,12 +267,8 @@ def _own_names(name, path):
 
 
 def check_links(out_dir, plates=()):
-    """Raise OutputFolderError when ``out_dir``, a file Batch writes in it, one of the per-plate
-    folders of ``plates`` [(name, image file)] or a file Batch writes there is a link."""
-    top = out_dir
-    while os.path.basename(top) in ("", ".") and os.path.dirname(top) != top:
-        top = os.path.dirname(top)              # "out/" must not hide that "out" is a link
-    _refuse_link(top, top if not os.path.islink(top) else os.path.dirname(top))
+    """Raise OutputFolderError when, inside ``out_dir``, a file Batch writes, one of the
+    per-plate folders of ``plates`` [(name, image file)] or a file Batch writes there is a link."""
     for f in COMBINED_FILES + ("run_metadata.json",):
         for n in (f, "stale_" + f):
             path = os.path.join(out_dir, n)
@@ -860,6 +858,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     if out_dir is None:
         out_dir = os.path.join(folder, "out_batch")
     check_output_folder(out_dir, folder)        # before anything is written
+    # a linked output folder is followed once, here, so the whole run writes to one place
+    shown_dir, out_dir = out_dir, os.path.realpath(out_dir)
 
     # detect_single kwargs for the non-precise modes. Honour the caller's
     # ``watershed`` flag, and let an explicit small=True still apply in published
@@ -1021,7 +1021,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     return {
         "summary_df": summary_df,
         "all_df": all_df,
-        "out_dir": out_dir,
+        "out_dir": shown_dir,           # the folder as the caller named it
         "keys": keys,                   # image file name -> its legend key (plaque_gui.plate_key)
         "n_images": N,
         "skipped": skipped,             # [{"file", "reason"}]: pictures not measured
