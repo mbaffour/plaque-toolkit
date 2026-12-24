@@ -596,4 +596,4 @@ def test_b_browser_preview_equals_download_area_and_failed_upload(browser_page, 
     page.set_input_files("#file", _write(tmp_path, "bad.csv", text="only\n1\n2\n")); _idle(page, 2)
     assert "Could not use bad.csv" in page.inner_text("#messages")
     assert page.query_selector("#fig img") is None
-    assert page.evaluate("() => [...document.querySelectorAll('a.shiny-download-link.ct-off')].length") == 13
+    assert page.evaluate("() => [...document.querySelectorAll('a.shiny-download-link.ct-off')].length") == 14  # L12: + the ZIP above the figures

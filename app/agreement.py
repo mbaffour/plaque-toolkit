@@ -66,6 +66,11 @@ def _num(cell):
     return None
 
 
+def _marked(cell):
+    """A cell that SAYS it is missing (NA, -, ...), as opposed to an empty one (L12 V-web-3)."""
+    return bool(str(cell).strip()) and is_missing_text(cell)
+
+
 def _cells(line):
     """Split one line into cells: tab, then semicolon, then comma-separated when the commas
     cannot be decimal commas (a '.' elsewhere, or ', '), else whitespace."""
@@ -100,6 +105,7 @@ def parse_values(text):
     chosen. Raises ``ValueError`` naming the line when a line in the middle is not a number
     or the rows have different numbers of cells (never a silent drop).
 
+    * A cell reading NA, N/A, NaN, null or - is a MISSING VALUE too (``None``, position kept).
     * A first line that is not purely numbers is a header (digits inside a header such as
       ``AREA_MM2`` are not data) and is skipped.
     * A blank line INSIDE the column is a MISSING VALUE that keeps its position (``None`` in the
@@ -122,13 +128,14 @@ def parse_values(text):
         return [], notes
     header = None
     first_no, first = lines[0]
-    if any(_num(c) is None for c in _cells(first) if c):
+    if any(_num(c) is None and not _marked(c) for c in _cells(first) if c):
         header = _cells(first)
         notes.append('Skipped the header line "%s".' % _clip(first))
         lines = lines[1:]
         while lines and is_blank(lines[0][1]):          # blank lines between the header and the data
             lines.pop(0)
     rows = []                                           # (line no, values) or (line no, None) = blank
+    n_marked = n_marked_lines = 0
     for no, l in lines:
         if is_blank(l):
             rows.append((no, None))
@@ -137,20 +144,28 @@ def parse_values(text):
         if any(not c for c in cells):
             raise ValueError('Line %d ("%s") has an empty cell. Remove it or fill it in; '
                              'nothing was computed.' % (no, _clip(l)))
-        vals = [_num(c) for c in cells]
-        if any(v is None for v in vals):
-            bad = next(c for c, v in zip(cells, vals) if v is None)
+        vals = [None if _marked(c) else _num(c) for c in cells]
+        n_marked += sum(_marked(c) for c in cells)
+        wrong = [c for c, v in zip(cells, vals) if v is None and not _marked(c)]
+        if wrong:
+            bad = wrong[0]
             what = "" if bad.strip() == l.strip() else ' ("%s" is not a number)' % _clip(bad, 20)
             raise ValueError('Line %d ("%s") is not a number%s. Remove or fix that line; '
                              'nothing was computed.' % (no, _clip(l), what))
+        if len(vals) == 1 and vals[0] is None:          # the whole line is "NA": a gap in place
+            n_marked_lines += 1
+            vals = None
         rows.append((no, vals))
     data = [r for r in rows if r[1] is not None]
-    n_blank = len(rows) - len(data)
+    n_blank = len(rows) - len(data) - n_marked_lines
     if not data:
         return [], notes
     if n_blank:
         notes.append("%d blank line%s inside the column read as missing value%s (the position is kept)."
                      % (n_blank, "" if n_blank == 1 else "s", "" if n_blank == 1 else "s"))
+    if n_marked:
+        notes.append("%d cell%s reading NA, N/A, NaN, null or - read as missing value%s (the position "
+                     "is kept)." % (n_marked, "" if n_marked == 1 else "s", "" if n_marked == 1 else "s"))
     if len(rows) == 1 and len(rows[0][1]) > 1:      # values typed on one line = a column
         notes.append("Read the %d values on line %d as one column." % (len(rows[0][1]), rows[0][0]))
         return list(rows[0][1]), notes
@@ -249,6 +264,15 @@ def _sd(a):
     return math.sqrt(sum((x - m) ** 2 for x in a) / (len(a) - 1))
 
 
+# L12 V-web-3: R's and Excel's ways of writing "no value": such a cell is a blank cell
+MISSING_TEXTS = ("", "na", "n/a", "nan", "null", "-")
+
+
+def is_missing_text(cell):
+    """True when a cell (the whole of it, any case) says there is no value."""
+    return str(cell).strip().strip("\"'").strip().lower() in MISSING_TEXTS
+
+
 def _finite(v):
     try:
         return v is not None and math.isfinite(float(v))
@@ -332,6 +356,18 @@ def _f_upper_quantile(p, d1, d2):
     return math.exp(0.5 * (lo + hi))
 
 
+def _icc_degenerate(ref, test):
+    """'' or why the data have no F interval: no residual variance, or no spread between the
+    plaques. Decided on the data, within rounding, so that float noise never yields an interval
+    of zero width (L12 V-web-2)."""
+    diff = [t - r for t, r in zip(test, ref)]
+    if _constant_difference(diff, test, ref):
+        return "the methods differ by a constant only, so there is no residual variance"
+    if _same_means([(t + r) / 2 for t, r in zip(test, ref)], list(ref) + list(test)):
+        return "every plaque has the same mean of the two methods, so the F interval is undefined"
+    return ""
+
+
 def icc_ci(tool, fiji, n_boot=None, seed=None):
     """95% CI of ICC(A,1) by the exact F interval of McGraw & Wong (1996), Table 7, case 2A
     (two-way, absolute agreement, single measure). CT-R1 SM-F15: replaces the percentile
@@ -343,7 +379,7 @@ def icc_ci(tool, fiji, n_boot=None, seed=None):
     ref, test = [float(v) for v in fiji], [float(v) for v in tool]
     msr, msc, mse = _icc_ms(ref, test)
     icc = icc_a1(ref, test)
-    if not _finite(icc) or icc >= 1.0 or mse <= 0:
+    if not _finite(icc) or icc >= 1.0 or mse <= 0 or _icc_degenerate(ref, test):
         return float("nan"), float("nan")
     from scipy import stats as _st
     a = k * icc / (n * (1 - icc))
@@ -356,7 +392,34 @@ def icc_ci(tool, fiji, n_boot=None, seed=None):
     fu = _f_upper_quantile(0.025, v, n - 1)
     lo = n * (msr - fl * mse) / (fl * (k * msc + (k * n - k - n) * mse) + n * msr)
     hi = n * (fu * msr - mse) / (k * msc + (k * n - k - n) * mse + n * fu * msr)
+    if _finite(lo) and _finite(hi) and abs(hi - lo) <= 1e-15 * max(1.0, abs(lo)):
+        return float("nan"), float("nan")        # L12 V-web-2: no width is no interval
     return float(lo), float(hi)
+
+
+def icc_interval_reason(s):
+    """'' when the ICC has a 95% interval, else why it has none (the one wording of the sentence,
+    the tables and the command line)."""
+    if _finite(s.get("icc_lo")) and _finite(s.get("icc_hi")):
+        return ""
+    if s["n"] < ICC_CI_MIN_N:
+        return "needs %d pairs" % ICC_CI_MIN_N
+    icc = s.get("icc")
+    if not _finite(icc):
+        return "the ICC itself could not be computed"
+    if icc >= 1.0:
+        return "agreement is perfect, so the interval has no width"
+    why = _icc_degenerate(s["fiji"], s["tool"]) if "tool" in s and "fiji" in s else ""
+    return why or "the interval cannot be computed when the methods differ by a very large offset"
+
+
+def icc_no_interval_text(s):
+    """'no interval could be estimated: ...', with the note on values outside -1 to 1."""
+    out = "no interval could be estimated: %s" % icc_interval_reason(s)
+    icc = s.get("icc")
+    if _finite(icc) and (icc < -1 or icc > 1):
+        out += "; ANOVA-based values can fall outside -1 to 1"
+    return out
 
 
 def _ba_slope(avg, diff):
@@ -367,7 +430,7 @@ def _ba_slope(avg, diff):
         return float("nan"), float("nan")
     mx, my = _mean(avg), _mean(diff)
     sxx = sum((a - mx) ** 2 for a in avg)
-    if sxx == 0:
+    if _same_means(avg, list(avg) + list(diff)):
         return float("nan"), float("nan")
     slope = sum((a - mx) * (d - my) for a, d in zip(avg, diff)) / sxx
     intercept = my - slope * mx
@@ -411,6 +474,29 @@ def regress(x, y):
     return slope, my - slope * mx
 
 
+REL_ZERO = 1e-9      # a spread this small beside the numbers it came from is float rounding
+
+
+def _is_zero(x, data):
+    """L12 V-web-1/2: True when ``x`` (a spread, range or width, in the units of ``data``) is zero
+    up to float rounding. Judged against the size of the numbers only, with no absolute floor, so
+    a small but real spread is never swallowed, whatever the unit."""
+    return abs(x) <= REL_ZERO * max([abs(v) for v in data] or [0.0])
+
+
+def limits_flat(s):
+    """True when the 95% limits of agreement have no width (every difference the same): limits
+    and bias are one line, and no point is outside it (L12 V-web-1)."""
+    return bool(s.get("constant_difference")) or _is_zero(
+        s["loa_hi"] - s["loa_lo"], list(s.get("tool", [])) + list(s.get("fiji", [])))
+
+
+def _same_means(avg, data):
+    """L12 V-web-2: every pair has the same mean of the two methods (exactly, or but for rounding):
+    no spread of sizes, so no interval for the ICC and no Bland-Altman slope."""
+    return _is_zero(max(avg) - min(avg), data)
+
+
 def check_pairs(tool, fiji):
     """Plain-language refusal BEFORE any statistic is computed (CT-R1 SM-F17): too few pairs,
     unequal lengths, non-numbers, identical columns, or a column with no spread."""
@@ -423,11 +509,11 @@ def check_pairs(tool, fiji):
         for i, v in enumerate(seq, start=1):
             if not _finite(v):
                 raise ValueError("Value %d of the %s column is not a number (%r)." % (i, name, v))
-    if all(float(a) == float(b) for a, b in zip(tool, fiji)):
+    if all(_is_zero(float(a) - float(b), [float(a), float(b)]) for a, b in zip(tool, fiji)):
         raise ValueError("The two columns are identical (every difference is 0), so there is "
                          "nothing to compare. Check that the two columns hold the two methods.")
     for name, seq in (("tool", tool), ("reference", fiji)):
-        if max(seq) == min(seq):
+        if _is_zero(max(seq) - min(seq), seq):
             raise ValueError("Every %s value is the same (%g), so r and the ICC cannot be "
                              "computed. Agreement needs plaques of different sizes." % (name, seq[0]))
 
@@ -436,8 +522,7 @@ def _constant_difference(diff, tool, fiji):
     """True when every tool - reference difference is the same up to float rounding (e.g. a
     fixed +0.1 offset): its spread is then 0, not 1e-17 noise that a t-test would call
     'significant' (CT-R1 SM-F17)."""
-    scale = max(1.0, max(abs(v) for v in list(tool) + list(fiji)))
-    return (max(diff) - min(diff)) <= 1e-9 * scale
+    return _is_zero(max(diff) - min(diff), list(tool) + list(fiji))
 
 
 def pct_bias_defined(bias, tool, fiji):
@@ -730,6 +815,8 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
                 out += " (ANOVA-based limits can fall outside -1 to 1)"
         else:
             out += ", with an intraclass correlation coefficient ICC(A,1) = %s" % _plain(icc)
+            if "icc_lo" in s and n >= ICC_CI_MIN_N:          # L12 V-web-2: say why
+                out += " (%s)" % icc_no_interval_text(s)
         if _finite(s.get("ccc")):
             out += ", and Lin's concordance correlation CCC = %s" % _plain(s["ccc"])
     out += "."
@@ -782,6 +869,11 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
             if avg and min(avg) > 0 and max(avg) / min(avg) < NARROW_RANGE:
                 out += (" The sizes span a narrow range (%s to %s %s), so a proportional bias could "
                         "not be seen." % (_plain(min(avg)), _plain(max(avg)), unit))
+    avg = s.get("avg")
+    if avg and not _finite(bs) and not s.get("constant_difference") \
+            and _same_means(avg, list(avg) + list(s.get("diff") or [])):
+        out += (" A proportional bias could not be tested: every plaque has the same mean of the "
+                "two methods.")
     if _finite(icc) and icc < 0.5:
         out += (" These two methods therefore cannot be used interchangeably for "
                 "individual %s; a similar group MEAN does not imply agreement, and any "
@@ -806,6 +898,9 @@ FIG_STYLE = {
     "zero": {"label": "zero difference", "kind": "line", "colour": "#c8d2ce", "ls": "-", "lw": 0.8},
     "bias": {"label": "mean bias", "kind": "line", "colour": _TEAL, "ls": "-", "lw": 1.7},
     "loa": {"label": "95% limits of agreement", "kind": "line", "colour": _AMB, "ls": "--", "lw": 1.3},
+    # L12 V-web-1: limits of zero width are drawn as the one line they are
+    "bias_loa": {"label": "mean bias = both 95% limits of agreement", "kind": "line", "colour": _TEAL,
+                 "ls": "-", "lw": 1.7},
 }
 FIG_FONT = "DejaVu Sans"         # ships with matplotlib: the same font on every machine
 FIG_RC = {"font.family": "sans-serif", "font.sans-serif": [FIG_FONT], "font.size": 9.0,
@@ -858,7 +953,7 @@ def key_entries(s, which="both"):
     if which in ("both", "scatter"):
         names += ["identity"] + (["fit"] if _finite(s.get("slope")) else [])
     if which in ("both", "bland"):
-        names += ["zero", "bias", "loa"]
+        names += ["zero"] + (["bias_loa"] if limits_flat(s) else ["bias", "loa"])
     return names
 
 
@@ -874,7 +969,8 @@ def figure_key(s, which="both"):
 def _out_split(s):
     """Flag which paired differences fall outside the 95% limits of agreement."""
     diff = s["diff"]
-    out = [d < s["loa_lo"] or d > s["loa_hi"] for d in diff]
+    flat = limits_flat(s)              # L12 V-web-1: float noise is not "outside" a zero width
+    out = [not flat and (d < s["loa_lo"] or d > s["loa_hi"]) for d in diff]
     keep = lambda seq, flag: [seq[i] for i in range(len(seq)) if out[i] == flag]
     return diff, keep, sum(out)
 
@@ -931,9 +1027,13 @@ def _draw_bland(ax2, s, unit, label_tool, label_manual):
     """Panel B - Bland-Altman difference plot; the bias and limits carry their values."""
     diff, keep, n_out = _out_split(s)
     ax2.axhline(0, **_line_kw("zero"))
-    ax2.axhline(s["bias"], **_line_kw("bias"))
-    ax2.axhline(s["loa_hi"], **_line_kw("loa"))
-    ax2.axhline(s["loa_lo"], **_line_kw("loa"))
+    flat = limits_flat(s)
+    if flat:
+        ax2.axhline(s["bias"], **_line_kw("bias_loa"))
+    else:
+        ax2.axhline(s["bias"], **_line_kw("bias"))
+        ax2.axhline(s["loa_hi"], **_line_kw("loa"))
+        ax2.axhline(s["loa_lo"], **_line_kw("loa"))
     _scatter(ax2, keep(s["avg"], False), keep(diff, False), "within")
     if n_out:
         _scatter(ax2, keep(s["avg"], True), keep(diff, True), "outside")
@@ -944,9 +1044,14 @@ def _draw_bland(ax2, s, unit, label_tool, label_manual):
     ax2.set_ylim(-yspan, yspan)
     up, dn = "+1.96 SD", "-1.96 SD"
     tr = ax2.get_yaxis_transform()
-    for y, txt, va in ((s["loa_hi"], "%s  %s" % (up, _signed(s["loa_hi"])), "bottom"),
-                       (s["bias"], "bias  %s" % _signed(s["bias"]), "bottom"),
-                       (s["loa_lo"], "%s  %s" % (dn, _signed(s["loa_lo"])), "top")):
+    values = [(s["loa_hi"], "%s  %s" % (up, _signed(s["loa_hi"])), "bottom"),
+              (s["bias"], "bias  %s" % _signed(s["bias"]), "bottom"),
+              (s["loa_lo"], "%s  %s" % (dn, _signed(s["loa_lo"])), "top")]
+    if flat:                           # one line, one label (three would print over each other)
+        values = [(s["bias"], "bias = limits  %s" % _signed(s["bias"]), "bottom")]
+        from matplotlib.transforms import offset_copy
+        tr = offset_copy(tr, fig=ax2.figure, y=5, units="points")   # clear of the points on it
+    for y, txt, va in values:
         ax2.text(0.985, y, txt, transform=tr, ha="right", va=va, fontsize=7.5, family="monospace",
                  color="#1f2430", zorder=5,
                  bbox=dict(boxstyle="square,pad=0.15", fc="#ffffff", ec="none", alpha=0.75))

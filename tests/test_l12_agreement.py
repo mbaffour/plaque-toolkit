@@ -62,7 +62,9 @@ def test_sci_s3_reversed_reference_has_no_interval_and_no_crash(mod):
     assert math.isnan(s["icc_lo"]) and math.isnan(s["icc_hi"]) and s["icc"] == pytest.approx(-1.5)
     sent = mod.report_sentence(s, "mm", "diameters")
     assert "did not appear to agree reliably with" in sent
-    assert "ICC(A,1) = -1.500, and Lin's" in sent
+    assert ("ICC(A,1) = -1.500 (no interval could be estimated: every plaque has the same mean of the "
+            "two methods, so the F interval is undefined; ANOVA-based values can fall outside -1 to 1), "
+            "and Lin's") in sent                                   # L12 V-web-2: says why
     assert "95% CI" not in sent.split("Bland-Altman")[0] and "nan" not in sent
 
 

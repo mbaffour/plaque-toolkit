@@ -6,11 +6,13 @@
 #
 # Run:   shiny run --reload plaque_stats/agreement/app_py.py     (or double-click the .bat)
 # ---------------------------------------------------------------------------------------------
+import atexit
 import base64
 import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -54,7 +56,9 @@ def read_pasted(text):
     file reader (ag.read_paired). A paste with no header line keeps its first pair: the columns
     are named tool (first) and reference (second). The text is never taken as a file name."""
     check_size(len((text or "").encode("utf-8")))
-    lines = [ln for ln in (text or "").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    kept = [(i, ln) for i, ln in enumerate((text or "").splitlines(), 1)
+            if ln.strip() and not ln.lstrip().startswith("#")]
+    lines, numbers = [ln for _i, ln in kept], [i for i, _ln in kept]
     if not lines:
         raise ValueError("nothing was pasted. Paste two columns, one plaque per line.")
 
@@ -74,20 +78,20 @@ def read_pasted(text):
         # Fiji" over two numbers would otherwise add an empty column and swap the two methods
         if len(words[0]) > 1 and all(len(w) == len(words[0]) and not any(c.endswith(",") for c in w)
                                      for w in words) \
-                and all(number(c) for w in words[1:] for c in w):
+                and all(number(c) or ag.is_missing_text(c) for w in words[1:] for c in w):
             sep, lines = "\t", ["\t".join(w) for w in words]       # columns separated by spaces
             first = lines[0]
         else:
             sep = ","
     cells = first.split(sep)
-    filled = [c for c in cells if c.strip() and c.strip().lower() not in ("na", "n/a", "nan", "-")]
+    filled = [c for c in cells if not ag.is_missing_text(c)]     # L12 V-web-3
     added = ""
     n_num = sum(number(c) for c in filled)
     if 0 < n_num < len(filled):        # not a header, not a pair: never silently lose the first line
         raise ValueError("the first line (%s) mixes numbers and text. Write plain numbers (1234.5, "
                          "a normal minus sign), or start with a line that only names the columns."
                          % first.strip()[:60])
-    if filled and n_num == len(filled):                            # no header line
+    if n_num == len(filled):                                       # no header line
         if sep == "," and len(cells) > 1 and not any("." in ln for ln in lines) \
                 and not any(", " in ln for ln in lines):
             raise ValueError("the commas could be decimal commas or column separators. Add a first "
@@ -95,10 +99,10 @@ def read_pasted(text):
                              "spreadsheet (tab-separated).")
         names = ["tool", "reference"] if len(cells) == 2 else \
                 ["column_%d" % (i + 1) for i in range(len(cells))]
-        lines = [sep.join(names)] + lines
+        lines, numbers = [sep.join(names)] + lines, [0] + numbers
         added = (" No header line: the columns were named %s, in the order pasted."
                  % ", ".join(names))
-    df, note = read_paired("\n".join(lines) + "\n", "the pasted text", is_text=True)
+    df, note = read_paired("\n".join(lines) + "\n", "the pasted text", is_text=True, line_numbers=numbers)
     return df, note + added
 
 
@@ -363,34 +367,15 @@ def compute(df, tool, manual, convert=False):
     return s
 
 
-def icc_na_reason(s):
-    """CT-R2 N9: why the ICC interval is not available (never a bare 'n/a')."""
-    n, icc = s["n"], s.get("icc")
-    if n < ag.ICC_CI_MIN_N:
-        return "needs %d pairs" % ag.ICC_CI_MIN_N
-    if not ag._finite(icc):
-        return "the ICC itself could not be computed"
-    if icc >= 1.0:
-        return "agreement is perfect, so the interval has no width"
-    try:
-        if ag._icc_ms(s["fiji"], s["tool"])[2] <= 0:
-            return "the methods differ by a constant only, so there is no residual variance"
-        msr, _msc, mse = ag._icc_ms(s["fiji"], s["tool"])
-        if msr <= 1e-12 * mse:                                # L12 SCI-S3
-            return "every plaque has the same mean of the two methods, so the F interval is undefined"
-    except Exception:                                         # noqa: BLE001
-        pass
-    return "the interval cannot be computed when the methods differ by a very large offset"
-
-
 def icc_cell(s):
     """CT-R1 F17 / CT-R2 N9: the interval, or 'n/a (reason)' - below the interval's minimum n
-    and whenever the engine cannot compute one."""
+    and whenever the engine cannot compute one. The reason is the engine's (L12 V-web-2)."""
     lo, hi = s.get("icc_lo"), s.get("icc_hi")
     if ag._finite(lo) and ag._finite(hi):
         ci = "[%s to %s]" % (ag._plain(lo), ag._plain(hi))
     else:
-        ci = "[n/a (%s)]" % icc_na_reason(s)
+        ci = "[n/a (%s)]" % (ag.icc_interval_reason(s) if s["n"] < ag.ICC_CI_MIN_N
+                             else ag.icc_no_interval_text(s))
     # the engine's rule (CT-R2 N8): the grade is the grade of the INTERVAL, none without one
     grade = ag.icc_grade_interval(lo, hi)
     return "%.3f  %s  (%s)" % (s["icc"], ci, ("%s, graded on the interval" % grade) if grade
@@ -616,15 +601,16 @@ def _fig_tab(k):
     pre = "" if k == "both" else k + "_"
     return ui.nav_panel(
         FIGURES[k][0],
-        # CT-R1 F7: the preview IS the PNG download, shown at the figure's own aspect
-        ui.div(ui.output_ui("fig" if k == "both" else "fig_" + k), class_="ct-fig"),
-        ui.tags.a("open full size", href="#", class_="ct-full", onclick="return ctOpenFull(this)",
-                  title="Open the figure at its own size in a new tab"),
+        # the downloads before the figure, as in the statistics web app (verifier: they were 500 px below)
         ui.div(ui.download_button("dl_%spng" % pre, "PNG"),
                ui.download_button("dl_%ssvg" % pre, "SVG (editable)"),
                ui.download_button("dl_%spdf" % pre, "PDF (editable)"),
                # CT-R1 F9: the figure rule's one-click legend key
-               ui.download_button("dl_key_" + k, "Legend key (PNG + SVG + PDF)")),
+               ui.download_button("dl_key_" + k, "Legend key (PNG + SVG + PDF)"), class_="my-2"),
+        # CT-R1 F7: the preview IS the PNG download, shown at the figure's own aspect
+        ui.div(ui.output_ui("fig" if k == "both" else "fig_" + k), class_="ct-fig"),
+        ui.tags.a("open full size", href="#", class_="ct-full", onclick="return ctOpenFull(this)",
+                  title="Open the figure at its own size in a new tab"),
         ui.h6("Legend text starter", style="margin-top:.6em"),
         ui.output_text_verbatim("key_text_" + k),
         ui.tags.button("Copy", class_="btn btn-sm btn-outline-secondary",
@@ -660,7 +646,12 @@ app_ui = ui.page_sidebar(
     ui.tags.script(JS),
     ui.output_ui("messages"),
     ui.navset_tab(
-        ui.nav_panel("Figures", ui.navset_pill(*[_fig_tab(k) for k in FIGURES])),
+        ui.nav_panel("Figures",
+                     # the result and the ZIP before the figures, on the first screen
+                     ui.div(ui.output_text("fig_sentence"), class_="my-2"),
+                     ui.div(ui.download_button("dl_zip", "⬇ Download EVERYTHING (ZIP)", class_="btn-primary"),
+                            class_="mb-2"),
+                     ui.navset_pill(*[_fig_tab(k) for k in FIGURES])),
         ui.nav_panel("Statistics",
                      ui.output_data_frame("stats_tbl"),
                      ui.h5("Paste-ready sentence"), ui.output_text_verbatim("sentence"),
@@ -758,8 +749,9 @@ def server(input, output, session):
         num = numeric_cols(df)
         if len(num) < 2:
             return ui.p("This file has %s numeric column%s (%s); agreement needs two: the tool's "
-                        "measurement and the reference." % (len(num), "" if len(num) == 1 else "s",
-                                                             ", ".join(num) or "none"),
+                        "measurement and the reference.%s" % (len(num), "" if len(num) == 1 else "s",
+                                                               ", ".join(num) or "none",
+                                                               ag.not_numbers_text(df, every=True)),
                         class_="text-danger")
         tguess, mguess = guess_columns(df)
         return ui.TagList(
@@ -955,12 +947,43 @@ def server(input, output, session):
     def sentence():
         return sentence_of(stats(), _unit(), input.what(), input.label_tool(), input.label_manual())
 
-    @render.download(filename=lambda: "agreement_results.zip")
-    def dl_all():
+    @render.text
+    def fig_sentence():
+        return sentence_of(stats(), _unit(), input.what(), input.label_tool(), input.label_manual())
+
+    def _zip_all():
         stats()
         _open()
         name, data = source.get()
         yield zip_bytes(raw.get(), _in("tool"), _in("manual"), _opts(), name, data)
 
+    @render.download(filename=lambda: "agreement_results.zip")
+    def dl_all():
+        yield from _zip_all()
 
-app = App(app_ui, server, static_assets={"/guide": HERE})   # serves GUIDE.html + its assets at /guide/
+    @render.download(filename=lambda: "agreement_results.zip")
+    def dl_zip():                              # the same ZIP, above the figures
+        yield from _zip_all()
+
+
+def _guide_static():
+    """The folder served at /guide/: a private one holding only the guide. Serving the app's own
+    folder published its code and any results/ written there (L12 SEC V-security-2). The guide's
+    picture is put inside the served copy, so it needs no second file."""
+    d = tempfile.mkdtemp(prefix="plaque_agreement_guide_")
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    src = os.path.join(HERE, "GUIDE.html")
+    if os.path.isfile(src):
+        with open(src, encoding="utf-8") as fh:
+            page = fh.read()
+        pic = os.path.join(HERE, "example_output.png")
+        if os.path.isfile(pic):
+            with open(pic, "rb") as fh:
+                data = base64.b64encode(fh.read()).decode("ascii")
+            page = page.replace('src="example_output.png"', 'src="data:image/png;base64,%s"' % data)
+        with open(os.path.join(d, "GUIDE.html"), "w", encoding="utf-8") as fh:
+            fh.write(page)
+    return d
+
+
+app = App(app_ui, server, static_assets={"/guide": _guide_static()})
