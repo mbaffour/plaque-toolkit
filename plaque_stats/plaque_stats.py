@@ -1155,6 +1155,17 @@ def _quiet(fn, *a, **kw):
             return None
 
 
+def _once(memo, what, groups, compute):
+    """L12 SP-5: a post-hoc test that one run needs twice (the analysis and its sensitivity check)
+    is computed once. `memo` is one run_stats() call's own dict; the key is the test and the exact
+    bytes of every sample, in order. A copy is returned."""
+    key = (what, tuple((g, v.tobytes()) for g, v in groups.items()))
+    if key not in memo:
+        memo[key] = compute()
+    out = memo[key]
+    return None if out is None else dict(out)
+
+
 def equal_variance_check(groups):
     """The extreme-pair variance check (CT-R1 SM-F5, supervisor rule shared with the R app):
     the samples with the largest and smallest unit-level SD, F = s2_max / s2_min,
@@ -1191,7 +1202,7 @@ def _n_range(ns, tg, uw):
     return "%d %ss" % (v[0], uw) if len(v) == 1 else "%d to %d %ss" % (v[0], v[-1], uw)
 
 
-def sensitivity_check(groups, order, tg, use_param, ctrl, uw="unit"):
+def sensitivity_check(groups, order, tg, use_param, ctrl, uw="unit", memo=None):
     """CT-R2 item 7: 3+ samples on the parametric path -- the omnibus p and the pairwise
     conclusions (adjusted p < 0.05) under equal variances (ANOVA + Tukey HSD) and without that
     assumption (Welch ANOVA + Games-Howell), computed directly from the unit values. None when it
@@ -1216,8 +1227,9 @@ def sensitivity_check(groups, order, tg, use_param, ctrl, uw="unit"):
                 "text": lead + ("Welch's ANOVA cannot be computed (a sample has zero variance), so the "
                                 "analysis could not be repeated without the equal-variance assumption.")}
     sub = {g: groups[g] for g in tg}
-    t = _quiet(tukey, sub) or {}
-    gh = games_howell(sub)
+    memo = {} if memo is None else memo
+    t = _once(memo, "tukey", sub, lambda: _quiet(tukey, sub)) or {}
+    gh = _once(memo, "games_howell", sub, lambda: games_howell(sub))
     sig_eq = {k for k, v in t.items() if v == v and v < 0.05}
     sig_w = {k for k, v in gh.items() if v == v and v < 0.05}
     diffs = (["%s vs %s is significant only with equal variances assumed (Tukey HSD)" % k
@@ -1371,6 +1383,7 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
         use_param = (parametric == "parametric")
         choice = "`--parametric %s` was chosen by the user." % parametric
 
+    memo = {}                                  # L12 SP-5: Tukey / Games-Howell once per run
     k = len(order)
     ctrl = None
     if posthoc_req == "dunnett" and k > 2:
@@ -1482,7 +1495,8 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
                                  "classic ANOVA + Tukey HSD were used instead.")
                 else:
                     omni["test"] = "Welch ANOVA"; omni["p"] = pw
-                    posthoc = games_howell({g: groups[g] for g in order})
+                    every = {g: groups[g] for g in order}
+                    posthoc = _once(memo, "games_howell", every, lambda: games_howell(every))
                     omni["posthoc"] = "Games-Howell"
                     if equal_var == "auto":
                         warns.append("Levene %s: group variances differ, so Welch's ANOVA and "
@@ -1495,7 +1509,8 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
                     posthoc, omni["_dunnett_ci"] = dunnett({g: groups[g] for g in order}, ctrl)
                     omni["posthoc"] = "Dunnett"
                 else:
-                    posthoc = _quiet(tukey, {g: groups[g] for g in order}) or {}
+                    every = {g: groups[g] for g in order}
+                    posthoc = _once(memo, "tukey", every, lambda: _quiet(tukey, every)) or {}
                     omni["posthoc"] = "Tukey HSD"
                 if omni["p"] != omni["p"]:
                     notes.append("All values are identical within and between the samples, so no test "
@@ -1615,7 +1630,7 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
             return {"available": False, "reason": why}
     omni["power"] = _extra("power estimate", power_summary, groups, detect=det)
     omni["sensitivity"] = _extra("sensitivity check", sensitivity_check, groups, order, tg,
-                                 use_param, ctrl, uw)
+                                 use_param, ctrl, uw, memo)
     if (omni["sensitivity"] or {}).get("available") is False:
         omni["sensitivity"]["text"] = "not available (%s)." % omni["sensitivity"]["reason"]
     omni["icc"] = _extra("between-plate variance share", plate_variance_share, df)

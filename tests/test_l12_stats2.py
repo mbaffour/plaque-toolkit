@@ -155,3 +155,33 @@ def test_sp2_grouped_mode(monkeypatch):
                                 dict(order=["B", "A"]), dict(value="area_mm2")), start=2):
         A.compute(df, _sel(df, **dict(base, **change)), None, cache)
         assert len(calls) == n, change
+
+
+# ------------------------------------------------------------------------- SP-5
+def _units_frame(sds, plates=6, seed=5):
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame([{"group": g, "replicate": "p%d" % p, "value": float(rng.normal(2 + .2 * i, sd))}
+                         for i, (g, sd) in enumerate(zip("ABC", sds)) for p in range(plates)
+                         for _ in range(4)])
+
+
+@pytest.mark.parametrize("kw", [dict(equal_var="yes"), dict(equal_var="no")], ids=["tukey", "welch"])
+def test_sp5_each_post_hoc_test_runs_once(monkeypatch, kw):
+    df = _units_frame((.1, .3, .6))
+    before = ps.run_stats(df, list("ABC"), "auto", "parametric", **kw)
+    t, gh = _count(monkeypatch, "tukey"), _count(monkeypatch, "games_howell")
+    omni, posthoc, _u, _r = ps.run_stats(df, list("ABC"), "auto", "parametric", **kw)
+    assert (len(t), len(gh)) == (1, 1)
+    assert repr(omni) == repr(before[0]) and dict(posthoc) == dict(before[1])
+    assert omni["sensitivity"]["text"].startswith("omnibus p")
+
+
+def test_sp5_a_one_plate_sample_gets_its_own_sensitivity_computation(monkeypatch):
+    """The main test is handed every sample, the sensitivity check only the testable ones: other
+    bytes, so nothing is reused."""
+    df = _units_frame((.2, .2, .2), plates=4)
+    df = df[~((df["group"] == "C") & (df["replicate"] != "p0"))]
+    df = pd.concat([df, _units_frame((.2,), plates=4, seed=9).assign(group="D")])
+    t = _count(monkeypatch, "tukey")
+    omni = ps.run_stats(df, list("ABCD"), "auto", "parametric", equal_var="yes")[0]
+    assert len(t) == 2 and "C cannot" in omni["sensitivity"]["text"]
