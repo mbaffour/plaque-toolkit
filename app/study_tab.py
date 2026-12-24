@@ -1961,6 +1961,11 @@ class StudyTab(QWidget):
                 out.append(sub)
         return out
 
+    @staticmethod
+    def _column(metric_key):
+        """The measured column the engine is given (and names its files and sentences by)."""
+        return "diameter_mm" if metric_key == "diam" else "area_mm2"
+
     def _opts(self, metric_key):
         ps = _engine()
         o = dict(ps.DEFAULTS)
@@ -2172,7 +2177,7 @@ class StudyTab(QWidget):
             self._invalidate_analysis()
             self._warn("Add at least two plates (ideally ≥2 samples) before analyzing."); return
         metric_key = self.metric_sel.currentData()
-        vcol = "diameter_mm" if metric_key == "diam" else "area_mm2"
+        vcol = self._column(metric_key)
         metric_name = "Diameter (mm)" if metric_key == "diam" else "Area (mm²)"
         tidy = self._tidy_frame()
         df = tidy.rename(columns={vcol: "value"})[["group", "subgroup", "replicate", "value"]].copy()
@@ -2473,7 +2478,9 @@ class StudyTab(QWidget):
                      % (100 * icc["icc"], icc["icc"], icc["n_plates"], icc["n_plaques"]))
         L += ["⚠ " + w for w in omni.get("warnings") or []]
         L += ["Note: " + n for n in omni.get("notes") or []]
-        sentence = [ps.paste_sentence(metric_name, summ, omni, unit, have_rep, o, centers=centers)]
+        # L12 analyze3: the COLUMN name, so the screen words the values and units as the ZIP's report
+        sentence = [ps.paste_sentence(self._column(pl["metric_key"]), summ, omni, unit, have_rep, o,
+                                      centers=centers)]
         ft = self._figure_text()
         if ft:
             sentence += ["", "Figure: " + ft]
@@ -2498,7 +2505,7 @@ class StudyTab(QWidget):
         L += ["", "Check"]
         L += ["⚠ " + w for w in warns]
         L += ["Note: " + n for n in notes]
-        sentence = [ps.paste_sentence(pl["metric_name"], comp=comp, unit=unit, control=control,
+        sentence = [ps.paste_sentence(self._column(pl["metric_key"]), comp=comp, unit=unit, control=control,
                                       opts=self._opts(pl["metric_key"]))]
         ft = self._figure_text()
         if ft:
@@ -3031,7 +3038,7 @@ class StudyTab(QWidget):
         _legend_key()                                       # imported on the UI thread
         kind, pl = self._last
         metric_key = pl["metric_key"]
-        vcol = "diameter_mm" if metric_key == "diam" else "area_mm2"
+        vcol = self._column(metric_key)
         opts = self._opts(metric_key)
         formats = ["png", "svg", "pdf", "tiff"]
         # L12 SP-1: everything that reads a widget is taken here, on the UI thread

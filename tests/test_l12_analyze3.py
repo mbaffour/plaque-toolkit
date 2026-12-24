@@ -257,3 +257,25 @@ def test_custom_gives_the_users_own_size_back(tab):
     assert (tab.width_in.value(), tab.height_in.value(), tab.point_size.value()) == (6.5, 4.2, 11)
     assert tab._opts("diam") == before and "size_scale" not in before
     assert not hasattr(type(tab), "SIZE_PRESETS")                     # no numbers of its own
+
+
+# --------------------------------------------------------------------------- 4: one sentence
+@pytest.mark.parametrize("key,column,unit,name", [("diam", "diameter_mm", "mm", "Diameter"),
+                                                  ("area", "area_mm2", "mm²", "Area")])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_the_screen_sentence_is_the_zip_reports(tab, monkeypatch, tmp_path, grouped, key, column, unit, name):
+    df = _grouped() if grouped else _wide()
+    df["area_mm2"] = (3.14159 * df["diameter_mm"] ** 2 / 4).round(4)
+    tab._load_frame(df)
+    tab.metric_sel.setCurrentIndex(tab.metric_sel.findData(key))
+    tab.analyse_btn.click()
+    assert tab.err.text() == ""
+    screen = tab.report.toPlainText()
+    _save_as(monkeypatch, tmp_path / "all.zip")
+    tab.zip_btn.click()
+    z = zipfile.ZipFile(tmp_path / "all.zip")
+    stem = "grouped_report_" if grouped else "report_"
+    md = z.read(stem + column + ".md").decode()
+    paste = re.search(r"## Paste-ready sentence\n+> (.*)", md).group(1).strip()
+    assert paste in screen.splitlines(), (paste, screen)
+    assert re.search(r"\d %s(?![²\w])" % unit, paste) and name.lower() in paste.lower() and "(%s)" % unit not in paste
