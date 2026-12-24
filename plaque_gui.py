@@ -15,6 +15,9 @@ Manual measurements use the exact same pixel->mm calibration as the automatic on
 so the numbers are directly comparable. Output files (overwritten on Save):
   out/data-green-<name>.csv   (adds a SOURCE column: auto / manual)
   out/out_<name>.<ext>        (auto plaques green, manual plaques blue)
+  out/out_<name>_legend_key.<ext> (+ .png)  which outline colour / line means what
+  out/out_<name>_legend_text.txt            the same as a sentence for a figure legend
+  (--key-on-figure also places that key on out_<name>.<ext>, in a margin beside it)
 
 Usage:
   python plaque_gui.py -i IMAGE [-p PLATE_MM] [-small]
@@ -1458,13 +1461,29 @@ def save_results(plaques, orig_bgr, image_path, out_dir, pxl_per_mm, lawn_gray=N
     return csv_path, img_path, len(rows)
 
 
+def report_key_files(img_path, n_plaques):
+    """After save_results(write_key=True), say where the legend key went. A key never breaks a
+    save, so a failure there is silent: name it here instead (L12 keys5). No plaque, no key."""
+    if not n_plaques:
+        return
+    base = os.path.splitext(img_path)[0]
+    if os.path.exists(base + "_legend_text.txt"):
+        print("Legend key       -> %s" % ", ".join(
+            "%s_legend_key.%s" % (base, f) for f in _key_formats(img_path)))
+        print("Legend text      -> %s_legend_text.txt" % base)
+    else:
+        print("NOTE: no legend key was written for %s (it needs matplotlib); the picture and "
+              "the measurements are saved." % img_path)
+
+
 # --------------------------------------------------------------------------- #
 #  Interactive editor
 # --------------------------------------------------------------------------- #
 class PlaqueEditor:
     def __init__(self, display_rgb, orig_bgr, proc_gray, plaques, pxl_per_mm,
                  image_path, out_dir, candidates=None, lawn_gray=None, plate=None,
-                 small=False, plate_size=None, sensitive=False, fig=None):
+                 small=False, plate_size=None, sensitive=False, fig=None, key_on_figure=False):
+        self.key_on_figure = bool(key_on_figure)   # L12 keys5: --key-on-figure
         self._ext_fig = fig          # if given, embed into this figure (e.g. inside a Qt app)
         self.display_rgb = display_rgb
         self.orig_bgr = orig_bgr
@@ -1757,9 +1776,11 @@ class PlaqueEditor:
     def _save(self):
         csv_path, img_path, n = save_results(
             self.plaques, self.orig_bgr, self.image_path, self.out_dir,
-            self.pxl_per_mm, self.lawn_gray)
+            self.pxl_per_mm, self.lawn_gray,
+            write_key=True, key=self.key_on_figure)          # L12 keys5: a save ships its key
         print(f"Saved {n} plaques -> {csv_path}")
         print(f"Annotated image  -> {img_path}")
+        report_key_files(img_path, n)
         self._title(f"SAVED {n} plaques to {os.path.relpath(csv_path)}")
 
     def _help(self):
@@ -1786,9 +1807,12 @@ def parse_args():
                     help="split touching/merged plaques via watershed before editing")
     ap.add_argument("-sensitive", "--sensitive", action="store_true",
                     help="also catch very small plaques (lowers size gates; more, noisier; off under --published)")
+    ap.add_argument("--key-on-figure", action="store_true",
+                    help="also place the legend key on the saved picture, in a margin beside it "
+                         "(the key is always written next to it as out_<name>_legend_key)")
     a = ap.parse_args()
     return ((a.image_opt or a.image), a.plate_size, a.small_plaque, a.out, a.selftest,
-            a.published, a.watershed, a.sensitive)
+            a.published, a.watershed, a.sensitive, a.key_on_figure)
 
 
 def pick_file():
@@ -1807,7 +1831,8 @@ def pick_file():
 
 
 def main():
-    image, plate_size, small, out_dir, selftest, published, watershed, sensitive = parse_args()
+    (image, plate_size, small, out_dir, selftest, published, watershed, sensitive,
+     key_on_figure) = parse_args()
     pst.use_published = published
     pst.watershed_enabled = bool(watershed) and not published
     if not image:
@@ -1844,13 +1869,16 @@ def main():
             print(f"auto-trace OK (area={area:.0f}px)")
         else:
             print("auto-trace returned None at the test point (acceptable)")
-        csv_path, img_path, n = save_results(plaques, orig, image, out_dir, ppm, lawn_gray)
+        csv_path, img_path, n = save_results(plaques, orig, image, out_dir, ppm, lawn_gray,
+                                             write_key=True, key=key_on_figure)
         print(f"SELFTEST saved {n} rows -> {csv_path}")
         print(f"SELFTEST image     -> {img_path}")
+        report_key_files(img_path, n)
         return
 
     PlaqueEditor(display_rgb, orig, proc, plaques, ppm, image, out_dir, candidates, lawn_gray,
-                 plate=plate, small=small, plate_size=plate_size, sensitive=sensitive).show()
+                 plate=plate, small=small, plate_size=plate_size, sensitive=sensitive,
+                 key_on_figure=key_on_figure).show()
 
 
 if __name__ == "__main__":

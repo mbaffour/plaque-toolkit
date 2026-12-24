@@ -24,6 +24,8 @@ Decided pipeline (PlaqSeg-primary, PST-recall-boost, dish-calibrated):
      equiv-diameter from area_pxl; recovered blobs use 2*r_px*mm_per_px.
  10. Output: per-plaque CSV (X,Y,DIAMETER_MM,SOURCE,CONFIRMED) + colored overlay
      (green=PlaqSeg, blue=recovered, cyan lawn ring, dish circle) + summary row.
+     Beside the overlay: precise_overlay_<tag>_legend_key.jpg (+ .png) and
+     precise_overlay_<tag>_legend_text.txt, listing the circles drawn on that picture.
 
 Usage:
   python combine.py PST_JSON PLAQSEG_CSV OUT_DIR TAG
@@ -104,6 +106,66 @@ BLOB_MAX_SIGMA = 16.0
 BLOB_NUM_SIGMA = 12
 BLOB_THRESHOLD = 0.035
 BLOB_OVERLAP = 0.6
+
+# overlay circle colours (BGR): the drawing and its legend key both read these (L12 keys5)
+DISH_BGR = (0, 165, 255)       # orange
+LAWN_BGR = (255, 255, 0)       # cyan
+PLAQSEG_BGR = (0, 220, 0)      # green
+RECOVERED_BGR = (255, 0, 0)    # blue
+
+
+# --------------------------------------------------------------------------- #
+#  Legend key of the overlay (the standing figure rule)
+# --------------------------------------------------------------------------- #
+def overlay_classes(ov, base, final, had_plate):
+    """[(name, BGR)] of the circles that are really on this overlay. A class none of whose
+    pixels survives on the picture (nothing of that kind, or the circle lies outside the frame)
+    is not listed. ``base`` is the image the overlay was drawn on."""
+    sources = {d["source"] for d in final}
+    by = [w for k, w in (("pst", "the classic detector (PST)"), ("blob", "blob search"))
+          if k in sources]
+    spec = []
+    if "plaqseg" in sources:
+        spec.append(("plaque found by PlaqSeg", PLAQSEG_BGR))
+    if by:
+        spec.append(("plaque recovered by %s" % " or ".join(by), RECOVERED_BGR))
+    if had_plate:
+        spec.append(("detected dish", DISH_BGR))
+        spec.append(("searched area (inner %g %% of the dish radius)" % round(100 * LAWN_FRAC, 1),
+                     LAWN_BGR))
+    changed = (ov != base).any(axis=2)          # the photo itself may hold the same colour
+    return [(n, c) for n, c in spec if (changed & (ov == c).all(axis=2)).any()]
+
+
+def _legend_key_module():
+    """plaque_stats/legend_key.py, else a flat legend_key.py (as make_figure.py). Imported
+    here, not at the top: it needs matplotlib, which a measurement does not."""
+    try:
+        from plaque_stats import legend_key
+        legend_key.entry                        # a flat plaque_stats.py has no such module
+    except Exception:                           # noqa: BLE001
+        import legend_key
+    return legend_key
+
+
+def write_overlay_key(spec, overlay_path):
+    """<overlay>_legend_key.jpg (+ .png) and <overlay>_legend_text.txt. Those of an earlier
+    run go first, so they never describe another picture. A key never stops a measurement."""
+    base = os.path.splitext(overlay_path)[0]
+    try:
+        for end in ("_legend_key.jpg", "_legend_key.png", "_legend_text.txt"):
+            if os.path.lexists(base + end):
+                os.remove(base + end)
+        if not spec:
+            return
+        lk = _legend_key_module()
+        entries = [lk.entry(name, "#%02X%02X%02X" % bgr[::-1], kind="line", linestyle="-",
+                            linewidth=2.0) for name, bgr in spec]
+        key = lk.make_key(entries, title="Outlines", fontsize=9.0, frameon=True)
+        lk.write_key_files(key, base, formats=("jpg", "png"))
+    except Exception as e:                      # noqa: BLE001
+        print("NOTE: no legend key was written for %s (%s: %s). It needs matplotlib; the "
+              "measurements are not affected." % (overlay_path, type(e).__name__, e))
 
 
 # --------------------------------------------------------------------------- #
@@ -443,14 +505,14 @@ def combine_detections(pst, ps_all, out_dir, tag, blob_enabled=True, bgr=None,
 
     ov = bgr.copy()
     if had_plate:                                                         # only when a dish exists
-        cv2.circle(ov, (int(cx), int(cy)), int(radius), (0, 165, 255), 3)  # dish (orange)
-        cv2.circle(ov, (int(cx), int(cy)), int(lawn_r), (255, 255, 0), 3)  # lawn (cyan)
+        cv2.circle(ov, (int(cx), int(cy)), int(radius), DISH_BGR, 3)
+        cv2.circle(ov, (int(cx), int(cy)), int(lawn_r), LAWN_BGR, 3)
     rdraw = max(int(round(match_r)), 6)
     for d in final:
         if d["source"] == "plaqseg":
-            col = (0, 220, 0)       # green = PlaqSeg / confirmed
+            col = PLAQSEG_BGR       # green = PlaqSeg / confirmed
         else:
-            col = (255, 0, 0)       # blue = recovered (PST / blob)
+            col = RECOVERED_BGR     # blue = recovered (PST / blob)
         cv2.circle(ov, (int(d["x"]), int(d["y"])), rdraw, col, 3)
     txt = "PlaqSeg=%d  +PST=%d  +blob=%d  final=%d  [%s]" % (
         n_plaqseg, len(pst_recovered), len(blob_recovered), n_final, regime)
@@ -503,6 +565,7 @@ def combine_detections(pst, ps_all, out_dir, tag, blob_enabled=True, bgr=None,
     sum_path = os.path.join(out_dir, "summary_%s.json" % tag)
     with open(sum_path, "w") as f:
         json.dump(summary, f, indent=2)
+    write_overlay_key(overlay_classes(ov, bgr, final, had_plate), ov_path)     # L12 keys5
     return summary
 
 
