@@ -2210,15 +2210,16 @@ class StudyTab(QWidget):
         sc = self._stat_choices()
 
         def compute():                                      # L12 SP-1: no widgets in here
-            omni, posthoc, unit, have_rep = ps.run_stats(
-                df, order, "auto", sc["parametric"], equal_var=sc["equal_var"], posthoc=sc["posthoc"],
-                control=sc["control"], detect=sc.get("detect"))
+            stats = study_jobs.Computed(
+                ps.run_stats, df, order, "auto", sc["parametric"], equal_var=sc["equal_var"],
+                posthoc=sc["posthoc"], control=sc["control"], detect=sc.get("detect"))
+            omni, posthoc, unit, have_rep = stats.value
             sw = ps.size_warning(df["value"].values, metric_name)      # CT-R3 F8 (as the engine's ZIP)
             if sw:
                 omni["warnings"].insert(0, sw)
             return (omni, posthoc, unit, have_rep, ps.group_summary(df, order, unit=unit),
-                    ps.replicate_means(df))
-        omni, posthoc, unit, have_rep, summ, rep = self._off_thread(compute)
+                    ps.replicate_means(df), stats)
+        omni, posthoc, unit, have_rep, summ, rep, stats = self._off_thread(compute)
         pairwise = pd.DataFrame(omni.get("pairwise") or [])
         empty = [s["group"] for s in self._samples if s["group"] not in present]
         if empty:          # a sample without plaques (of this metric) cannot be drawn or tested
@@ -2243,7 +2244,8 @@ class StudyTab(QWidget):
                                   "metric_name": metric_name, "metric_key": metric_key,
                                   "summary": summ, "replicates": rep, "pairwise": pairwise,
                                   "stat_choices": dict(sc), "data_note": self._data_note,
-                                  "plate_warns": list(self._plate_warns), "one_plate": one_plate})
+                                  "plate_warns": list(self._plate_warns), "one_plate": one_plate,
+                                  "computed": stats})
         self._redraw()
 
         n_plates = int(df.dropna(subset=["replicate"]).drop_duplicates(["group", "replicate"]).shape[0])
@@ -2509,11 +2511,12 @@ class StudyTab(QWidget):
         parametric = self.param_sel.currentData()
 
         def compute():                                      # L12 SP-1: no widgets in here
-            return (ps.grouped_stats(df, group_order, sub_order, control, parametric,
-                                     return_info=True),
+            return (study_jobs.Computed(ps.grouped_stats, df, group_order, sub_order, control,
+                                        parametric, return_info=True),
                     ps._plate_means_gs(df),
                     ps.size_warning(df["value"].values, metric_name))   # CT-R3 F8 (as the engine's ZIP)
-        (summ, comp, unit, info), pm, sw = self._off_thread(compute)
+        stats, pm, sw = self._off_thread(compute)
+        summ, comp, unit, info = stats.value
         warns = ([sw] if sw else []) + list(info.get("warnings") or []) + list(self._plate_warns)
         if excluded:
             warns.append("%d plate(s) without a 2nd-factor tag were EXCLUDED (%d analyzed). Clear all "
@@ -2524,7 +2527,8 @@ class StudyTab(QWidget):
                                   "metric_name": metric_name, "metric_key": metric_key,
                                   "summary": summ, "replicates": pm, "info": info, "warns": warns,
                                   "stat_choices": {"parametric": parametric},
-                                  "data_note": self._data_note, "plate_warns": list(self._plate_warns)})
+                                  "data_note": self._data_note, "plate_warns": list(self._plate_warns),
+                                  "computed": stats})
         self._redraw()
 
         self._chips["groups"].setText("%d×%d" % (len(group_order), len(sub_order)))
@@ -2550,13 +2554,15 @@ class StudyTab(QWidget):
         return True
 
     # ---------------------------------------------------------------- figure
-    def _build_fig(self, opts):
+    def _build_fig(self, opts, plot=None):
+        """`plot`: the engine's figure function, when the caller has replaced it on the module."""
         ps = _engine()
         kind, pl = self._last
+        plot = plot or (ps.plot_violin if kind == "single" else ps.plot_grouped)
         if kind == "single":
-            return ps.plot_violin(pl["df"], pl["order"], opts, pl["metric_name"], pl["posthoc"])
+            return plot(pl["df"], pl["order"], opts, pl["metric_name"], pl["posthoc"])
         o = dict(opts); o["_sublabel"] = "2nd factor"
-        return ps.plot_grouped(pl["df"], pl["group_order"], pl["sub_order"], pl["control"], o,
+        return plot(pl["df"], pl["group_order"], pl["sub_order"], pl["control"], o,
                                pl["metric_name"], pl["comparisons"])
 
     def _render(self, opts):
@@ -3002,17 +3008,23 @@ class StudyTab(QWidget):
                     sc = stat_choices
                     args.update({"subgroup": None, "equal_var": sc["equal_var"], "posthoc": sc["posthoc"],
                                  "control": sc["control"], "detect": sc.get("detect")})
-                res = ps.run(args)
-                # the figure files: the screen's own figure, at the chosen size and Export DPI (F20)
-                base = os.path.join(out, ("grouped_%s" if kind == "grouped" else "violin_%s") % ps._safe(res["metric"]))
-                fig = self._build_fig(opts)
-                try:
-                    zip_size = [round(float(x), 3) for x in fig.get_size_inches()]
+                # L12 SP-10: the engine's run draws the figure and saves it ONCE: it is given the
+                # screen's own figure (CT-R2), saved by the tab's rule -- the chosen size and Export
+                # DPI (F20) -- and the statistics already computed for the screen
+                name = "plot_grouped" if kind == "grouped" else "plot_violin"
+                stats_name = "grouped_stats" if kind == "grouped" else "run_stats"
+                plot, shown = getattr(ps, name), {}
+
+                def save(fig, base, _args):
+                    shown["size"] = [round(float(x), 3) for x in fig.get_size_inches()]
                     for fmt in formats:
                         self._save_figure_file(fig, "%s.%s" % (base, fmt), opts["dpi"])
-                    fig_text = self._figure_text(fig)
-                finally:
-                    ps.plt.close(fig)
+                    shown["text"] = self._figure_text(fig)
+                swap = {name: lambda *a, **k: self._build_fig(opts, plot), "_save_fig": save,
+                        stats_name: pl["computed"].replay(getattr(ps, stats_name))}
+                with study_jobs.replaced(ps, **swap):
+                    ps.run(args)
+                zip_size, fig_text = shown["size"], shown["text"]
                 # provenance: no temp paths; the Toolkit's version (CT-R1 F25)
                 for f in os.listdir(out):
                     if f.startswith("run_config_") and f.endswith(".json"):

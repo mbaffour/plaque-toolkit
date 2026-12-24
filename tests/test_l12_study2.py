@@ -2,12 +2,14 @@
 
 Real widgets of a real MainWindow, offscreen; only the modal dialogs are replaced.
 """
+import functools
 import os
 import sys
 import threading
 import time
 import zipfile
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -144,3 +146,56 @@ def test_sp1_errors_arrive_as_the_same_plain_messages(st, monkeypatch, tmp_path)
     st.analyse_btn.click()
     assert st.err.text().startswith("Analysis failed: choose Variances: Unequal (Welch) The previous")
     assert st.report.toPlainText() == before and st.zip_btn.isEnabled() and st.isEnabled()
+
+
+# --------------------------------------------------------------------------- SP-10
+def _grouped_frame():
+    rng = np.random.default_rng(3)
+    rows = []
+    for g, m in (("P1", 1.0), ("P2", 1.5)):
+        for sub, k in (("hostA", 0.0), ("hostB", 0.4)):
+            for rep in ("1", "2", "3"):
+                rows += [(g, sub, rep, round(float(v), 3)) for v in rng.normal(m + k, 0.1, 12)]
+    return pd.DataFrame(rows, columns=["group", "subgroup", "replicate", "diameter_mm"])
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_sp10_the_zip_draws_the_figure_once_and_reuses_the_screen_statistics(
+        win, monkeypatch, tmp_path, grouped):
+    ps = ST._engine()
+    tab = win.study_tab
+    tab._load_frame(_grouped_frame() if grouped else pd.read_csv(EXAMPLE))
+    count = {}
+
+    def counted(module, name):
+        real = getattr(module, name)
+
+        def fn(*a, **k):
+            count[name] = count.get(name, 0) + 1
+            return real(*a, **k)
+        # keep the signature the tab reads when it remembers the call
+        monkeypatch.setattr(module, name, functools.wraps(real)(fn))
+    stats = "grouped_stats" if grouped else "run_stats"
+    plot = "plot_grouped" if grouped else "plot_violin"
+    counted(ps, stats)
+    counted(ps, plot)
+    tab.analyse_btn.click()
+    count.clear()
+    save_as(monkeypatch, tmp_path / "a.zip")
+    tab.zip_btn.click()
+    assert tab.err.text() == ""
+    assert count == {plot: 1}
+    stem = "grouped_diameter_mm" if grouped else "violin_diameter_mm"
+    cached = zipfile.ZipFile(tmp_path / "a.zip")
+    # the same tables as when the engine computes them again
+    tab._last[1]["computed"]._call[1]["parametric"] = "not this"
+    save_as(monkeypatch, tmp_path / "b.zip")
+    tab.zip_btn.click()
+    assert count == {plot: 2, stats: 1}
+    fresh = zipfile.ZipFile(tmp_path / "b.zip")
+    assert sorted(cached.namelist()) == sorted(fresh.namelist())
+    assert stem + ".svg" in cached.namelist()
+    csvs = [n for n in cached.namelist() if n.endswith(".csv")]
+    assert len(csvs) >= 4
+    for n in csvs:
+        assert cached.read(n) == fresh.read(n), n
