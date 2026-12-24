@@ -21,6 +21,10 @@ shiny run --launch-browser webapp/app.py
 ```
 Then upload a plate, set the dish diameter, and click **Measure**.
 
+The annotated plate has a legend key: download it (JPG or PNG), copy the legend text under it, or switch
+on **Place key on figure**. Uploads are limited to 30 MB and 60 megapixels. The page has no Plaque size
+choice: it runs the Precise engine, whose detection is fixed.
+
 ## Put it online
 See [`DEPLOY.md`](DEPLOY.md) — free Hugging Face Space, ~5 min of one-time setup, then a public URL
 that works on any device (incl. Chrome OS).

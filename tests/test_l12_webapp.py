@@ -256,3 +256,10 @@ def test_no_dish_advice_points_to_the_desktop_app(web):
     base = {"dish_warnings": [plaque_qc.NO_DISH_WARNING], "orig_bgr": _plate(), "plate": None}
     [w] = web._warnings(base, _df([]), None)
     assert w.endswith("(or set the plate by hand in the desktop app).")
+
+
+# ------------------------------------------------------------- first-run clarity
+def test_the_first_screen_says_what_to_upload_and_what_comes_back(web):
+    page = str(web.app_ui)
+    assert web.INTRO in page and "up to 30 MB" in web.INTRO
+    assert "Place key on figure" in page and "Plaque size" not in page.split(web.INTRO)[0]

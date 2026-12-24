@@ -231,6 +231,10 @@ def _measure_checked(files, src, name, plate_mm, clf):
     return _measure_upload(files, src, name, plate_mm, clf)
 
 
+INTRO = ("Upload a photo of one Petri dish (JPG, PNG or TIFF, up to %d MB) and give the dish "
+         "diameter: you get back the photo with each plaque outlined and numbered, and a table of "
+         "plaque sizes to download." % MAX_UPLOAD_MB)
+
 HELP = """
 <div style="max-width:820px;line-height:1.5">
 <h4>What this is</h4>
@@ -269,6 +273,7 @@ app_ui = ui.page_sidebar(
         ui.output_ui("status"),
         width=320,
     ),
+    ui.p(INTRO),
     ui.navset_tab(
         ui.nav_panel("Result",
                      ui.output_ui("summary_box"),
