@@ -4,7 +4,8 @@
     python docs/make_screenshots.py [OUT_DIR]        (default: docs/atlas_img)
 
 Nothing of the person running it is shown: no remembered settings are read and the photos are
-copied to a temporary folder that is opened by a relative name.
+copied to a temporary folder that is opened by a relative name. Look at every picture before
+committing it: the row numbers of the Fiji agreement preview draw clipped off screen.
 """
 import glob
 import os
@@ -36,10 +37,14 @@ def main():
     app.setStyleSheet(style.get_stylesheet("light"))
     os.makedirs(OUT, exist_ok=True)
 
+    win = None
+
     def settle():
         for _ in range(8):
             app.processEvents()
             QThreadPool.globalInstance().waitForDone(60000)
+            if win is not None:                 # the app's own pool: the background Small check
+                win.pool.waitForDone(60000)
         app.processEvents()
 
     def save(widget, name):

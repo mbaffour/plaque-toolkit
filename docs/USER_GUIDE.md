@@ -346,8 +346,8 @@ method‑comparison + Bland–Altman figure, and writes a ready‑to‑paste Met
 
 ## 5c. Desktop app — warnings, checks and remembered settings
 
-**Messages about a plate.** They appear as one short line above the results on **Measure**; **more**
-opens the rest. On **Batch** they are in the **Notes** column, and the command line prints them.
+**Messages about a plate.** They appear as one short line above the results on **Measure**; the button
+beside it (**Details ▾** or **N more ▾**) opens the rest. On **Batch** they are in the **Notes** column, and the command line prints them.
 None of them changes a measured number.
 
 - **Too many plaques for Standard to see.** After a **Standard** result, the Measure tab counts the
@@ -383,8 +383,8 @@ defaults…** puts everything back.
   there (a read-only stick or share), the app offers **Choose another folder…** before it starts.
 - **Several plates side by side.** Run from source or from the command line, a folder of three or more
   images is measured by up to four processes at once (fewer on a small computer). This needs more
-  memory; the tables are the same as one at a time. On the command line, `--workers 1` measures one at
-  a time. The built (installed) app and the Precise engine always measure one at a time.
+  memory; the tables are the same as one at a time. The app has no switch for it; from the toolkit folder,
+  `python -m app.batch_measure FOLDER --workers 1` measures one at a time. The built (installed) app and the Precise engine always measure one at a time.
 - **Unfinished runs.** At the start of a run the previous combined tables are renamed
   `stale_per_plate.csv` and `stale_all_plaques.csv` (a plate's own earlier files are renamed
   `stale_...` too), so an interrupted run leaves no table that looks like its result. A run that

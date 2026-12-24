@@ -245,7 +245,7 @@
     </div>
     <div class="nav-group">
       <div class="nav-group-label">Export &amp; Output</div>
-      <a href="#exports" class="nav-link">Export menu</a>
+      <a href="#exports" class="nav-link">Exports</a>
       <a href="#fiji" class="nav-link">Fiji plate crops</a>
       <a href="#outputs" class="nav-link">Output files</a>
       <a href="#scalebar" class="nav-link">Scale bar</a>
@@ -520,8 +520,8 @@
       <div class="card-body">Added by hand (circle, auto-trace or Draw shape)</div>
     </div>
     <div class="card" style="border-left:4px solid #ffaa00">
-      <div class="card-title">Orange, solid</div>
-      <div class="card-body">Found by a Detect area re-scan</div>
+      <div class="card-title">Amber, solid</div>
+      <div class="card-body">Found by a Detect area re-scan; in Precise results, found by the classic detector only</div>
     </div>
     <div class="card" style="border-left:4px solid #b478ff">
       <div class="card-title">Purple, dash-dot</div>
@@ -786,7 +786,7 @@
       <div class="step-num">5</div>
       <div class="step-body">
         <strong>Gated PST recall (sparse plates)</strong>
-        <p>For sparse plates, PST-sensitive centers are accepted if: inside lawn ROI, not already near a PlaqSeg hit, and center-vs-ring contrast &gt; 0.030. Orange circles = PST recall additions.</p>
+        <p>For sparse plates, PST-sensitive centers are accepted if: inside lawn ROI, not already near a PlaqSeg hit, and center-vs-ring contrast &gt; 0.030. Blue circles = recall additions (PST or blob) in the <code>precise_overlay</code> image; in the app's editor they are amber, "classic detector only".</p>
       </div>
     </li>
     <li class="step">
@@ -969,9 +969,9 @@ DIAMETER_MM = 2 * sqrt(AREA_PXL * mm_per_px^2 / pi)</pre>
 
   <h3>What the line above the image shows</h3>
   <p>For example:</p>
-  <pre>dish &Oslash;=2754 px &middot; axis 1.00 &middot; 0.0363 mm/px</pre>
+  <pre>dish &Oslash; 2754 px &middot; axis 1.00 &middot; 0.0363 mm/px</pre>
   <ul style="margin:6px 0 0 18px;font-size:.85rem;line-height:2">
-    <li><code>&#216;=2754 px</code> &mdash; detected dish diameter in pixels</li>
+    <li><code>dish &#216; 2754 px</code> &mdash; detected dish diameter in pixels</li>
     <li><code>axis 1.00</code> &mdash; tilt ratio (1.00 = perfectly circular; warn at &gt;1.03)</li>
     <li><code>0.0363 mm/px</code> &mdash; the mm-per-pixel scale used for all measurements on this plate</li>
   </ul>

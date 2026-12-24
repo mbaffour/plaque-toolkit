@@ -28,8 +28,8 @@ been independently validated. The distinction matters for publication — see
 
 1. **Get it.** A clone or ZIP contains no built app: run `conda env create -f environment.yml`
    ([INSTALL.md](docs/INSTALL.md)), then double-click **`Plaque Toolkit.command`** (macOS),
-   **`Plaque Toolkit.bat`** (Windows) or **`Plaque Toolkit.sh`** (Linux). On Windows the installers
-   (`PlaqueToolkitSetup.exe`, or `PlaqueToolkitFullSetup.exe` with **Precise** built in) need no conda.
+   **`Plaque Toolkit.bat`** (Windows) or **`Plaque Toolkit.sh`** (Linux). A Windows installer, if you were
+   given one (`PlaqueToolkitFullSetup.exe` has **Precise** built in), needs no conda.
 2. **Measure.** **Open image…** (to try: `Test_plates/large/Plate_10.tif`), check the **Dish** size and
    the outlines, and correct them by hand if needed.
 3. **Figure.** Tick **Place key on figure**, then **Export all**: `out/` next to the photo gets the
