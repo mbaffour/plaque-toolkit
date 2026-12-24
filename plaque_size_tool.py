@@ -3,7 +3,10 @@ import imutils
 import cv2
 import numpy as np
 import datetime
+import math
 import os
+import sys
+import tempfile
 import pandas as pd
 from PIL import Image, ImageStat, ImageEnhance, ImageOps
 
@@ -169,17 +172,45 @@ def parse_args():
     ap.add_argument("--version", action="version", version="plaque-toolkit %s" % __version__)
     ap.add_argument("-debug", "--debug", required=False, action = "store_true")
     args = vars(ap.parse_args())
-    if args['image'] ==  None and args['directory'] == None:
-        raise Exception('Either -i or -d flags must be provided!')
+    # L12 ROB-F12 / F15: a plain message and a non-zero exit, never a traceback or silence
+    if args['image'] is None and args['directory'] is None:
+        ap.error("give an image with -i, or a folder of images with -d")
+    if args['image'] is not None and args['directory'] is not None:
+        ap.error("give -i (one image) or -d (a folder), not both")
+    if args['image'] is not None and not os.path.isfile(args['image']):
+        sys.exit("ERROR: no such image file: %s" % args['image'])
+    if args['directory'] is not None and not os.path.isdir(args['directory']):
+        sys.exit("ERROR: -d needs a folder; %s is %s" % (
+            args['directory'], "a file (use -i for one image)"
+            if os.path.isfile(args['directory']) else "not there"))
     if args['plate_size'] is not None:         # '0' and '90mm' used to pass straight through
         try:
             _ps = float(args['plate_size'])
         except ValueError:
             ap.error("-p/--plate_size must be a number in millimetres, got %r" % args['plate_size'])
+        if not math.isfinite(_ps):
+            ap.error("-p/--plate_size must be a number in millimetres, got %r" % args['plate_size'])
         if _ps <= 0:
             ap.error("-p/--plate_size must be > 0 mm (got %s); every mm column would be 0"
                      % args['plate_size'])
+        if not PLATE_MM_USUAL[0] <= _ps <= PLATE_MM_USUAL[1]:
+            print("WARNING: -p %s mm is outside the usual %d-%d mm for a Petri dish; every mm size "
+                  "scales with it, so check the number." % ((args['plate_size'],) + PLATE_MM_USUAL))
     return args
+
+
+PLATE_MM_USUAL = (30, 200)
+
+
+def check_out_dir(path):
+    """L12 ROB-F13: make the output folder and write a test file in it BEFORE measuring."""
+    try:
+        os.makedirs(path, exist_ok=True)
+        with tempfile.TemporaryFile(dir=path):
+            pass
+    except OSError as exc:
+        sys.exit("ERROR: cannot write to the output folder %s (%s); choose another with -o"
+                 % (path, exc.strerror or exc))
 
 
 def debug_info(file_path, img):
@@ -923,6 +954,10 @@ def main():
         out_dir_path = args['out']
     _run_id = datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%S.%f') + '-' + str(os.getpid())
     image_paths = get_image_paths(args['image'], args['directory'])
+    if not image_paths:
+        sys.exit("ERROR: no image to measure in %s (looked for .tif .tiff .jpg .jpeg .png .heic "
+                 ".heif)" % args['directory'])
+    check_out_dir(out_dir_path)
     assign_output_stems(image_paths, args['directory'])
     plate_size = args['plate_size']
 

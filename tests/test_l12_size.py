@@ -274,3 +274,37 @@ def test_f5_subfolder_names_unchanged():
         "d/a/P.tif": "a__P", "d/b/P.tif": "b__P"}
     got = pst.unique_stems(["d/a.tif", "d/a.png", "d/a_tif.tif"], "d")
     assert got == {"d/a.tif": "a_tif_2", "d/a.png": "a_png"}
+
+
+# ------------------------------------------------------------------ ROB-F12 / F15 / F13 / F7
+@pytest.mark.parametrize("args,code,message", [
+    ([], 2, "give an image with -i, or a folder of images with -d"),
+    (["-i", SAMPLE, "-d", "."], 2, "not both"),
+    (["-i", "nope.tif"], 1, "ERROR: no such image file: nope.tif"),
+    (["-d", "nope"], 1, "nope is not there"),
+    (["-d", SAMPLE], 1, "is a file (use -i for one image)"),
+    (["-d", "empty"], 1, "ERROR: no image to measure in empty"),
+    (["-i", SAMPLE, "-p", "nan"], 2, "must be a number in millimetres"),
+    (["-i", SAMPLE, "-p", "inf"], 2, "must be a number in millimetres"),
+])
+def test_f12_command_line_errors(tmp_path, args, code, message):
+    (tmp_path / "empty").mkdir()
+    r = _cli(args, tmp_path)
+    assert r.returncode == code, r.stdout + r.stderr
+    assert message in r.stderr and "Traceback" not in r.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_f13_unwritable_output_is_refused_before_measuring(tmp_path):
+    (tmp_path / "afile").write_text("x")
+    r = _cli(["-i", SAMPLE, "-o", "afile/out"], tmp_path)
+    assert r.returncode == 1 and "cannot write to the output folder afile/out" in r.stderr
+    assert "Processing" not in r.stdout and "Traceback" not in r.stderr
+
+
+def test_f7_unusual_plate_size_warns_once(tmp_path):
+    r = _cli(["-i", SAMPLE, "-p", "9", "-o", "o"], tmp_path)
+    assert r.returncode == 0
+    assert r.stdout.count("WARNING: -p 9 mm is outside the usual 30-200 mm") == 1
+    r = _cli(["-i", SAMPLE, "-p", "90", "-o", "q"], tmp_path)
+    assert "outside the usual" not in r.stdout
