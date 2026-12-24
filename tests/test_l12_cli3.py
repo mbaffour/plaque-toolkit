@@ -56,6 +56,7 @@ def test_vcli3_key_lists_exactly_the_visible_outlines(flags, tmp_path, monkeypat
             record[-1]["key"] = {c[1] for c in spec}
             return spec
 
+        monkeypatch.chdir(tmp_path)             # -debug writes test_pic_*.jpg to the current folder
         monkeypatch.setattr(pst, "draw_contours", draw)
         monkeypatch.setattr(pst, "overlay_classes", classes)
         monkeypatch.setattr(pst, "write_overlay_key", lambda *a: None)
