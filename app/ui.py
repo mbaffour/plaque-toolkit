@@ -122,7 +122,8 @@ class _FitVBox(QVBoxLayout):
 MODES = [
     ("Published (validated)", "published",
      "The peer-reviewed Trofimova & Jaschke (2021) algorithm, unchanged. "
-     "Cite this mode for published results.  (~a few seconds)"),
+     "Cite this mode for published results. As in the published tool, each diameter is worked out "
+     "from the area rounded to 2 decimals.  (~a few seconds)"),
     ("Current (corrected)", "current",
      "The maintained engine with bug-fixes and improved dish/calibration handling. "
      "Recommended default for routine measuring.  (~a few seconds)"),
@@ -2400,7 +2401,9 @@ class AboutTab(QWidget):
 
             "<p><b>Detection engines</b> (Measure dropdown)</p><ul>"
             "<li><b>Published (validated)</b> — the exact Trofimova &amp; Jaschke 2021 algorithm. "
-            "<i>The only citable mode.</i></li>"
+            "<i>The only citable mode.</i> As in the published tool, each diameter (mm) is worked out from "
+            "the plaque area rounded to 2 decimals, so it can differ slightly from the other engines’ "
+            "for the same outline, most for the smallest plaques.</li>"
             "<li><b>Current (corrected)</b> — same algorithm + bug-fixes + better dish calibration. "
             "Good routine default.</li>"
             "<li><b>Sensitive</b> — lowers the size gates to catch tiny plaques; more false positives "

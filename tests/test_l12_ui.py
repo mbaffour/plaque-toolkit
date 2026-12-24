@@ -509,3 +509,14 @@ def test_u13_the_save_button_names_its_files_and_the_other_buttons(window, qtbot
     assert {"data_neutral_plate.csv", "figure_neutral_plate.png"} <= second
     for name in ("data-green-<name>.csv", "out_<name>", "data_<name>.csv", "figure_<name>.png"):
         assert name in tip
+
+
+def test_acc10_published_says_how_its_diameter_is_derived(window):
+    import plaque_gui as pgui
+    from PySide6.QtWidgets import QLabel
+    import math
+    published = appui.MODES[_mode_index("published")][2]
+    assert "each diameter is worked out from the area rounded to 2 decimals" in published
+    assert "area rounded to 2 decimals" in window.about_tab.findChild(QLabel, "AboutBody").text()
+    _px, area, dia = pgui.measure(60.0, 0.0412, published=True)          # and that is what it does
+    assert dia == pytest.approx(2 * math.sqrt(round(area, 2) / math.pi)) and round(area, 2) != area
