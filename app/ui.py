@@ -418,7 +418,8 @@ class MeasureTab(QWidget):
             "out_<name> (the annotated image) and its legend key.\n"
             "“Export all” writes a second set there and opens the folder: data_<name>.csv (the table "
             "on the right, with roundness and overlap) and figure_<name>.png.\n"
-            "Each replaces its own files from an earlier save.")
+            "Each replaces its own files from an earlier save; run_metadata.json describes "
+            "whichever was used last.")
 
         params_box = QGroupBox("Parameters")
         # FlowLayout so the toolbar WRAPS onto more rows on narrow windows instead of overflowing
