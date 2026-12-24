@@ -1,0 +1,106 @@
+"""L12 docs4: what the documentation verifier found (reports/verify-docs.md)."""
+import os
+import shutil
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def read(rel):
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def run(script, *args):
+    env = dict(os.environ, MPLBACKEND="Agg", QT_QPA_PLATFORM="offscreen")
+    out = subprocess.run([sys.executable, "-B", os.path.join(ROOT, script)] + list(args),
+                         capture_output=True, text=True, env=env, timeout=600)
+    assert out.returncode == 0, out.stdout + out.stderr
+    return out.stdout
+
+
+# --------------------------------------------------------------------------- V-docs-3
+@pytest.fixture(scope="module")
+def measured(tmp_path_factory):
+    """measure_samples.py on one bundled plate in a sample folder "+S", switch off and on."""
+    trees = {}
+    for name, flags in (("off", []), ("on", ["--key-on-figure"])):
+        root = tmp_path_factory.mktemp(name)
+        os.makedirs(str(root / "+S"))
+        shutil.copy(os.path.join(ROOT, "Test_plates", "small", "Plate_9.tif"), str(root / "+S"))
+        run("measure_samples.py", "--root", str(root), *flags)
+        trees[name] = root
+    return trees
+
+
+def test_every_measure_samples_picture_has_a_key_and_legend_text(measured):
+    for tree in measured.values():
+        d = tree / "+S" / "Plate_9"
+        for stem, ext, words in (("Plate_9_normal", "tif", "auto-detected (green, solid line)"),
+                                 ("Plate_9_sensitive", "tif", "auto-detected (green, solid line)"),
+                                 ("Plate_9_dish_check", "jpg",
+                                  "dish circle used for the mm scale (orange, solid line)")):
+            for fmt in (ext, "png"):
+                assert cv2.imread(str(d / ("%s_legend_key.%s" % (stem, fmt)))) is not None
+            assert words in (d / (stem + "_legend_text.txt")).read_text(encoding="utf-8")
+        # nothing left under save_results' own names
+        assert not [n for n in os.listdir(str(d)) if n.startswith("out_")]
+
+
+def test_key_on_figure_places_that_key_beside_an_unchanged_picture(measured):
+    import plaque_gui as pgui
+    off = measured["off"] / "+S" / "Plate_9"
+    on = measured["on"] / "+S" / "Plate_9"
+    for name in ("Plate_9_normal.tif", "Plate_9_sensitive.tif"):
+        a, b = cv2.imread(str(off / name)), cv2.imread(str(on / name))
+        assert b.shape[0] * b.shape[1] > a.shape[0] * a.shape[1]
+        assert np.array_equal(b[:a.shape[0], :a.shape[1]], a)
+    # the dish check (a JPEG): exactly the stand-alone key's entry, placed by the one placement
+    a, b = cv2.imread(str(off / "Plate_9_dish_check.jpg")), cv2.imread(str(on / "Plate_9_dish_check.jpg"))
+    key = pgui.outline_key([("dish circle used for the mm scale", (255, 165, 0), "solid")],
+                           title="Dish check")
+    want = pgui.place_key(a, key)[0]
+    assert b.shape == want.shape
+    assert np.abs(b.astype(int) - want.astype(int)).mean() < 3
+    for name in ("Plate_9_normal.csv", "Plate_9_sensitive.csv"):
+        assert (off / name).read_bytes() == (on / name).read_bytes()
+
+
+def test_summary_csv_marks_formula_like_names(measured):
+    summary = pd.read_csv(str(measured["off"] / "SUMMARY.csv"))
+    assert summary["sample"].tolist() == ["'+S"]
+    assert summary["normal_count"].iloc[0] > 0
+
+
+def test_violin_script_writes_the_key_of_what_it_draws(tmp_path):
+    rng = np.random.default_rng(5)
+    for root, flags in ((tmp_path / "off", []), (tmp_path / "on", ["--key-on-figure"])):
+        for s in ("WT", "T7"):
+            d = root / s / "p1"
+            os.makedirs(str(d))
+            pd.DataFrame({"DIAMETER_MM": rng.uniform(0.5, 2.0, 30)}).to_csv(
+                str(d / "p1_sensitive.csv"), index=False)
+        run("plot_sensitive_violin.py", "--root", str(root), *flags)
+        assert cv2.imread(str(root / "sensitive_diameter_violin_legend_key.png")) is not None
+        text = (root / "sensitive_diameter_violin_legend_text.txt").read_text(encoding="utf-8")
+        assert text.startswith("WT (blue, filled rectangles); T7 (blue, filled rectangles); "
+                               "median of the sample (")
+        assert "solid line); single plaque (" in text
+    size = lambda p: cv2.imread(str(p / "sensitive_diameter_violin.png")).shape
+    assert size(tmp_path / "off") == (992, 1760, 3)          # as before: 11 x 6.2 in at 160 dpi
+    assert size(tmp_path / "on") != size(tmp_path / "off")
+
+
+def test_violin_key_colours_are_the_drawn_ones():
+    import plot_sensitive_violin as v
+    key = v.figure_key(["WT"])
+    drawn = [(e["label"], e["colour"], e["edge"], e["alpha"]) for e in key["entries"]]
+    assert drawn == [("WT", "#4DA3FF", "#1F4E79", 0.75),
+                     ("median of the sample", "#10243A", None, 1.0),
+                     ("single plaque", "#11335A", "none", 0.18)]
