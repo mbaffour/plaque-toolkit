@@ -376,3 +376,82 @@ def test_acc3_on_the_bundled_sample(window, qtbot, dialogs):
     tab = _open(window, qtbot, dialogs, sample, scale="standard")
     qtbot.waitUntil(lambda: "Standard found 16; the Small pass finds 42." in tab.flag_label.text(), timeout=TIMEOUT)
     assert tab._metrics["count"].text() == "16"
+
+
+# =========================================================================== UX-U18
+@pytest.fixture
+def ini(tmp_path):
+    """A settings file in the test's own folder; the user's real settings are never touched."""
+    from PySide6.QtCore import QSettings
+    return lambda: QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
+
+
+def _new_window(qtbot, settings):
+    win = appui.MainWindow(settings=settings)
+    qtbot.addWidget(win)
+    win.show()
+    return win
+
+
+def test_u18_choices_come_back_at_the_next_launch(qtbot, dialogs, ini, tmp_path, monkeypatch):
+    first = _new_window(qtbot, ini())
+    default = first._prefs()
+    first.resize(770, 600)
+    m, b, c = first.measure_tab, first.batch_tab, first.compare_tab
+    m.mode.setCurrentIndex(_mode_index("sensitive")); m.scale_box.set_scale("auto"); m.plate.setValue(85)
+    b.mode.setCurrentIndex(_mode_index("published")); b.scale_box.set_scale("small"); b.key_cb.setChecked(True)
+    c.plate.setValue(60.5); c.key_cb.setChecked(False)
+    dialogs.folder = str(tmp_path)
+    b._pick()
+    want = first._prefs()
+    assert want != default and first.close() is True
+
+    starts = []
+    second = _new_window(qtbot, ini())
+    assert second._prefs() == want
+    assert (second.width(), second.height()) == (770, 600)          # the offscreen screen is 800 x 800
+    assert second.measure_tab._mode_key() == "sensitive" and second.measure_tab.scale_box.scale() == "auto"
+    assert second.batch_tab.scale_box.scale() == "small" and second.batch_tab.folder.text() == ""
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
+                        staticmethod(lambda *a, **k: starts.append(a[2]) or ""))
+    second.batch_tab._pick()
+    assert starts == [str(tmp_path)]
+
+    dialogs.question = QMessageBox.Yes
+    second.reset_to_defaults()
+    assert second._prefs() == default and ini().allKeys() == []
+    assert dialogs.of("question")[-1][1] == "Reset to defaults"
+
+
+def test_u18_the_measure_key_switch_is_remembered(qtbot, dialogs, ini, neutral_plate_tif):
+    win = _new_window(qtbot, ini())
+    tab = _open(win, qtbot, dialogs, neutral_plate_tif)
+    assert not tab.editor.key_cb.isChecked()                             # the default is unchanged
+    tab.editor.key_cb.setChecked(True)
+    assert win.close() is True
+    tab = _open(_new_window(qtbot, ini()), qtbot, dialogs, neutral_plate_tif)
+    assert tab.editor.key_cb.isChecked()
+
+
+def test_u18_unusable_stored_values_fall_back(qtbot, ini):
+    s = ini()
+    for k, v in {"measure/dish_mm": "wide", "batch/dish_mm": "-3", "measure/engine": "magic",
+                 "measure/size_other": "huge", "compare/key_on_figure": "maybe", "window/width": "x"}.items():
+        s.setValue(k, v)
+    s.sync()
+    win = _new_window(qtbot, ini())
+    assert win._prefs() == win._defaults
+
+
+def test_u18_a_window_without_a_store_remembers_nothing(window, monkeypatch):
+    monkeypatch.setattr(appui, "QSettings", None)                        # any use would raise
+    assert window.settings is None and window.close() is True
+
+
+def test_u18_reset_waits_for_a_running_job(window, dialogs):
+    window.batch_tab._set_busy(True)
+    window.reset_to_defaults()
+    assert dialogs.seen == [] and "Wait until the running job" in window.statusBar().currentMessage()
+    window.batch_tab._set_busy(False)
+    names = [a.text() for m in window.menuBar().actions() for a in m.menu().actions()]
+    assert "Reset to defaults…" in names

@@ -11,7 +11,7 @@ import matplotlib
 matplotlib.use("QtAgg")   # set before any pyplot/canvas use (frozen-app safe)
 
 import pandas as pd
-from PySide6.QtCore import Qt, QThreadPool, QTimer, QItemSelectionModel, QRect, QPoint, QSize
+from PySide6.QtCore import Qt, QSettings, QThreadPool, QTimer, QItemSelectionModel, QRect, QPoint, QSize
 from PySide6.QtGui import (QPixmap, QIcon, QKeySequence, QShortcut, QAction, QDesktopServices,
                            QFont, QActionGroup)
 from PySide6.QtCore import QUrl
@@ -251,6 +251,62 @@ class PlaqueSizeBox(QComboBox):
         if i >= 0:
             self.setCurrentIndex(i)
 
+    def choices(self):
+        """{'size_published', 'size_other'}: the pick of each engine family (L12 UX-U18)."""
+        return {"size_" + fam: key for fam, key in self._choice.items()}
+
+    def set_choices(self, prefs, engine):
+        for fam, allowed in (("published", self.TIPS_PUBLISHED), ("other", self.TIPS)):
+            if prefs.get("size_" + fam) in allowed:
+                self._choice[fam] = prefs["size_" + fam]
+        self.set_engine(engine)
+
+
+# --------------------------------------------------------------------------- #
+#  L12 UX-U18: what the app remembers between launches. Each tab gives its choices as a dict and
+#  takes one back; the values a tab starts with are its defaults. Only launch() passes a store to
+#  MainWindow, so a window built by a test or the self-test never touches the user's settings.
+# --------------------------------------------------------------------------- #
+def _engine_prefs(tab):
+    return dict(tab.scale_box.choices(), engine=MODES[tab.mode.currentIndex()][1],
+                dish_mm=float(tab.plate.value()))
+
+
+def _set_engine_prefs(tab, prefs):
+    keys = [k for _l, k, _h in MODES]
+    key = prefs.get("engine")
+    if key in keys and (key != "precise" or engine_api.precise_available()[0]):
+        tab.mode.setCurrentIndex(keys.index(key))
+    tab.scale_box.set_choices(prefs, MODES[tab.mode.currentIndex()][1])
+    tab.plate.setValue(prefs["dish_mm"])
+
+
+def _stored(settings, name, default):
+    """One stored value in the type of `default`; `default` when it is absent or not usable (a
+    settings file can be edited by hand)."""
+    raw = settings.value(name)
+    if raw is None:
+        return default
+    if isinstance(default, bool):
+        return {"true": True, "1": True, "false": False, "0": False}.get(str(raw).lower(), default)
+    if isinstance(default, float):
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            return default
+        return v if 0 <= v <= 500 else default          # the range of the Dish box
+    return str(raw)
+
+
+def _start_dir(widget):
+    """Where a file dialog opens: the last folder used, if it is still there."""
+    folder = getattr(widget.window(), "last_folder", "")
+    return folder if os.path.isdir(folder) else ""
+
+
+def _used_dir(widget, folder):
+    widget.window().last_folder = folder
+
 
 def _shadow(widget, blur=18, dy=2, alpha=40):
     """Soft drop shadow for cards (purely cosmetic)."""
@@ -388,6 +444,7 @@ class MeasureTab(QWidget):
         self._pending = None
         self._det_settings = None  # (engine key, watershed) the result on screen was made with
         self._dish_msg = None      # why a Dish action could not rescale (shown under the card)
+        self._key_on = False       # "Place key on figure" for the first plate (UX-U11, UX-U18)
         self._small_msg = ""       # what the background Small pass says about this plate (ACC-3)
         self._small_stop = None    # threading.Event of the running check, set = not wanted
         self.orient_btn = QPushButton("Orient ▾")
@@ -923,6 +980,17 @@ class MeasureTab(QWidget):
         self._set_flags(list(flags))
         self._update_params_summary()          # CT-R3 N10: the folded line shows these too
 
+    # -- what is remembered between launches (L12 UX-U18) -------------------- #
+    def prefs(self):
+        on = self._key_on if self.editor is None else self.editor.key_cb.isChecked()
+        return dict(_engine_prefs(self), key_on_figure=on)
+
+    def set_prefs(self, prefs):
+        self._key_on = prefs["key_on_figure"]
+        if self.editor is not None:
+            self.editor.key_cb.setChecked(self._key_on)
+        _set_engine_prefs(self, prefs)
+
     # -- mode handling ------------------------------------------------------ #
     def _mode_key(self):
         return MODES[self.mode.currentIndex()][1]
@@ -1056,6 +1124,7 @@ class MeasureTab(QWidget):
             if p.lower().endswith(IMG_EXTS):
                 if not self._confirm_discard("Opening another image"):
                     e.ignore(); return
+                _used_dir(self, os.path.dirname(p))
                 self._detect(self._new_image_request(p))   # loads/replaces the current image
                 e.acceptProposedAction()
                 return
@@ -1070,9 +1139,10 @@ class MeasureTab(QWidget):
     def open_image(self):
         if self.busy:
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Select a plaque image", "", IMG_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "Select a plaque image", _start_dir(self), IMG_FILTER)
         if not path:
             return
+        _used_dir(self, os.path.dirname(path))
         if not self._confirm_discard("Opening another image"):
             return
         self._detect(self._new_image_request(path))
@@ -1237,7 +1307,7 @@ class MeasureTab(QWidget):
         # photo the key takes a margin that draws the plate smaller, and whether the photo tabs
         # should start with it on is the owner's decision. The stand-alone key and the legend
         # text are always there either way.
-        key_on = False
+        key_on = self._key_on
         if self.editor is not None:
             key_on = self.editor.key_cb.isChecked()
             self.editor.setParent(None)
@@ -2188,14 +2258,24 @@ class CompareTab(QWidget):
         lab = QLabel(label); lab.setMinimumWidth(220)
         def pick():
             if file:
-                p, _ = QFileDialog.getOpenFileName(self, label, "", IMG_FILTER)
+                p, _ = QFileDialog.getOpenFileName(self, label, _start_dir(self), IMG_FILTER)
             else:
-                p = QFileDialog.getExistingDirectory(self, label)
+                p = QFileDialog.getExistingDirectory(self, label, _start_dir(self))
             if p:
                 edit.setText(p)
+                _used_dir(self, os.path.dirname(p) if file else p)
         btn.clicked.connect(pick)
         row = QHBoxLayout(); row.addWidget(lab); row.addWidget(edit, 1); row.addWidget(btn)
         return {"row": row, "edit": edit}
+
+    def prefs(self):                       # L12 UX-U18
+        return dict(self.scale_box.choices(), dish_mm=float(self.plate.value()),
+                    key_on_figure=self.key_cb.isChecked())
+
+    def set_prefs(self, prefs):
+        self.scale_box.set_choices(prefs, "current")
+        self.plate.setValue(prefs["dish_mm"])
+        self.key_cb.setChecked(prefs["key_on_figure"])
 
     # -- run ---------------------------------------------------------------- #
     def _check_inputs(self):
@@ -2956,15 +3036,24 @@ class BatchTab(QWidget):
             p = u.toLocalFile()
             if os.path.isdir(p):
                 self.folder.setText(p)
+                _used_dir(self, p)
                 self.status.setText(f"Folder set: {p}   —   click “Run batch”.")
                 e.acceptProposedAction()
                 return
         e.ignore()
 
     def _pick(self):
-        p = QFileDialog.getExistingDirectory(self, "Folder of plate images")
+        p = QFileDialog.getExistingDirectory(self, "Folder of plate images", _start_dir(self))
         if p:
             self.folder.setText(p)
+            _used_dir(self, p)
+
+    def prefs(self):                       # L12 UX-U18
+        return dict(_engine_prefs(self), key_on_figure=self.key_cb.isChecked())
+
+    def set_prefs(self, prefs):
+        _set_engine_prefs(self, prefs)
+        self.key_cb.setChecked(prefs["key_on_figure"])
 
     # -- options that depend on the engine (CT-R1 F18) ----------------------- #
     def _mode_key(self):
@@ -3755,8 +3844,12 @@ WORKER_STACK_BYTES = 16 * 1024 * 1024      # stack of the app's worker threads (
 
 # --------------------------------------------------------------------------- #
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, settings=None):
+        """`settings` = the QSettings to remember the user's choices in (launch() passes the real
+        one); None = nothing is read or written."""
         super().__init__()
+        self.settings = settings
+        self.last_folder = ""
         self.setWindowTitle(f"Plaque Toolkit {__version__}")
         _icon_path = engine_api.resource_path("icon.png")
         if os.path.exists(_icon_path):
@@ -3788,7 +3881,8 @@ class MainWindow(QMainWindow):
         # grow=False so the scroll area does NOT stretch the tab (its figure pins its own size)
         self.tabs.addTab(_scrollable(self.study_tab, grow=False), "  Analyze  ")
         self.tabs.addTab(_scrollable(ValidateTab(self.pool)), "  Validate  ")
-        self.tabs.addTab(_scrollable(AgreementTab()), "  Fiji agreement  ")
+        self.agreement_tab = AgreementTab()
+        self.tabs.addTab(_scrollable(self.agreement_tab), "  Fiji agreement  ")
         self.about_tab = AboutTab()
         self._about_scroll = _scrollable(self.about_tab)
         self.tabs.addTab(self._about_scroll, "  About  ")
@@ -3803,6 +3897,69 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence.Open, self, activated=self._shortcut_open)
         QShortcut(QKeySequence.Save, self, activated=self._shortcut_save)
 
+        self._default_size = self.size()
+        self._defaults = self._prefs()               # what the widgets start with, never re-typed
+        if self.settings is not None:
+            self._load_settings()
+
+    # -- remembered between launches (L12 UX-U18) ---------------------------- #
+    def _prefs(self):
+        return {"measure": self.measure_tab.prefs(), "batch": self.batch_tab.prefs(),
+                "compare": self.compare_tab.prefs(),
+                "analyze": {"key_on_figure": self.study_tab.legend_cb.isChecked()},
+                "agreement": {"key_on_figure": self.agreement_tab.key_cb.isChecked()}}
+
+    def _set_prefs(self, prefs):
+        for name in ("measure", "batch", "compare"):
+            getattr(self, name + "_tab").set_prefs(prefs[name])
+        self.study_tab.legend_cb.setChecked(prefs["analyze"]["key_on_figure"])
+        self.agreement_tab.key_cb.setChecked(prefs["agreement"]["key_on_figure"])
+
+    def _load_settings(self):
+        s = self.settings
+        self._set_prefs({tab: {k: _stored(s, "%s/%s" % (tab, k), v) for k, v in d.items()}
+                         for tab, d in self._defaults.items()})
+        self.last_folder = _stored(s, "window/last_folder", "")
+        try:
+            w, h = int(s.value("window/width")), int(s.value("window/height"))
+        except (TypeError, ValueError):
+            return
+        av = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(w, av.width() - 20), min(h, av.height() - 40))   # not below the minimum size
+
+    def _save_settings(self):
+        s = self.settings
+        if s is None:
+            return
+        for tab, d in self._prefs().items():
+            for k, v in d.items():
+                s.setValue("%s/%s" % (tab, k), v)
+        s.setValue("window/last_folder", self.last_folder)
+        size = self.normalGeometry().size() if self.isMaximized() or self.isFullScreen() else self.size()
+        s.setValue("window/width", size.width()); s.setValue("window/height", size.height())
+        s.sync()
+
+    def reset_to_defaults(self):
+        """View > Reset to defaults: every remembered choice back to its first-launch value."""
+        if self.measure_tab.busy or self.batch_tab.busy or self.compare_tab.busy:
+            self.statusBar().showMessage("Wait until the running job has finished, then reset.", 6000)
+            return
+        text = ("The dish size, engine, plaque size and “Place key on figure” switch of every tab, "
+                "the window size and the last folder go back to their defaults.")
+        mm = self._defaults["measure"]["dish_mm"]
+        if self.measure_tab.editor is not None and self.measure_tab.plate.value() != mm:
+            text += ("\n\nThe plate on screen is re-scaled to a dish of %g mm (Undo brings its "
+                     "size back)." % mm)
+        if QMessageBox.question(self, "Reset to defaults", text + "\n\nReset them?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._set_prefs(self._defaults)
+        self.last_folder = ""
+        self.resize(self._default_size)
+        if self.settings is not None:
+            self.settings.clear()
+        self.statusBar().showMessage("Settings are back to their defaults.", 6000)
+
     def _build_menu(self):
         # View — accessibility: enlarge the whole UI's text in one place
         view = self.menuBar().addMenu("&View")
@@ -3813,6 +3970,10 @@ class MainWindow(QMainWindow):
             a.setChecked(abs(sc - 1.0) < 1e-3)
             a.triggered.connect(lambda _=False, s=sc: self._set_text_scale(s))
             grp.addAction(a); ts.addAction(a)
+        view.addSeparator()
+        reset = QAction("Reset to defaults…", self)
+        reset.triggered.connect(lambda _=False: self.reset_to_defaults())
+        view.addAction(reset)
 
         m = self.menuBar().addMenu("&Help")
         for label, doc in (("How-to, use cases & verification", "HOWTO_AND_VERIFICATION.html"),
@@ -3876,6 +4037,7 @@ class MainWindow(QMainWindow):
             return
         self.batch_tab.cancel()
         self.measure_tab.stop_small_check()
+        self._save_settings()
         super().closeEvent(ev)
 
     def _confirm_running(self):
@@ -3897,7 +4059,7 @@ class MainWindow(QMainWindow):
 
 def launch():
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setApplicationName("Plaque Toolkit")
+    app.setOrganizationName("Plaque Toolkit"); app.setApplicationName("Plaque Toolkit")
     app.setStyleSheet(style.get_stylesheet("light"))
     # warm the Precise models (YOLO + classifier) in the background so the first Precise
     # run doesn't pay the cold load — runs only for the real GUI, not headless self-tests
@@ -3919,7 +4081,7 @@ def launch():
                                "(~20–40 s); later launches are fast.",
                                Qt.AlignBottom | Qt.AlignHCenter, QColor("#ffffff"))
             app.processEvents()
-    win = MainWindow()
+    win = MainWindow(settings=QSettings())
     if splash is not None:
         splash.finish(win)
     win.show()
