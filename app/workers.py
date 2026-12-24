@@ -1,7 +1,7 @@
 """Background workers so the UI thread never blocks on a 12-24 MP detection/batch run."""
 import traceback
 
-from PySide6.QtCore import QObject, QRunnable, Signal, Slot
+from PySide6.QtCore import QObject, QProcess, QRunnable, Signal, Slot
 
 
 class WorkerSignals(QObject):
@@ -57,3 +57,40 @@ class Worker(QRunnable):
             self.signals.error.emit(text)
         except RuntimeError:                     # the window was closed while we worked
             pass
+
+
+class ProcessJob(QObject):
+    """One program run beside the app: `done(self, printed text)` when it ends by itself. stop()
+    ends it at once and nothing is reported any more. No thread of ours waits for it, so it can
+    never hold up other work (L12 V-desktop-1). A program that cannot start, or fails, says ""."""
+    done = Signal(object, str)
+
+    def __init__(self, command, parent=None):
+        super().__init__(parent)
+        self._stopped = False
+        self.proc = QProcess(self)
+        self.proc.setStandardErrorFile(QProcess.nullDevice())
+        self.proc.finished.connect(self._ended)
+        self.proc.errorOccurred.connect(self._failed)
+        self.proc.setProgram(command[0]); self.proc.setArguments(list(command[1]))
+
+    def start(self):                             # apart from __init__: `done` may come at once
+        self.proc.start()
+
+    def stop(self, wait=False):
+        """`wait`: return only when the process is gone (a matter of milliseconds after a kill)."""
+        self._stopped = True
+        self.proc.kill()
+        if wait:
+            self.proc.waitForFinished(2000)
+
+    def _failed(self, error):
+        if error == QProcess.FailedToStart:      # the one error that is not followed by `finished`
+            self._ended(-1)
+
+    def _ended(self, code, _status=None):
+        text = "" if code else bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
+        if not self._stopped:
+            self._stopped = True
+            self.done.emit(self, text)
+        self.deleteLater()

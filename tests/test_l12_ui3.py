@@ -4,8 +4,9 @@ Real widgets on the offscreen platform; every modal dialog is replaced and no te
 the user's settings. The background check runs only in the tests about it, with a stand-in process."""
 import os
 import shutil
+import subprocess
 import sys
-import threading
+import time
 
 import pytest
 
@@ -21,7 +22,8 @@ from PySide6.QtCore import Qt, QTimer                                      # noq
 from PySide6.QtTest import QTest                                   # noqa: E402
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox   # noqa: E402
 
-from app import engine_api, style                                  # noqa: E402
+from l12_small_standin import SmallPass, alive                      # noqa: E402
+from app import engine_api, small_check, style                                  # noqa: E402
 from app import ui as appui                                        # noqa: E402
 
 TIMEOUT = 120_000
@@ -160,3 +162,131 @@ def test_v2_batch_legend_keys_have_the_names_the_run_used(window, qtbot, dialogs
     batch_key.save_keys(tab._all_df, ["x.png"], str(two))
     assert sorted(os.listdir(one)) == sorted(os.listdir(two)) == [
         "out_x_png_legend_key.png", "out_x_png_legend_text.txt"]
+
+
+# =========================================================================== V-desktop-1
+@pytest.fixture
+def small_pass(monkeypatch, tmp_path_factory):
+    """The background check switched on, its process a stand-in that never answers by itself."""
+    p = SmallPass(tmp_path_factory.mktemp("small"))
+    monkeypatch.delenv("PLAQUE_NO_SMALL_CHECK", raising=False)
+    monkeypatch.setattr(small_check, "command", p.command)
+    yield p
+    p.open_gate()
+
+
+def _checking(window, qtbot, dialogs, path, small_pass):
+    """The Measure tab with `path` open and its check in progress; the check's process id."""
+    tab = _open(window, qtbot, dialogs, path, scale="standard")
+    qtbot.waitUntil(lambda: len(small_pass.pids) == 1, timeout=TIMEOUT)
+    return tab, small_pass.pids[0]
+
+
+@pytest.mark.parametrize("work", ["open", "redetect", "batch", "compare", "validate"])
+def test_v1_work_the_user_starts_does_not_wait_for_the_check(window, qtbot, dialogs, tmp_path, monkeypatch,
+                                                             neutral_plate_tif, small_pass, work):
+    """From the click to the first line of the work itself. The stand-in check takes 90 s: before,
+    each of these waited for all of it. (0.3 s is the aim, measured on an idle machine; the limit
+    here leaves room for a busy one.)"""
+    folder = tmp_path / "in"
+    _copy(neutral_plate_tif, folder)
+    tab, pid = _checking(window, qtbot, dialogs, neutral_plate_tif, small_pass)
+    began = []
+
+    def begins(*a, **k):
+        began.append(time.perf_counter())
+        raise SystemExit("far enough")
+    monkeypatch.setattr(engine_api, "detect_single", begins)
+    monkeypatch.setattr(appui.batch_measure, "batch_measure", begins)
+    monkeypatch.setattr(appui, "_compare_job", begins)
+    monkeypatch.setattr(appui.validate, "validate", begins)
+    monkeypatch.setattr(appui.validate, "collect_label_files", lambda d: (["labels_x.json"], []))
+    window.batch_tab.folder.setText(str(folder))
+    window.compare_tab.folder["edit"].setText(str(folder))
+    window.validate_tab.labels.setText(str(folder))
+    button = {"open": tab.open_btn, "redetect": tab.redetect_btn, "batch": window.batch_tab.run_btn,
+              "compare": window.compare_tab.run_btn, "validate": window.validate_tab.run_btn}[work]
+    clicked = time.perf_counter()
+    button.click()
+    qtbot.waitUntil(lambda: bool(began), timeout=20_000)
+    print("V1 delay %s %.3f s" % (work, began[0] - clicked))
+    assert began[0] - clicked < 1.0
+    qtbot.waitUntil(lambda: not alive(pid), timeout=5000)
+    window.pool.waitForDone()
+
+
+def test_v1_no_check_while_a_batch_runs_and_one_answer_per_result(window, qtbot, dialogs, tmp_path,
+                                                                  neutral_plate_tif, small_pass):
+    tab, pid = _checking(window, qtbot, dialogs, neutral_plate_tif, small_pass)
+    _copy(neutral_plate_tif, tmp_path / "in")
+    window.batch_tab.folder.setText(str(tmp_path / "in"))
+    window.batch_tab._run()
+    assert tab._small_job is None
+    tab._start_small_check()                             # as when a detection ends during the run
+    assert tab._small_job is None
+    qtbot.waitUntil(lambda: not window.batch_tab.busy, timeout=TIMEOUT)
+    # made again for the plate still on screen, now that nothing else runs
+    small_pass.open_gate()
+    qtbot.waitUntil(lambda: "the Small pass finds 42" in tab.flag_label.text(), timeout=TIMEOUT)
+    assert len(small_pass.pids) == 2 and tab.det["n_plaques"] == 5
+    window.batch_tab._run()
+    qtbot.waitUntil(lambda: not window.batch_tab.busy, timeout=TIMEOUT)
+    qtbot.wait(300)
+    assert len(small_pass.pids) == 2 and tab._small_job is None         # answered: not asked twice
+
+
+def test_v1_closing_the_window_ends_the_check(window, qtbot, dialogs, neutral_plate_tif, small_pass):
+    tab, pid = _checking(window, qtbot, dialogs, neutral_plate_tif, small_pass)
+    assert alive(pid)
+    t0 = time.perf_counter()
+    assert window.close() is True
+    assert not alive(pid) and time.perf_counter() - t0 < 1.5
+    tab._start_small_check()                             # a run that ends after the window closed
+    assert tab._small_job is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows does not tell a process its parent is gone")
+def test_v1_the_check_ends_when_the_app_is_killed(tmp_path):
+    """The real check on a real plate, its parent gone at once: it stops, it does not finish."""
+    parent = ("import os, subprocess, sys; sys.path.insert(0, sys.argv[1]); from app import small_check; "
+              "prog, args = small_check.command(sys.argv[2]); "
+              "print(subprocess.Popen([prog] + args, stdout=subprocess.DEVNULL).pid, flush=True); os._exit(9)")
+    out = subprocess.run([sys.executable, "-c", parent, ROOT, PLATE_6], stdout=subprocess.PIPE, timeout=60)
+    pid = int(out.stdout)
+    end = time.time() + 6
+    while alive(pid) and time.time() < end:
+        time.sleep(0.05)
+    assert not alive(pid)
+
+
+def test_v1_when_no_check_is_made(window, qtbot, dialogs, neutral_plate_tif, small_pass, monkeypatch):
+    for value in ("1", "0", "off"):                      # any non-empty value
+        monkeypatch.setenv("PLAQUE_NO_SMALL_CHECK", value)
+        assert small_check.enabled() is False
+    monkeypatch.setenv("PLAQUE_NO_SMALL_CHECK", "")
+    assert small_check.enabled() is True
+    monkeypatch.setattr(sys, "frozen", True, raising=False)     # a packaged app would open itself
+    assert small_check.enabled() is False
+    monkeypatch.delattr(sys, "frozen")
+    monkeypatch.setattr(small_check, "enabled", lambda: False)
+    tab = _open(window, qtbot, dialogs, neutral_plate_tif, scale="standard")
+    assert tab._small_job is None and small_pass.pids == []
+
+
+@pytest.mark.parametrize("command", [
+    ("/no/such/program", []), (sys.executable, ["-c", "print('SMALL_PASS_COUNT 42'); raise SystemExit(3)"]),
+    (sys.executable, ["-c", "print('something else')"])])
+def test_v1_a_check_that_fails_says_nothing(window, qtbot, dialogs, neutral_plate_tif, monkeypatch, command):
+    monkeypatch.delenv("PLAQUE_NO_SMALL_CHECK", raising=False)
+    monkeypatch.setattr(small_check, "command", lambda *a, **k: command)
+    tab = _open(window, qtbot, dialogs, neutral_plate_tif, scale="standard")
+    qtbot.waitUntil(lambda: tab._small_done, timeout=TIMEOUT)
+    assert tab._small_job is None and "Small pass" not in tab.flag_label.text() and dialogs.seen == []
+    tab.stop_small_check()
+    assert window.close() is True
+
+
+def test_v1_reading_the_answer():
+    assert small_check.read_answer("engine line\n\nSMALL_PASS_COUNT 42\n") == 42
+    assert small_check.read_answer("SMALL_PASS_COUNT\nSMALL_PASS_COUNT x\n") is None
+    assert small_check.read_answer("") is None

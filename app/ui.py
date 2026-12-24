@@ -23,9 +23,9 @@ from PySide6.QtWidgets import (
     QDialog, QTextBrowser, QLayout, QSizePolicy, QToolButton)
 
 from app import (__version__, engine_api, style, batch_key, batch_measure, messages,
-                 validate)
+                 small_check, validate)
 from app.study_tab import StudyTab
-from app.workers import Worker
+from app.workers import ProcessJob, Worker
 from app.widgets import PandasTableModel, NumericSortProxy, CopyableTableView, DishSpinBox
 from app.plaque_canvas import PlaqueCanvas
 
@@ -308,6 +308,14 @@ def _used_dir(widget, folder):
     widget.window().last_folder = folder
 
 
+def _measuring(widget, on):
+    """A Batch / Compare / Validate run starts or ends: the Measure tab's background check makes
+    room for it, and is made afterwards if it is still wanted (L12 V-desktop-1)."""
+    tab = getattr(widget.window(), "measure_tab", None)
+    if tab is not None:
+        tab.stop_small_check() if on else tab._start_small_check()
+
+
 def _shadow(widget, blur=18, dy=2, alpha=40):
     """Soft drop shadow for cards (purely cosmetic)."""
     try:
@@ -386,13 +394,6 @@ def _flag_head(text):
     import re
     t = re.sub(r"\s*\([^()]*\)", "", text)
     return re.split(r";\s|\.\s|\s—\s", t, maxsplit=1)[0].rstrip(".") + "."
-
-
-def _small_count_job(stop, path, published):
-    """(stop, plaques the Small pass finds) in the worker; None when it was no longer wanted."""
-    if stop.is_set():
-        return stop, None
-    return stop, engine_api.small_pass_count(path, published=published)
 
 
 class _EditorFiles:
@@ -484,7 +485,8 @@ class MeasureTab(QWidget):
         self._save_loop = None     # the QEventLoop that is waiting for that thread
         self._save_error = None
         self._small_msg = ""       # what the background Small pass says about this plate (ACC-3)
-        self._small_stop = None    # threading.Event of the running check, set = not wanted
+        self._small_job = None     # the ProcessJob counting it, while it runs
+        self._small_done = False   # this result has had its answer
         self.orient_btn = QPushButton("Orient ▾")
         self.orient_btn.setToolTip("Rotate or flip the plate to match your reference orientation "
                                    "(e.g. your Fiji hand-labelling). Re-runs detection on the new view.")
@@ -1404,28 +1406,37 @@ class MeasureTab(QWidget):
         """After a Standard result is on screen, count the plate with the Small pass in the
         background; a big difference becomes one information line. It changes no number."""
         det = self.det
-        if (det is None or self._small_msg or det.get("precise") or det.get("scale") != "standard"
+        if (det is None or self._small_done or det.get("precise") or det.get("scale") != "standard"
                 or _exposure_of(det.get("dish_warnings"))):
             return
-        # PLAQUE_NO_SMALL_CHECK=1 turns the background check off (a slow machine; and the test
-        # suite, where a check still running after its window is gone would change the engine's
-        # process-wide settings under the next test)
-        if os.environ.get("PLAQUE_NO_SMALL_CHECK"):
+        # PLAQUE_NO_SMALL_CHECK (any non-empty value) turns the check off: a slow machine, and the
+        # test suite. A packaged app makes none (small_check.enabled).
+        if not small_check.enabled() or self._small_job is not None or self.busy:
             return
-        self._small_stop = threading.Event()
-        w = Worker(_small_count_job, self._small_stop, self._detect_src or self.image_path,
-                   bool(det.get("published")))
-        w.signals.finished.connect(self._small_counted)      # an error here is not worth a word
-        self.pool.start(w)
+        win = self.window()
+        if not win.isVisible() or any(getattr(getattr(win, name, None), "busy", False)
+                                      for name in ("batch_tab", "compare_tab", "validate_tab")):
+            return                               # closing, or a run is on: made when that ends
+        # a process of its own: on the window's worker, or under the engine lock, the user's next
+        # image or run waited 10-50 s behind it (V-desktop-1)
+        self._small_job = ProcessJob(small_check.command(
+            self._detect_src or self.image_path, bool(det.get("published"))), self)
+        self._small_job.done.connect(self._small_counted)
+        self._small_job.start()
 
-    def stop_small_check(self):
-        if self._small_stop is not None:
-            self._small_stop.set()
+    def stop_small_check(self, wait=False):
+        """End the check now; its answer is not wanted any more."""
+        job, self._small_job = self._small_job, None
+        if job is not None:
+            job.stop(wait)
 
-    def _small_counted(self, res):
-        stop, n_small = res
-        if stop is not self._small_stop or stop.is_set() or n_small is None or self.det is None:
+    def _small_counted(self, job, printed):
+        if job is not self._small_job or self.det is None:
             return                                           # another image or result by now
+        self._small_job, self._small_done = None, True
+        n_small = small_check.read_answer(printed)
+        if n_small is None:                                  # it failed: not worth a word
+            return
         import plaque_qc
         n = int(self.det["n_plaques"])
         self._small_msg = plaque_qc.small_check_sentence(n, n_small,
@@ -1438,7 +1449,7 @@ class MeasureTab(QWidget):
         opened = self._pending is not None      # not a result handed in by the self-test
         self._commit_request(det)
         self.det = det
-        self._dish_msg, self._small_msg = None, ""
+        self._dish_msg, self._small_msg, self._small_done = None, "", False
         try:
             self._mount_editor()
         finally:
@@ -1452,7 +1463,7 @@ class MeasureTab(QWidget):
     def on_precise_detected(self, det):
         self._commit_request(det)
         self.det = det
-        self._dish_msg, self._small_msg = None, ""
+        self._dish_msg, self._small_msg, self._small_done = None, "", False
         try:
             self._mount_editor()
         finally:
@@ -2456,6 +2467,7 @@ class CompareTab(QWidget):
         self.key_cb.setEnabled(not on)
         self.key_btn.setEnabled(not on and bool(self._figures))
         self.progress.setVisible(on)
+        _measuring(self, on)
 
     def on_done(self, res):
         out_dir = res["out_dir"]
@@ -3305,6 +3317,7 @@ class BatchTab(QWidget):
         for x in (self.run_btn, self.mode, self.plate, self.crops, self.key_cb):
             x.setEnabled(not on)
         self._sync_options()                 # the two engine-dependent boxes
+        _measuring(self, on)
 
     def _done(self, res):
         self._ran, self._running = self._running, None
@@ -3420,6 +3433,7 @@ class ValidateTab(QWidget):
     def __init__(self, pool):
         super().__init__()
         self.pool = pool
+        self.busy = False
 
         self.labels = QLineEdit()
         self.labels.setPlaceholderText("Folder with labels_*.json (from Measure → More ▾ → Ground-truth labels)…")
@@ -3534,10 +3548,12 @@ class ValidateTab(QWidget):
         self.pool.start(w)
 
     def _set_busy(self, on):
+        self.busy = bool(on)
         self.progress.setVisible(on)
         for x in (self.run_btn,) + tuple(cb for k, cb in self.mode_checks.items()
                                          if k not in self._unavailable):
             x.setEnabled(not on)
+        _measuring(self, on)
 
     def _done(self, res):
         self._set_busy(False)
@@ -4021,7 +4037,8 @@ class MainWindow(QMainWindow):
         self.study_tab = StudyTab(self.measure_tab)
         # grow=False so the scroll area does NOT stretch the tab (its figure pins its own size)
         self.tabs.addTab(_scrollable(self.study_tab, grow=False), "  Analyze  ")
-        self.tabs.addTab(_scrollable(ValidateTab(self.pool)), "  Validate  ")
+        self.validate_tab = ValidateTab(self.pool)
+        self.tabs.addTab(_scrollable(self.validate_tab), "  Validate  ")
         self.agreement_tab = AgreementTab()
         self.tabs.addTab(_scrollable(self.agreement_tab), "  Fiji agreement  ")
         self.about_tab = AboutTab()
@@ -4203,7 +4220,7 @@ class MainWindow(QMainWindow):
             ev.ignore()
             return
         self.batch_tab.cancel()
-        self.measure_tab.stop_small_check()
+        self.measure_tab.stop_small_check(wait=True)      # no process outlives the window
         self._save_settings()
         super().closeEvent(ev)
 
@@ -4253,6 +4270,7 @@ def launch():
         splash.finish(win)
     win.show()
     code = app.exec()
+    win.measure_tab.stop_small_check(wait=True)           # ended without a close event
     win.pool.waitForDone()                 # closed during a run: let the current plate finish
     return code
 
