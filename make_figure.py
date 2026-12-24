@@ -18,7 +18,7 @@ Usage:
 
 Tweak the figure by editing the CONFIG block below (colours, order, fonts, size).
 """
-import argparse, os
+import argparse, os, sys
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -92,8 +92,9 @@ def figure_key(samples, colours):
         c = colours[s]
         em = (dict(marker="o", colour=c, edge="none", alpha=POINT_ALPHA, size=4.0)
               if (SHOW_POINTS and not POINT_COLOR) else None)
+        # the text starter describes the mark the KEY draws, a rectangle (L12 V-cli-10)
         entries.append(legend_key.entry(s, c, kind="patch", edge="black", alpha=0.80,
-                                        linewidth=0.8, shape="violin", extra_marker=em))
+                                        linewidth=0.8, shape="rectangles", extra_marker=em))
     return legend_key.make_key(entries, fontsize=FONT - 2, frameon=False,
                                note="Violins: all plaques. Bar: median, whisker: IQR (25th to 75th "
                                     "percentile) of all plaques. White dots: plate medians.")
@@ -125,7 +126,15 @@ def main():
         df = pd.read_csv(a.csv)
     except pd.errors.EmptyDataError:
         raise SystemExit("make_figure.py: %s is empty; give --csv a table of plaque sizes." % a.csv)
-    if "MODE" in df.columns:                       # combined file -> pick the mode
+    # L12 V-cli-9: name the columns instead of a KeyError traceback
+    need = ["SAMPLE"] + (["PLATE"] if SHOW_PLATE_MEDIANS else []) + [a.metric]
+    if any(c not in df.columns for c in need):
+        print("make_figure.py needs the columns %s and %s; %s has: %s." % (
+            ", ".join(need[:-1]), need[-1], a.csv, ", ".join(str(c) for c in df.columns)),
+            file=sys.stderr)
+        raise SystemExit(2)
+    has_mode = "MODE" in df.columns
+    if has_mode:                                   # combined file -> pick the mode
         df = df[df["MODE"] == a.mode].copy()
     else:                                          # already a single-mode file (plot_data_<mode>.csv)
         df = df.copy()
@@ -139,6 +148,11 @@ def main():
         print("Sizes from %d of %d plaques (the rest are flagged CORE? / NO_SIZE in QC_FLAG)"
               % (len(df), n_all))
     df = df[df[a.metric] > 0]
+    # L12 V-cli-9: an empty table used to "save" a figure of 0 samples and exit 0
+    if df.empty:
+        raise SystemExit("make_figure.py: nothing to plot, %s has no plaque with a %s above 0%s; "
+                         "no figure was written." % (a.csv, a.metric,
+                         " in %s mode" % a.mode if has_mode else ""))
 
     samples = [s for s in ORDER if s in set(df["SAMPLE"])]
     samples += [s for s in sorted(df["SAMPLE"].unique()) if s not in samples]

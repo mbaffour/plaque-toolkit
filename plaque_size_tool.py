@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import imutils
 import cv2
 import numpy as np
@@ -213,6 +214,69 @@ def check_out_dir(path):
                  % (path, exc.strerror or exc))
 
 
+def overlay_ext(image_path):
+    """The extension of an image's annotated copy."""
+    ext = os.path.splitext(image_path)[1]
+    return '.png' if ext.lower() in ('.heic', '.heif') else ext   # OpenCV cannot write HEIC
+
+
+def check_out_links(out_dir, image_paths):
+    """L12 V-security-1: stop BEFORE measuring when a file this run writes (or replaces) is a
+    symbolic link: writing through it overwrites the file it points at, anywhere on the disk.
+    The output folder itself may be a link: that is the folder the user chose."""
+    names = ["run_metadata.json"]
+    for image_path in image_paths:
+        stem, ext = output_stem(image_path), overlay_ext(image_path)
+        names += ["data-green-%s.csv" % stem, "out_%s%s" % (stem, ext),
+                  "out_%s_legend_key%s" % (stem, ext), "out_%s_legend_key.png" % stem,
+                  "out_%s_legend_text.txt" % stem,
+                  "out_%s_legend_key.%s" % (stem, ext.lower().lstrip(".") or "png")]  # .TIF
+    for name in names:
+        path = os.path.join(out_dir, name)
+        if os.path.islink(path):
+            sys.exit("ERROR: %s is a symbolic link, so writing there would change the file it "
+                     "points to; remove the link or choose another folder with -o." % path)
+
+
+LARGE_IMAGE_MP, TOO_LARGE_IMAGE_MP = 100, 1000
+
+
+def check_image_size(image_path):
+    """L12 S5: a file of a few KB can declare gigabytes of pixels. Read the size from the
+    header, before anything is decoded: warn from 100 megapixels (large flatbed scans are
+    real) and raise above 1000 megapixels. An unreadable header is left to the reader."""
+    limit = Image.MAX_IMAGE_PIXELS
+    try:
+        Image.MAX_IMAGE_PIXELS = None            # only the header is read here
+        with Image.open(image_path) as im:
+            width, height = im.size
+    except Exception:
+        return
+    finally:
+        Image.MAX_IMAGE_PIXELS = limit
+    mp = width * height / 1e6
+    if mp > TOO_LARGE_IMAGE_MP:
+        raise ValueError("it declares %d x %d pixels (%.0f megapixels), above the limit of %d; "
+                         "measure a smaller copy of the image"
+                         % (width, height, mp, TOO_LARGE_IMAGE_MP))
+    if mp >= LARGE_IMAGE_MP:
+        print("  WARNING: large image, %d x %d pixels (%.0f megapixels); measuring it needs a lot "
+              "of memory and time." % (width, height, mp))
+
+
+@contextlib.contextmanager
+def _pillow_up_to_the_limit():
+    """L12 S5: Pillow by itself refuses above about 179 megapixels (JPEG, HEIC and the TIFF
+    fallback read through it), inside the band check_image_size accepts with a WARNING. Raise
+    its limit for this one image's reads, after that check, and put it back."""
+    before = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = TOO_LARGE_IMAGE_MP * 10 ** 6
+    try:
+        yield
+    finally:
+        Image.MAX_IMAGE_PIXELS = before
+
+
 def debug_info(file_path, img):
     if debug_mode:
         cv2.imwrite(file_path, img)
@@ -327,11 +391,13 @@ def draw_contours(image, green_df, red_df, other_df, plate_df):
             colour, draw_line = WATERSHED_BGR, _watershed_outline()[1]
         draw_one_contour(image_copy, green, colour, draw_line)
         if debug_mode:
-            for index, red in red_df.iterrows():
-                draw_one_contour(image_copy, red, RED_BGR)
             for index, other in other_df.iterrows():
                 # draw_one_contour(image_copy, other, (200, 150, 150))
                 draw_one_contour(image_copy, other, OTHER_BGR)
+            # red AFTER grey: every red outline is also in other_df, so grey drawn last hid the
+            # whole class that the key listed (L12 V-cli-3)
+            for index, red in red_df.iterrows():
+                draw_one_contour(image_copy, red, RED_BGR)
             for index, plate in plate_df.iterrows():
                 draw_one_contour(image_copy, plate, DISH_BGR)
 
@@ -365,10 +431,14 @@ def draw_one_contour(image, c_df, color, draw_line=None):
     return image_w_contours
 
 
-def overlay_classes(green_df, red_df, other_df, plate_df):
+def overlay_classes(green_df, red_df, other_df, plate_df, drawn=None):
     """[(name, RGB, line style)] of the outline classes draw_contours really draws on this
     image (L12 ROB-F18). The debug outlines are drawn inside the plaque loop, so a plate with
-    no plaque has no outline at all."""
+    no plaque has no outline at all.
+
+    ``drawn`` = (overlay, image it was drawn on): a solid class whose colour is nowhere on the
+    overlay (painted over completely) is left out of the key (L12 V-cli-3). The anti-aliased
+    dash-dot has no pixel of its exact colour and is listed whenever such a plaque exists."""
     if not len(green_df):
         return []
     rgb = lambda bgr: tuple(reversed(bgr))
@@ -387,6 +457,11 @@ def overlay_classes(green_df, red_df, other_df, plate_df):
                               (plate_df, "dish candidate", DISH_BGR)):
             if len(df):
                 spec.append((name, rgb(bgr), "solid"))
+    if drawn is not None:
+        output, base = drawn
+        changed = (output != base).any(axis=2)      # grey (100,100,100) can be in the photo too
+        spec = [c for c in spec if c[2] != "solid"
+                or (changed & (output == rgb(c[1])).all(axis=2)).any()]
     return spec
 
 
@@ -402,13 +477,13 @@ def _no_key(exc):
               "matplotlib; the measurements are not affected." % (type(exc).__name__, exc))
 
 
-def overlay_key(green_df, red_df, other_df, plate_df):
+def overlay_key(green_df, red_df, other_df, plate_df, drawn=None):
     """The legend key of one overlay (plaque_stats/legend_key.py through plaque_gui's one
     outline-key builder), or None when nothing is outlined or matplotlib is missing."""
     try:
         # legend_key directly, not plaque_gui: a default run loads no app module
         from plaque_stats import legend_key
-        spec = overlay_classes(green_df, red_df, other_df, plate_df)
+        spec = overlay_classes(green_df, red_df, other_df, plate_df, drawn)
         if not spec:
             return None
         entries = [legend_key.entry(name, "#%02X%02X%02X" % rgb, kind="line",
@@ -579,10 +654,7 @@ def imwrite_checked(path, img):
 
 def write_images(out_dir, output_image, binary_image, high_contrast_image, image_path):
     stem = output_stem(image_path)
-    ext = os.path.splitext(image_path)[1]
-    if ext.lower() in ('.heic', '.heif'):   # OpenCV cannot write HEIC
-        ext = '.png'
-    overlay_path = f'{out_dir}/out_{stem}{ext}'
+    overlay_path = f'{out_dir}/out_{stem}{overlay_ext(image_path)}'
     imwrite_checked(overlay_path, output_image)
     # cv2.imwrite(f'{out_dir}/out_red-{os.path.split(image_path)[1]}', output_image_red)
     #cv2.imwrite(f'{out_dir}/contrast-{os.path.split(image_path)[1]}', high_contrast_image)
@@ -1001,6 +1073,7 @@ def main():
                  ".heif)" % args['directory'])
     check_out_dir(out_dir_path)
     assign_output_stems(image_paths, args['directory'])
+    check_out_links(out_dir_path, image_paths)
     plate_size = args['plate_size']
 
     global small_plaques
@@ -1067,7 +1140,9 @@ def main():
         last_calibration['mm_per_px'] = None
         last_calibration['warned_no_dish'] = False
         try:
-            _process_one(image_path, plate_size, run_images, args)
+            check_image_size(image_path)
+            with _pillow_up_to_the_limit():
+                _process_one(image_path, plate_size, run_images, args)
         except Exception as exc:
             # One unreadable or corrupt file used to abort the whole batch with a traceback
             # and no run_metadata.json at all (PT-25). Record it and carry on.
@@ -1220,7 +1295,8 @@ def _process_one(image_path, plate_size, run_images, args):
 
         if not os.path.exists(out_dir_path):
             os.makedirs(out_dir_path)
-        key = overlay_key(green_df_copy, red_df_copy, other_df_copy, plate_df_copy)
+        key = overlay_key(green_df_copy, red_df_copy, other_df_copy, plate_df_copy,
+                          drawn=(output, clr_high_contrast))
         if key is not None and args.get('key_on_figure'):
             try:
                 import plaque_gui
