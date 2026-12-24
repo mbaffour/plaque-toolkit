@@ -109,7 +109,7 @@ def test_refusal_happens_before_any_loader_runs(entry, tmp_path, monkeypatch):
     monkeypatch.setattr(wc, "MANIFEST", {k: "0" * 64 for k in wc.MANIFEST})
     monkeypatch.setattr(pipeline, "_YOLO_CACHE", {})
     monkeypatch.delenv("PLAQSEG_WEIGHTS", raising=False)
-    img = os.path.join(ROOT, "sample.tif")
+    img = os.path.join(ROOT, "app", "resources", "sample.tif")
     if entry == "run_inprocess":
         with pytest.raises(wc.WeightsError):
             pipeline.run_inprocess(img, out_dir=str(tmp_path / "o"))
@@ -202,3 +202,38 @@ def test_workflows_are_read_only_and_pin_actions_to_commits():
         assert uses
         for u in uses:
             assert re.match(r"[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$", u), u
+
+
+# --------------------------------------------------------- ROB-F12 command lines
+@pytest.mark.parametrize("args,code,out,err", [
+    (["--help"], 0, "usage: plaque_app.py", ""),
+    (["-h"], 0, "usage: plaque_app.py", ""),
+    (["--version"], 0, "Plaque Toolkit ", ""),
+    (["--bogus"], 2, "", "Unknown argument: --bogus"),
+    (["no_such_file.jpg"], 2, "", "Unknown argument: no_such_file.jpg")])
+def test_plaque_app_answers_without_opening_the_window(args, code, out, err):
+    r = _run([os.path.join(ROOT, "plaque_app.py")] + args, timeout=60)
+    assert r.returncode == code, r.stderr
+    assert out in r.stdout and err in r.stderr
+
+
+def test_plaque_app_still_launches_for_no_args_files_and_qt_options(monkeypatch):
+    import types
+    import plaque_app
+    fake = types.ModuleType("app.ui")
+    fake.launch = lambda: "launched"
+    monkeypatch.setitem(sys.modules, "app.ui", fake)
+    import app
+    monkeypatch.setattr(app, "ui", fake, raising=False)
+    for args in ([], [os.path.join(ROOT, "README.md")], ["-psn_0_123"], ["-style", "fusion"]):
+        monkeypatch.setattr(sys, "argv", ["plaque_app.py"] + args)
+        assert plaque_app.main() == "launched", args
+
+
+@pytest.mark.parametrize("args", [[], ["--csv", "nope.csv"]])
+def test_make_figure_without_a_csv_says_so_in_one_sentence(args, tmp_path):
+    r = _run([os.path.join(ROOT, "make_figure.py")] + args, cwd=tmp_path)
+    assert r.returncode == 1
+    assert "Traceback" not in r.stderr
+    (line,) = r.stderr.strip().splitlines()
+    assert line.startswith("make_figure.py needs a CSV of plaque sizes and there is no file")
