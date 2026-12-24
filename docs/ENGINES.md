@@ -213,7 +213,9 @@ to **pixel-only** output and warn.
 The Measure, Batch and Compare tabs share one **Plaque size** choice for Current and Sensitive
 (the default lives in one place, `DEFAULT_PLAQUE_SIZE` in `app/engine_api.py`):
 
-* **Standard** — the engine's standard pass; equals the bare CLI default.
+* **Standard** (the default) — the engine's standard pass; equals the bare CLI default and is
+  the path validated against manual tracing. It does not find plaques under about 2.5 mm: on a
+  plate of small plaques choose Small or Auto (the app says so when it finds none).
 * **Small** — the small-plaque pass, but with the dish (and so the mm scale) taken from the
   standard pass and a plaque outlined twice (core and halo) counted once. It is therefore *not*
   identical to `plaque_size_tool.py -small`: on the bundled plates they agree on 11 of 18 plates

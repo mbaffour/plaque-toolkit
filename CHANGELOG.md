@@ -52,20 +52,26 @@ byte-identical to the frozen v1.1.0 baseline (`releases/v1.1.0/run_baseline.sh`)
   the app and on the command line, the command-line default, and Precise are unchanged.)
   * The app used to run these two engines with the small-plaque threshold only, which outlines
     any plaque wider than about 50 px roughly 30 px too small, and outlines a plaque that has a
-    dark centre and a paler halo at the dark centre. A new **Plaque size** choice (Auto /
-    Standard / Small; Auto is the default) runs both thresholds and gives every plaque the
-    standard (halo) edge where it can: the standard outline where the standard pass finds the
-    plaque; touching halos divided between their plaques (`SOURCE` = `split`, flag `SPLIT`);
-    plaques only the small pass finds added as they are. A haloed plaque whose halo could not be
-    separated keeps its dark-centre outline and is flagged **`CORE?`**; a split piece that
-    overlaps its neighbours too much to size within 5 % is flagged **`NO_SIZE`**. Both are
-    **counted but left out of every size summary** (the Measure median and mean, Batch
-    `median_diam_mm` / `mean_diam_mm` with a new `n_sized` column, and what the Analyze tab
-    imports), and the app says "sizes from N of M plaques". Old app → Auto, plaques / plaques
-    sized / median: `sample.tif` 42 / 42 / 2.81 mm → 41 / 21 / 5.93 mm; Plate_6 96 / 96 /
-    1.87 mm → 89 / 62 / 3.16 mm; Plate_8 27 / 27 / 3.89 mm → 27 / 22 / 5.39 mm (the
-    command-line default gives 5.97, 3.79 and 5.57 mm on 16, 48 and 19 plaques). Choose
-    **Small** for the old behaviour.
+    dark centre and a paler halo at the dark centre. A new **Plaque size** choice (Standard /
+    Small / Auto) replaces that. **Standard is the default**: the standard pass, the same as the
+    command-line default and the path validated against manual tracing. Old app → Standard,
+    plaques / median: `sample.tif` 42 / 2.81 mm → 16 / 5.97 mm; Plate_6 96 / 1.87 mm → 48 /
+    3.79 mm; Plate_8 27 / 3.89 mm → 19 / 5.57 mm. **Standard does not find plaques under about
+    2.5 mm**: a plate of small plaques can come out with few or no plaques (bundled Plate_11:
+    38 → 0), and the app then says "No plaques found with Plaque size: Standard. If the plate
+    has small plaques, choose Small or Auto and detect again." Choose **Small** for the old
+    behaviour. The default lives in one place (`DEFAULT_PLAQUE_SIZE` in `app/engine_api.py`).
+  * **Auto** (not the default) runs both thresholds and gives every plaque the standard (halo)
+    edge where it can: the standard outline where the standard pass finds the plaque; touching
+    halos divided between their plaques (`SOURCE` = `split`, flag `SPLIT`); plaques only the
+    small pass finds added as they are. A haloed plaque whose halo could not be separated keeps
+    its dark-centre outline and is flagged **`CORE?`**; a split piece that overlaps its
+    neighbours too much to size within 5 % is flagged **`NO_SIZE`**. Both are **counted but
+    left out of every size summary** (the Measure median and mean, Batch `median_diam_mm` /
+    `mean_diam_mm` with a new `n_sized` column, and what the Analyze tab imports), and the app
+    says "sizes from N of M plaques". Old app → Auto, plaques / plaques sized / median:
+    `sample.tif` 42 / 42 / 2.81 mm → 41 / 21 / 5.93 mm; Plate_6 96 / 96 / 1.87 mm → 89 / 62 /
+    3.16 mm; Plate_8 27 / 27 / 3.89 mm → 27 / 22 / 5.39 mm.
     **Known limits of Auto (measured in the second test round; treat Auto sizes as
     provisional and check them against Standard or manual tracing before publishing):**
     the ±5 % rule for split pieces was fitted on its own sweep (`validation/split_sweep/`) and
@@ -102,14 +108,15 @@ byte-identical to the frozen v1.1.0 baseline (`releases/v1.1.0/run_baseline.sh`)
 * **Fiji agreement, pasted columns.** A header such as `AREA_MM2`, a row-number column, `.62`,
   `1,234.5` or a non-numeric line used to shift or change the pairs without notice; they are now
   read correctly or refused with the line named.
-* **Compare tab: plaque counts and titers.** Compare used the standard pass only, while Measure
-  and Batch default to Auto, so the same plates gave different counts on different tabs. Compare
-  now has the same **Plaque size** choice and finds exactly the plaques Measure and Batch find.
-  With the shared default (Auto) the counts on plates of small plaques rise, and titers with
-  them. Five bundled small-plaque plates at 10⁻⁶ / 100 µL, before → after: 33 → 46, 15 → 47,
-  0 → 38, 1 → 37, 16 → 41 plaques (0 → 3.8 × 10⁸ PFU/mL on the third). Choose **Standard** for
-  the old counts. `CORE?` / `NO_SIZE` plaques count toward the titer but are left out of size
-  and turbidity summaries ("Sizes and turbidity from N of M plaques"). The command-line
+* **Compare tab: plaque counts and titers.** Compare now has the same **Plaque size** choice as
+  Measure and Batch and finds exactly the plaques they find for the same engine and plaque size
+  (before, Compare always used the standard pass while the other tabs used the small one, so the
+  same plates gave different counts on different tabs). With the shared default (Standard)
+  Compare's counts and titers are what they were. With **Auto** or **Small** the counts on plates
+  of small plaques rise, and titers with them: five bundled small-plaque plates at 10⁻⁶ / 100 µL,
+  Standard → Auto: 33 → 46, 15 → 47, 0 → 38, 1 → 37, 16 → 41 plaques (0 → 3.8 × 10⁸ PFU/mL on
+  the third). `CORE?` / `NO_SIZE` plaques count toward the titer but are left out of size and
+  turbidity summaries ("Sizes and turbidity from N of M plaques"). The command-line
   `plaque_turbidity.py` is unchanged unless you pass the new `--multiscale`. All three tabs
   read one default (`DEFAULT_PLAQUE_SIZE` in `app/engine_api.py`).
 * **Compare no longer searches sub-folders** (Batch never did); both tabs say how many
