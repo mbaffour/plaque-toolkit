@@ -14,7 +14,14 @@ sys.path.insert(0, AG_DIR)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import agreement as ag                     # noqa: E402  command line + web core
-import app_py as B                         # noqa: E402  the web app
+import importlib.util                      # noqa: E402
+# The agreement web app under a name of its own: both web apps are files called app_py.py, and a
+# plain `import app_py` here left THIS one in sys.modules for the statistics tests collected later
+# (the whole suite then failed to collect; each file passed alone).
+_spec = importlib.util.spec_from_file_location("agreement_app_py", os.path.join(AG_DIR, "app_py.py"))
+B = importlib.util.module_from_spec(_spec)
+sys.modules["agreement_app_py"] = B
+_spec.loader.exec_module(B)                # the web app
 from app import agreement as dag           # noqa: E402  desktop core
 from matplotlib import colors as mcolors   # noqa: E402
 from matplotlib.markers import MarkerStyle  # noqa: E402
