@@ -1,4 +1,5 @@
 import argparse
+import contextlib
 import imutils
 import cv2
 import numpy as np
@@ -228,7 +229,8 @@ def check_out_links(out_dir, image_paths):
         stem, ext = output_stem(image_path), overlay_ext(image_path)
         names += ["data-green-%s.csv" % stem, "out_%s%s" % (stem, ext),
                   "out_%s_legend_key%s" % (stem, ext), "out_%s_legend_key.png" % stem,
-                  "out_%s_legend_text.txt" % stem]
+                  "out_%s_legend_text.txt" % stem,
+                  "out_%s_legend_key.%s" % (stem, ext.lower().lstrip(".") or "png")]  # .TIF
     for name in names:
         path = os.path.join(out_dir, name)
         if os.path.islink(path):
@@ -241,7 +243,7 @@ LARGE_IMAGE_MP, TOO_LARGE_IMAGE_MP = 100, 1000
 
 def check_image_size(image_path):
     """L12 S5: a file of a few KB can declare gigabytes of pixels. Read the size from the
-    header, before anything is decoded: warn above 100 megapixels (large flatbed scans are
+    header, before anything is decoded: warn from 100 megapixels (large flatbed scans are
     real) and raise above 1000 megapixels. An unreadable header is left to the reader."""
     limit = Image.MAX_IMAGE_PIXELS
     try:
@@ -257,9 +259,22 @@ def check_image_size(image_path):
         raise ValueError("it declares %d x %d pixels (%.0f megapixels), above the limit of %d; "
                          "measure a smaller copy of the image"
                          % (width, height, mp, TOO_LARGE_IMAGE_MP))
-    if mp > LARGE_IMAGE_MP:
+    if mp >= LARGE_IMAGE_MP:
         print("  WARNING: large image, %d x %d pixels (%.0f megapixels); measuring it needs a lot "
               "of memory and time." % (width, height, mp))
+
+
+@contextlib.contextmanager
+def _pillow_up_to_the_limit():
+    """L12 S5: Pillow by itself refuses above about 179 megapixels (JPEG, HEIC and the TIFF
+    fallback read through it), inside the band check_image_size accepts with a WARNING. Raise
+    its limit for this one image's reads, after that check, and put it back."""
+    before = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = TOO_LARGE_IMAGE_MP * 10 ** 6
+    try:
+        yield
+    finally:
+        Image.MAX_IMAGE_PIXELS = before
 
 
 def debug_info(file_path, img):
@@ -1125,7 +1140,9 @@ def main():
         last_calibration['mm_per_px'] = None
         last_calibration['warned_no_dish'] = False
         try:
-            _process_one(image_path, plate_size, run_images, args)
+            check_image_size(image_path)
+            with _pillow_up_to_the_limit():
+                _process_one(image_path, plate_size, run_images, args)
         except Exception as exc:
             # One unreadable or corrupt file used to abort the whole batch with a traceback
             # and no run_metadata.json at all (PT-25). Record it and carry on.
@@ -1147,7 +1164,6 @@ def _process_one(image_path, plate_size, run_images, args):
     """Measure one image and write its CSV, annotated image and provenance row."""
     if True:
         # read + dim (see read_and_dim / read_and_dim_upstream_exact)
-        check_image_size(image_path)
         image, orig_image, image_brightness = read_and_dim(image_path)
 
         binary_image, high_contrast, clr_high_contrast = process_image(image, 2.5)

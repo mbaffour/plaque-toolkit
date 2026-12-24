@@ -260,6 +260,14 @@ def test_vsec1_a_linked_output_file_is_refused_before_measuring(name, tmp_path):
     assert os.listdir(tmp_path / "out") == [name]
 
 
+def test_vsec1_the_lower_case_key_name_is_checked_too(tmp_path, monkeypatch):
+    monkeypatch.setattr(pst, "_output_stems", {})
+    asked = []
+    monkeypatch.setattr(pst.os.path, "islink", lambda p: asked.append(os.path.basename(p)) or False)
+    pst.check_out_links(str(tmp_path), ["Plate.TIF"])
+    assert {"out_Plate.TIF", "out_Plate_legend_key.TIF", "out_Plate_legend_key.tif"} <= set(asked)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symbolic links need privileges on Windows")
 def test_vsec1_a_dangling_link_is_refused_and_a_linked_out_folder_is_not(tmp_path):
     args = _one_plate(tmp_path)
@@ -291,8 +299,8 @@ def _png_header(path, width, height):
 
 
 @pytest.mark.parametrize("width, height, decoded, message", [
-    (10000, 10000, True, None),
-    (10001, 10000, True, "  WARNING: large image, 10001 x 10000 pixels (100 megapixels); measuring "
+    (9999, 10000, True, None),
+    (10000, 10000, True, "  WARNING: large image, 10000 x 10000 pixels (100 megapixels); measuring "
                          "it needs a lot of memory and time."),
     (20000, 10000, True, "  WARNING: large image, 20000 x 10000 pixels (200 megapixels)"),
     (40000, 30000, False, "(ValueError: it declares 40000 x 30000 pixels (1200 megapixels), above "
@@ -305,6 +313,8 @@ def test_s5_declared_size_is_checked_before_decoding(width, height, decoded, mes
 
     def no_decode(path):
         calls.append(path)
+        with Image.open(path) as im:            # Pillow lets an accepted size through
+            assert im.size == (width, height)
         raise RuntimeError("decode stubbed out")
 
     limit = Image.MAX_IMAGE_PIXELS
