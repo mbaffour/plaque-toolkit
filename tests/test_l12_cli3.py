@@ -80,3 +80,44 @@ def test_vcli3_a_class_painted_over_is_not_keyed(monkeypatch):
     one = pd.DataFrame({"x": [1]})
     names = [c[0] for c in pst.overlay_classes(one, one, one, one.iloc[:0], drawn=(out, base))]
     assert names == ["detected plaque"]
+
+
+# --------------------------------------------------------------------------- #
+#  V-cli-1 (fixed by the supervisor) and V-cli-9: empty and unsized tables
+# --------------------------------------------------------------------------- #
+QC_HEADER = "INDEX_COL,AREA_PXL,DIAMETER_PXL,AREA_MM2,DIAMETER_MM,MEAN_GRAY,TURBIDITY_REL,QC_FLAG,QC_REASON\n"
+TIDY = "SAMPLE,PLATE,MODE,DIAMETER_MM,QC_FLAG\n"
+
+
+def test_vcli1_compile_excel_takes_a_plate_with_zero_plaques(tmp_path):
+    pytest.importorskip("openpyxl")
+    import pandas as pd
+    for photo, rows in (("p1", "1,100,11,3.14,2.0,5,0.1,,\n"), ("p2", "")):
+        folder = tmp_path / "root" / "WT" / photo
+        folder.mkdir(parents=True)
+        (folder / (photo + "_normal.csv")).write_text(QC_HEADER + rows)
+    r = _cli("compile_excel.py", "--root", "root", "--out", str(tmp_path / "c.xlsx"), cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    sheet = pd.read_excel(tmp_path / "c.xlsx", sheet_name="Summary (per replicate)")
+    assert sheet["PLATE"].tolist() == ["p1", "p2"]
+    assert sheet["normal_count"].tolist() == [1, 0]
+    assert sheet["normal_median_mm"].tolist()[0] == 2.0 and pd.isna(sheet["normal_median_mm"][1])
+
+
+def test_vcli1_make_figure_takes_a_plate_with_no_sized_row(tmp_path):
+    (tmp_path / "t.csv").write_text(TIDY + "WT,p1,normal,1.0,\nWT,p1,normal,1.2,\n"
+                                    "WT,p2,normal,0.3,CORE?\nWT,p2,normal,0.4,NO_SIZE\n")
+    r = _cli("make_figure.py", "--csv", "t.csv", "--out", "fig", cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "Sizes from 2 of 4 plaques" in r.stdout and "1 samples | 2 plaques" in r.stdout
+    assert (tmp_path / "fig.png").is_file()
+
+
+@pytest.mark.parametrize("rows", ["", "WT,p1,normal,0.3,CORE?\n"], ids=["header-only", "all-unsized"])
+def test_vcli9_make_figure_refuses_a_table_with_nothing_to_plot(rows, tmp_path):
+    (tmp_path / "t.csv").write_text(TIDY + rows)
+    r = _cli("make_figure.py", "--csv", "t.csv", "--out", "fig", cwd=tmp_path)
+    assert r.returncode == 1
+    assert r.stderr.strip() == ("make_figure.py: nothing to plot, t.csv has no plaque with a "
+                                "DIAMETER_MM above 0 in normal mode; no figure was written.")
+    assert not list(tmp_path.glob("fig*"))
