@@ -619,12 +619,25 @@ def prepare_df(contours):
         contours_obj[_i] = contours[_i]
     df = pd.DataFrame({'CONTOURS': contours_obj})
     # df = pd.DataFrame(imutils.grab_contours(contours), columns=['CONTOURS'])
-    df['HULL'] = df.apply(lambda x: cv2.convexHull(x['CONTOURS']), axis=1)
-    df['AREA_PXL'] = df.apply(lambda x: cv2.contourArea(x['HULL']), axis=1)
-    encl_circle = df.apply(lambda x: cv2.minEnclosingCircle(x['HULL']), axis=1)
-    df['ENCL_CENTER'] = encl_circle.str[0]
-    df['ENCL_DIAMETER_PXL'] = encl_circle.str[1] * 2
-    df['PERIMETER_PXL'] = df.apply(lambda x: f"{cv2.arcLength(x['HULL'], True):.2f}", axis=1)
+    # L12 SP-7: a plain loop, not DataFrame.apply(axis=1) (which builds a Series per row). The
+    # same cv2 calls and expressions per contour; the columns keep their order and dtypes.
+    n = len(contours_obj)
+    hulls = np.empty(n, dtype=object)
+    centers = np.empty(n, dtype=object)
+    areas, diameters, perimeters = [], [], []
+    for _i, contour in enumerate(contours_obj):
+        hull = cv2.convexHull(contour)
+        hulls[_i] = hull
+        areas.append(cv2.contourArea(hull))
+        center, radius = cv2.minEnclosingCircle(hull)
+        centers[_i] = center
+        diameters.append(radius * 2)
+        perimeters.append(f"{cv2.arcLength(hull, True):.2f}")
+    df['HULL'] = hulls
+    df['AREA_PXL'] = areas
+    df['ENCL_CENTER'] = centers
+    df['ENCL_DIAMETER_PXL'] = diameters
+    df['PERIMETER_PXL'] = perimeters
 
     return df
 
@@ -645,13 +658,23 @@ def filter_contours(contours, image_size):
     if sensitive:                       # catch very small plaques (more, but noisier)
         green_min_size = 25
         green_diam_min = 5
-    filter_green = df.apply(lambda x: x['AREA_PXL'] < 100000 and x['AREA_PXL'] > green_min_size
-                            and calc_AREA_PXL_diff(x) < 0.21 and x['ENCL_DIAMETER_PXL'] > green_diam_min, axis=1)
+    # L12 SP-7: each gate is the same scalar expression, run on one plain dict per row (the
+    # Python floats DataFrame.apply(axis=1) handed the lambdas). An empty frame keeps apply.
+    rows = [{'AREA_PXL': a, 'ENCL_DIAMETER_PXL': d}
+            for a, d in zip(df['AREA_PXL'].tolist(), df['ENCL_DIAMETER_PXL'].tolist())]
+
+    def gate(test):
+        if not rows:
+            return df.apply(test, axis=1)
+        return pd.Series([test(x) for x in rows], index=df.index, dtype=bool)
+
+    filter_green = gate(lambda x: x['AREA_PXL'] < 100000 and x['AREA_PXL'] > green_min_size
+                            and calc_AREA_PXL_diff(x) < 0.21 and x['ENCL_DIAMETER_PXL'] > green_diam_min)
 
     #filter_green = df.apply(lambda x: x['AREA_PXL'] < 100000 and x['AREA_PXL'] > 100 and calc_AREA_PXL_diff(x) < 0.21, axis=1)
-    filter_plate = df.apply(lambda x: x['AREA_PXL'] > 100000 and calc_AREA_PXL_diff(x) < 0.21, axis=1)
-    filter_red = df.apply(lambda x: x['AREA_PXL'] > plaque_minimum_size and calc_AREA_PXL_diff(x) > 0.21 and x['ENCL_DIAMETER_PXL'] < 30, axis=1)
-    filter_other = df.apply(lambda x: x['AREA_PXL'] < plaque_minimum_size or calc_AREA_PXL_diff(x) > 0.21, axis=1)
+    filter_plate = gate(lambda x: x['AREA_PXL'] > 100000 and calc_AREA_PXL_diff(x) < 0.21)
+    filter_red = gate(lambda x: x['AREA_PXL'] > plaque_minimum_size and calc_AREA_PXL_diff(x) > 0.21 and x['ENCL_DIAMETER_PXL'] < 30)
+    filter_other = gate(lambda x: x['AREA_PXL'] < plaque_minimum_size or calc_AREA_PXL_diff(x) > 0.21)
     #filter_other = df.apply(lambda x: calc_AREA_PXL_diff(x) > 0.23, axis=1)
     #filter_other = df.copy()
     # filter_plate = filter_plate.apply(lambda x: calc_AREA_PXL_diff(x) < 0.21, axis=1)
