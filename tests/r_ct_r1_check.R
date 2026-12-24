@@ -344,9 +344,9 @@ testServer(app, {
 testServer(app, {
   raw(read_plaque_table(fx("ct_r1_D_two_12v14.csv"))$df); do.call(session$setInputs, ui_defaults)
   s <- output$sentence
-  # python: "diameter_mm in WT was 2.00 ± 0.05 (mean ± SEM of 12 plate means; 178 plaques) vs mut 2.21 ± 0.04 (14 plates; 212 plaques); Welch t-test on plate means, p = 0.004, Cohen's d = -1.33."
-  chk("F5_sentence_plate_means_sem", grepl("2.00 ± 0.05 (mean ± SEM of 12 plate means; 178 plaques)", s, fixed = TRUE) &&
-        grepl("mut 2.21 ± 0.04 (14 plates; 212 plaques)", s, fixed = TRUE) && grepl("Welch t-test on plate means, p = 0.004", s, fixed = TRUE), s)
+  # python: "Diameter in WT was 2.00 ± 0.05 mm (mean ± SEM of 12 plate means; 178 plaques) vs mut 2.21 ± 0.04 mm (14 plates; 212 plaques); Welch t-test on plate means, p = 0.004, Cohen's d = -1.33."
+  chk("F5_sentence_plate_means_sem", grepl("2.00 ± 0.05 mm (mean ± SEM of 12 plate means; 178 plaques)", s, fixed = TRUE) &&
+        grepl("mut 2.21 ± 0.04 mm (14 plates; 212 plaques)", s, fixed = TRUE) && grepl("Welch t-test on plate means, p = 0.004", s, fixed = TRUE), s)
   chk("F5_sentence_cohens_d", grepl("Cohen's d = -1.33", s, fixed = TRUE), s)
   session$setInputs(unit = "plaque")
   s2 <- output$sentence
@@ -585,7 +585,7 @@ testServer(app, {
         grepl("Colour theme Cool replaced the paper style's sample colours \\(choose 'Paper style' to bring them back\\)\\.", output$paper_style_status) &&
         !grepl("3 of the style's", output$paper_style_status), output$paper_style_status)
   session$setInputs(palette_name = ""); session$flushReact()
-  chk("R2_N4_custom_hex_replaces_too", grepl("Colour theme \\(custom hex below\\) replaced", output$paper_style_status), output$paper_style_status)
+  chk("R2_N4_custom_hex_replaces_too", grepl("Your custom palette replaced", output$paper_style_status), output$paper_style_status)
   session$setInputs(palette_name = "cool"); session$flushReact(); session$setInputs(palette_name = "paper"); session$flushReact()
   chk("R2_N4_paper_choice_still_brings_style_back", identical(unname(style()$gcol[["T4"]]), "#000000") && identical(unname(style()$gcol[["lambda"]]), "#0072B2"))
 })
@@ -792,7 +792,7 @@ testServer(app, {
   })
   r3("R3_F5_sentence_names_the_median", {
     s <- output$sentence
-    chk("R3_F5_sentence_names_the_median", grepl("Values are median (IQR) of all plaques: T4 2.63 (2.41–2.82); T7 1.78 (1.56–1.98); lambda 3.16 (2.96–3.38).", s, fixed = TRUE) &&
+    chk("R3_F5_sentence_names_the_median", grepl("Values are median (IQR) of all plaques: T4 2.63 (2.41–2.82) mm; T7 1.78 (1.56–1.98) mm; lambda 3.16 (2.96–3.38) mm.", s, fixed = TRUE) &&
           !grepl("mean ± SEM", s) && grepl("Pairwise (Tukey HSD): T4 vs T7 p < 0.001", s, fixed = TRUE), s)
   })
   r3("R3_F5_starter_names_median_and_whisker", {
@@ -806,7 +806,7 @@ testServer(app, {
   })
   session$setInputs(error = "none"); session$flushReact()
   r3("R3_F5_none_says_no_whisker", chk("R3_F5_none_says_no_whisker", grepl("Whisker|No whisker", output$key_text) && grepl("No whisker.", output$key_text, fixed = TRUE) &&
-                                          grepl("Values are median of all plaques: T4 2.63;", output$sentence, fixed = TRUE), output$sentence))
+                                          grepl("Values are median of all plaques: T4 2.63 mm;", output$sentence, fixed = TRUE), output$sentence))
   session$setInputs(error = "auto", center = "mean"); session$flushReact()
   r3("R3_F5_mean_is_unchanged", chk("R3_F5_mean_is_unchanged", grepl("Bar: mean of the 3 plate means. Whisker: SEM of the plate means.", output$key_text, fixed = TRUE) &&
                                        grepl("mean ± SEM of plate means", output$sentence)))

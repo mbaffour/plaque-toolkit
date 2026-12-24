@@ -223,11 +223,24 @@ _PANDAS_TEXT = re.compile(r"tokenizing|C error|Expected \d+ fields|ParserError|c
                           re.I)
 
 
+MAX_UPLOAD_MB = 20                      # L12 SEC-S4: one big upload stalled every other visitor
+
+
+def input_entry_name(src_name):
+    """The ZIP entry of the uploaded data: the file name only, never path parts (L12 SEC-S16)."""
+    return "input_" + os.path.basename((src_name or "data.csv").replace("\\", "/"))
+
+
 def read_upload(path, name=None):
     """(DataFrame, parse info) with the engine's reader: delimiter sniffed (comma, semicolon,
     tab), decimal commas, labels kept as typed; a file that parses to ONE column is refused
     (CT-R1 F4). Raises StatsError with a plain message."""
     name = name or os.path.basename(str(path))
+    size = os.path.getsize(path) if os.path.isfile(path) else 0
+    if size > MAX_UPLOAD_MB * 1024 * 1024:
+        raise ps.StatsError("%s is %.0f MB and this app reads files up to %d MB. Delete columns you do not "
+                            "need, or analyse it with the command line (plaque_stats.py)."
+                            % (name, size / (1024.0 * 1024.0), MAX_UPLOAD_MB))
     not_csv = ("could not read %s: this does not look like a CSV table (is it an Excel or binary file "
                "saved with a .csv name?)" % name)
     try:
@@ -353,7 +366,7 @@ def palette_choice(name, custom, needed):
         return None, note
     if name and name in ps.PALETTES:
         hint = ("The custom palette is not used while a colour theme is chosen; set the theme "
-                "to “(custom below)” to use it." if custom else "")
+                "to “Okabe-Ito (default)” to use it." if custom else "")
         return list(ps.PALETTES[name]), hint
     if custom:
         return ps.clean_palette(custom, needed=needed), ""
@@ -609,6 +622,44 @@ def sensitivity_line(a):
     return app_words("Sensitivity: " + t) if t else ""
 
 
+PAIRWISE_HEADS = {
+    "group_a": "Sample A", "group_b": "Sample B", "mean_a": "Mean A", "mean_b": "Mean B",
+    "mean_diff": "Difference of means (A − B)", "p_adj": "Adjusted p", "signif": "Stars", "n_a": "n A",
+    "n_b": "n B", "diff_ci95_lo": "95 % CI of difference, low", "diff_ci95_hi": "95 % CI of difference, high",
+    "ci_method": "CI method", "median_diff": "Difference of medians (A − B)", "cohens_d": "Cohen's d",
+    "hedges_g": "Hedges' g", "tost_p": "Equivalence p", "equivalence": "Equivalence",
+    "group": "Sample", "subgroup": "Subgroup", "control": "Control", "mean_control": "Control mean",
+    "mean_subgroup": "Subgroup mean", "change_pct": "Change (%)", "test": "Test", "p": "p", "note": "Note"}
+
+
+def pairwise_html(table):
+    """L12 UXA-15: the on-screen pairwise table, with plain column names (the CSV download keeps the
+    column names). Sample names are user text: to_html must escape them. (render.table would need
+    jinja2, which is not a requirement.)"""
+    df = table.copy()
+    for c in ("p", "p_adj", "tost_p"):
+        if c in df.columns:
+            df[c] = df[c].map(ps.fmt_p)
+    return df.round(4).rename(columns=PAIRWISE_HEADS).to_html(
+        index=False, border=0, classes="table table-sm", na_rep="", escape=True)
+
+
+def result_words(a):
+    """L12 UXA-8: the analysis in one line: test, p, statistical unit, N."""
+    unit = "plate" if a["unit"] == "replicate" else "plaque"
+    if a["mode"] == "grouped":
+        c = a["comp"]
+        nsig = int((c["p"] < 0.05).sum()) if len(c) else 0
+        ns = sorted({int(v) for col in ("n_subgroup", "n_control") if col in c for v in c[col]})
+        n = "" if not ns else " · N = %s %ss per cell" % (
+            ns[0] if len(ns) == 1 else "%d to %d" % (ns[0], ns[-1]), unit)
+        return "%d of %d comparisons with %s have p < 0.05 · unit: %s%s" % (nsig, len(c), a["control"], unit, n)
+    o = a["omni"]
+    nun = o.get("n_per_group") or {r["group"]: int(r["n_units"]) for _, r in a["summ"].iterrows()}
+    return "%s, %s · unit: %s · N = %s" % (o["test"], ps.p_text(o["p"]), unit,
+                                          ps._n_list(nun, a["unit"]))
+
+
 def detail_lines(a):
     """The short lines under the status line: test choice, then sensitivity."""
     return [x for x in (test_choice_line(a), sensitivity_line(a)) if x]
@@ -704,7 +755,7 @@ def zip_bytes(df, a, sel, src_name=None, src_bytes=None):
                 else:
                     z.write(os.path.join(outdir, fn), fn)
             if src_bytes is not None:                 # the input data itself (F23)
-                z.writestr("input_" + os.path.basename(src_name or "data.csv"), src_bytes)
+                z.writestr(input_entry_name(src_name), src_bytes)
         return buf.getvalue()
 
 
@@ -732,6 +783,11 @@ pre.shiny-text-output, .shiny-text-output { white-space: pre-wrap; word-break: b
 .ct-msg { white-space: pre-wrap; }
 .ct-status { font-size: .9em; color: #33413c; margin: .4em 0 .6em; }
 a.shiny-download-link.ct-off { pointer-events: none; opacity: .45; }
+/* L12 UXA-15: the pairwise table wraps its headers instead of being cut off */
+.ct-pairwise { overflow-x: auto; font-size: .8rem; }
+.ct-pairwise table { width: 100%; }
+.ct-pairwise th { white-space: normal; text-align: left !important; vertical-align: bottom; }
+.ct-pairwise td, .ct-pairwise th { padding: .25em .3em !important; }
 /* CT-R1 F20: on a phone the data controls come first, above the results */
 @media (max-width: 575.98px) {
   h1.bslib-page-title { white-space: normal; font-size: 1.15rem; }
@@ -742,6 +798,12 @@ a.shiny-download-link.ct-off { pointer-events: none; opacity: .45; }
 }
 """
 JS = """
+/* L12 UXA-9: a text box sends its value once typing has stopped for 800 ms, not on every key.
+   Leaving the box (also to click a download) still sends it at once. */
+(function() {
+  var b = window.Shiny && Shiny.inputBindings.bindingNames['shiny.textInput'];
+  if (b) b.binding.getRatePolicy = function() { return {policy: 'debounce', delay: 800}; };
+})();
 /* CT-R1 F24: downloads are disabled until there is an analysis to download */
 /* CT-R2 N14: "Load example data" empties the file box (it kept the old file's name) */
 Shiny.addCustomMessageHandler('ct_clear_file', function(m) {
@@ -802,9 +864,9 @@ app_ui = ui.page_sidebar(
                         {"auto": "significant pairs", "all": "all pairs", "adjacent": "neighbours",
                          "letters": "letters (compact letter display)", "none": "none"}),
         ui.input_select("palette_name", "Colour theme",
-                        {"": "(custom below)", "okabe": "Okabe-Ito", "set2": "Set2",
+                        {"": "Okabe-Ito (default)", "okabe": "Okabe-Ito", "set2": "Set2",
                          "tab10": "Tab10", "warm": "Warm", "cool": "Cool", "grays": "Grays"}),
-        ui.input_text("palette_custom", "Custom palette (hex, comma-separated)", ""),
+        ui.input_text("palette_custom", "Custom palette (hex, comma-separated; replaces the default)", ""),
         ui.input_checkbox("show_points", "Show plaque points", True),
         ui.input_checkbox("show_n", "Show n on top", True),
         ui.input_checkbox("show_value", "Show value (mean/median)", True),
@@ -825,16 +887,19 @@ app_ui = ui.page_sidebar(
     ui.output_ui("messages"),
     ui.navset_tab(
         ui.nav_panel("Plot",
+                     # L12 UXA-8: the result and every download before the figure, on the first screen
+                     ui.div(ui.output_text("result_line"), class_="fw-bold my-2"),
+                     ui.div(ui.download_button("dl_png", "PNG"),
+                            ui.download_button("dl_svg", "SVG (editable)"),
+                            ui.download_button("dl_pdf", "PDF (editable)"),
+                            ui.download_button("dl_key", "Legend key (PNG + SVG + PDF)"),
+                            ui.download_button("dl_zip", "Download EVERYTHING (ZIP)", class_="btn-primary"),
+                            ui.input_checkbox("place_key", "Place key on figure", True)),
                      ui.output_ui("fig_preview"),
                      ui.div(ui.output_text("size_text"), class_="ct-status", id="size_line"),
                      ui.div(ui.output_text("status"), class_="ct-status"),
                      # CT-R3: the test choice (normality gate) and the Sensitivity line, on screen
                      ui.div(ui.output_text("detail"), class_="ct-status ct-msg", id="detail_line"),
-                     ui.div(ui.download_button("dl_png", "PNG"),
-                            ui.download_button("dl_svg", "SVG (editable)"),
-                            ui.download_button("dl_pdf", "PDF (editable)"),
-                            ui.download_button("dl_key", "Legend key (PNG + SVG + PDF)"),
-                            ui.input_checkbox("place_key", "Place key on figure", True)),
                      ui.h6("Legend text starter"),
                      ui.output_text_verbatim("key_text"),
                      ui.tags.button("Copy", class_="btn btn-sm btn-outline-secondary",
@@ -843,7 +908,7 @@ app_ui = ui.page_sidebar(
         ui.nav_panel("Statistics",
                      ui.h5("Omnibus test"), ui.output_text_verbatim("omni"),
                      ui.h5("Pairwise comparisons (on the statistical unit)"),
-                     ui.output_data_frame("pairwise"),
+                     ui.div(ui.output_ui("pairwise"), class_="ct-pairwise"),
                      ui.download_button("dl_pairwise", "Download pairwise CSV"),
                      ui.h5("Paste-ready sentence"), ui.output_text_verbatim("sentence")),
         ui.nav_panel("Summaries",
@@ -1108,6 +1173,10 @@ def server(input, output, session):
         return ui.img(src=src, alt="figure preview (the same image as the PNG download)")
 
     @render.text
+    def result_line():
+        return result_words(analysis())
+
+    @render.text
     def size_text():
         r = result()
         req("ok" in r)
@@ -1144,13 +1213,9 @@ def server(input, output, session):
             return pd.DataFrame({"note": ["need ≥2 samples"]})
         return pd.DataFrame(pw)
 
-    @render.data_frame
+    @render.ui
     def pairwise():
-        df = _pairwise_df(analysis()).copy()
-        for c in ("p", "p_adj"):
-            if c in df.columns:
-                df[c] = df[c].map(ps.fmt_p)
-        return df.round(4)
+        return ui.HTML(pairwise_html(_pairwise_df(analysis())))
 
     @render.text
     def omni():
@@ -1210,24 +1275,31 @@ def server(input, output, session):
 
     @render.download(filename=lambda: "summary_by_group_%s.csv" % ps._safe(analysis()["metric"]))
     def dl_sumg():
-        yield analysis()["summ"].to_csv(index=False)
+        yield ps.csv_text(analysis()["summ"])
 
     @render.download(filename=lambda: "summary_by_replicate_%s.csv" % ps._safe(analysis()["metric"]))
     def dl_sumr():
         a = analysis()
         rm = ps._plate_means_gs(a["d"]) if a["mode"] == "grouped" else ps.replicate_means(a["d"])
-        yield (rm.to_csv(index=False) if rm is not None else "note,no replicate column\n")
+        yield (ps.csv_text(rm) if rm is not None else "note,no replicate column\n")
 
     @render.download(filename=lambda: "pairwise_tests_%s.csv" % ps._safe(analysis()["metric"]))
     def dl_pairwise():
-        yield _pairwise_df(analysis()).to_csv(index=False)
+        yield ps.csv_text(_pairwise_df(analysis()))
 
-    @render.download(filename=lambda: "plaque_stats_all.zip")
-    def dl_all():
+    def _zip_all():
         r = result()
         req("ok" in r)
         name, data = source.get()
-        yield zip_bytes(raw.get(), r["ok"], r["sel"], name, data)
+        return zip_bytes(raw.get(), r["ok"], r["sel"], name, data)
+
+    @render.download(filename=lambda: "plaque_stats_all.zip")
+    def dl_all():
+        yield _zip_all()
+
+    @render.download(filename=lambda: "plaque_stats_all.zip")
+    def dl_zip():                                   # the same ZIP, from the top of the Plot tab
+        yield _zip_all()
 
 
 app = App(app_ui, server, static_assets={"/guide": HERE})   # serves GUIDE.html + its assets at /guide/

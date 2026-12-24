@@ -59,7 +59,8 @@ PALETTES <- list(
   warm  = c("#B4451F", "#D98032", "#E9B44C", "#9B2226", "#CA6702", "#BB3E03", "#AE2012", "#EE9B00"),
   cool  = c("#3D5A80", "#5E8B9E", "#98C1D9", "#293241", "#4C6E9C", "#6AAA9E", "#5C7AA0", "#7FB3C9"),
   grays = c("#4d4d4d", "#7f7f7f", "#a6a6a6", "#c9c9c9", "#2b2b2b", "#8f8f8f", "#606060", "#b8b8b8"))
-THEME_CHOICES <- c("(custom hex below)" = "", "Okabe-Ito" = "okabe", "Set2" = "set2",
+# L12 UXA-12: "" draws with Okabe-Ito unless the custom box below holds colours
+THEME_CHOICES <- c("Okabe-Ito (default)" = "", "Okabe-Ito" = "okabe", "Set2" = "set2",
                    "Tab10" = "tab10", "Warm" = "warm", "Cool" = "cool", "Grays" = "grays")
 # the ranges the look inputs accept (typed values and paper-style values are clamped to them)
 BASE_SIZE_RANGE <- c(4, 40)
@@ -321,6 +322,35 @@ figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n
 # so a comma is never taken for a thousands separator, and every file this cannot use ends in
 # a plain message (a "plaque_data_problem" condition), never a raw R error or a dead session.
 # ---------------------------------------------------------------------------------------------
+# L12 UXA-5: the columns the toolkit writes, as c(axis label, word in a sentence, unit), as
+# _COLUMN_NAMES in plaque_stats.py. Display only: file names and CSVs keep the column name.
+COLUMN_NAMES <- list(diameter_mm = c("Diameter (mm)", "diameter", "mm"), area_mm2 = c("Area (mm\u00b2)", "area", "mm\u00b2"),
+                     diameter_pxl = c("Diameter (px)", "diameter", "px"), area_pxl = c("Area (px\u00b2)", "area", "px\u00b2"),
+                     turbidity = c("Turbidity", "turbidity", ""))
+axis_label <- function(metric) {
+  known <- COLUMN_NAMES[[tolower(metric)]]
+  if (is.null(known)) metric else known[1]
+}
+sentence_name <- function(metric) {       # list(name opening a sentence, " mm" or "" after each value)
+  known <- COLUMN_NAMES[[tolower(metric)]]
+  if (is.null(known)) return(list(name = metric, unit = ""))
+  list(name = paste0(toupper(substring(known[2], 1, 1)), substring(known[2], 2)),
+       unit = if (nzchar(known[3])) paste0(" ", known[3]) else "")
+}
+# L12 SEC-S2: sample names are written to CSVs; one starting with = + - @ must not run as a formula in a
+# spreadsheet. Text cells and headers only (numbers, and the data behind the figure, are untouched).
+csv_safe <- function(df) {
+  fix <- function(v) {
+    v <- as.character(v)
+    bad <- !is.na(v) & grepl("^[=+@\t\r-]", v) & is.na(suppressWarnings(as.numeric(v)))
+    v[bad] <- paste0("'", v[bad])
+    v
+  }
+  df <- as.data.frame(df, check.names = FALSE)
+  for (i in seq_along(df)) if (is.character(df[[i]]) || is.factor(df[[i]])) df[[i]] <- fix(df[[i]])
+  if (length(df)) names(df) <- fix(names(df))
+  df
+}
 stop_data <- function(...) stop(structure(class = c("plaque_data_problem", "error", "condition"),
                                           list(message = paste0(...), call = NULL)))
 NUM_RE <- "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][+-]?[0-9]+)?$"
@@ -916,6 +946,7 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
   # CT-R3 F5: with the median as centre the sentence quotes the figure's median (of all plaques) and its
   # IQR, in the Python engine's words (paste_sentence), never "mean ± SEM of plate means"
   if (identical(center, "median") && !is.null(ct)) return(median_sentence(metric, summ, st, ct, error))
+  nm <- sentence_name(metric); metric <- nm$name; u <- nm$unit
   k <- nrow(summ)
   f2 <- function(x) if (is.na(x)) "n/a" else sprintf("%.2f", x)     # one value has no SD / SEM
   if (k < 2)
@@ -930,28 +961,28 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
                                        if (st$unit == "replicate") "plate" else "plaque"))
     }
     if (st$unit == "replicate")
-      return(sprintf("%s in %s was %s ± %s (mean ± SEM of %s; %s) vs %s %s ± %s (%s; %s); %s on plate means, %s%s.",
-                     metric, summ$group[1], f2(us$mean[1]), f2(us$sem[1]),
+      return(sprintf("%s in %s was %s ± %s%s (mean ± SEM of %s; %s) vs %s %s ± %s%s (%s; %s); %s on plate means, %s%s.",
+                     metric, summ$group[1], f2(us$mean[1]), f2(us$sem[1]), u,
                      if (us$n[1] == 1) "1 plate mean" else sprintf("%d plate means", us$n[1]),
                      n_word(summ$n[1], "plaque"),
-                     summ$group[2], f2(us$mean[2]), f2(us$sem[2]), n_word(us$n[2], "plate"),
+                     summ$group[2], f2(us$mean[2]), f2(us$sem[2]), u, n_word(us$n[2], "plate"),
                      n_word(summ$n[2], "plaque"), st$test, p_eq(st$p), d_txt))
     nfmt <- function(i) paste0(sprintf("n=%d", summ$n[i]),
                                if (st$have_rep) paste0(", ", n_word(summ$n_plates[i], "plate")) else " plaques")
-    return(sprintf("%s in %s was %s ± %s (%s) vs %s %s ± %s (%s); %s, %s%s.",
-                   metric, summ$group[1], f2(summ$mean[1]), f2(summ$sd[1]), nfmt(1),
-                   summ$group[2], f2(summ$mean[2]), f2(summ$sd[2]), nfmt(2), st$test, p_eq(st$p), d_txt))
+    return(sprintf("%s in %s was %s ± %s%s (%s) vs %s %s ± %s%s (%s); %s, %s%s.",
+                   metric, summ$group[1], f2(summ$mean[1]), f2(summ$sd[1]), u, nfmt(1),
+                   summ$group[2], f2(summ$mean[2]), f2(summ$sd[2]), u, nfmt(2), st$test, p_eq(st$p), d_txt))
   }
   # three or more samples: each sample's numbers for the unit that was tested, then the test
   us <- st$unit_stats
   post <- if (is.na(st$posthoc)) "" else paste0("; pairwise comparisons: ", st$posthoc)
   if (st$unit == "replicate") {
-    items <- sprintf("%s %s ± %s (%s; %s)", summ$group, vapply(us$mean, f2, ""), vapply(us$sem, f2, ""),
+    items <- sprintf("%s %s ± %s%s (%s; %s)", summ$group, vapply(us$mean, f2, ""), vapply(us$sem, f2, ""), u,
                      vapply(us$n, n_word, "", "plate"), vapply(summ$n, n_word, "", "plaque"))
     return(sprintf("%s (mean ± SEM of plate means; n = plates, plaques in brackets): %s. %s on plate means across %d groups, %s%s.",
                    metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post))
   }
-  items <- sprintf("%s %s ± %s (n=%d plaques)", summ$group, vapply(summ$mean, f2, ""), vapply(summ$sd, f2, ""), summ$n)
+  items <- sprintf("%s %s ± %s%s (n=%d plaques)", summ$group, vapply(summ$mean, f2, ""), vapply(summ$sd, f2, ""), u, summ$n)
   sprintf("%s (mean ± SD per plaque): %s. %s across %d groups, %s%s. NOTE: the unit tested was the plaque (pseudoreplication; plaques from one plate are not independent), so add plate replicates.",
           metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post)
 }
@@ -960,6 +991,7 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
 # ct: center_table() over every value (the statistics and the sentence use every value).
 median_sentence <- function(metric, summ, st, ct, error = "auto") {
   error <- effective_error("median", error)
+  nm <- sentence_name(metric); metric <- nm$name; u <- nm$unit
   k <- nrow(summ)
   if (k < 2)
     return(sprintf("%s: only one sample (%s), so nothing was compared.", metric,
@@ -971,8 +1003,8 @@ median_sentence <- function(metric, summ, st, ct, error = "auto") {
   val <- function(g) {
     r <- ct[as.character(ct$group) == g, ]
     if (!nrow(r) || is.na(r$cen)) return("n/a")
-    if (error == "iqr" && is.finite(r$lo) && is.finite(r$hi) && r$hi > r$lo)
-      sprintf("%.2f (%.2f\u2013%.2f)", r$cen, r$lo, r$hi) else sprintf("%.2f", r$cen)
+    paste0(if (error == "iqr" && is.finite(r$lo) && is.finite(r$hi) && r$hi > r$lo)
+      sprintf("%.2f (%.2f\u2013%.2f)", r$cen, r$lo, r$hi) else sprintf("%.2f", r$cen), u)
   }
   nn <- function(i) {
     g <- as.character(summ$group[i])
@@ -1063,8 +1095,13 @@ pairs_to_draw <- function(pw, lev, mode = "auto", posthoc = NA_character_) {
     }
     lab <- pw$signif
   }
+  # L12 UXA-13: the legend text ends with what the brackets mean, as annotation_sentence() in plaque_stats.py
+  sentence <- if (k == 2) "Bracket: the two samples, with the p value of the test."
+    else paste0(if (identical(mode, "all")) "Brackets: every pair." else "Brackets: the significant pairs.",
+                " Stars: * p < 0.05, ** p < 0.01, *** p < 0.001, ns = not significant (",
+                if (is.na(posthoc)) "adjusted p" else posthoc, ").")
   list(pairs = data.frame(i = match(pw$group1, lev), j = match(pw$group2, lev), label = lab,
-                          stringsAsFactors = FALSE), note = note, caption = caption)
+                          stringsAsFactors = FALSE), note = note, caption = caption, sentence = sentence)
 }
 # Bracket heights: every bracket sits ABOVE `top`, the tallest drawn element (violin top,
 # points, error bars), packed into as few levels as possible; `scale` grows the spacing with
@@ -1491,6 +1528,16 @@ n_label_plan <- function(n, plates, superplot, slot_in, base_size = 14, family =
 ui <- fluidPage(
   # CT-R2 N9: an empty icon, so the browser's /favicon.ico request does not end in a 404 in the console
   tags$head(tags$link(rel = "icon", href = "data:,")),
+  # L12 UXA-9: a text box sends its value once typing has stopped for 800 ms, not on every key; leaving
+  # the box (also to click a download) still sends it at once
+  tags$head(tags$script(HTML(paste0(
+    "(function() { var b = window.Shiny && Shiny.inputBindings.bindingNames['shiny.textInput']; ",
+    "if (b) b.binding.getRatePolicy = function() { return {policy: 'debounce', delay: 800}; }; })();")))),
+  # L12 UXA-4: on a wide screen the sidebar scrolls by itself, so a control low in it and the figure
+  # are on screen together
+  tags$head(tags$style(HTML(paste0(
+    "@media (min-width: 768px) { .container-fluid > .row > .col-sm-3 { position: sticky; top: 0; ",
+    "max-height: 100vh; overflow-y: auto; } }")))),
   titlePanel("Plaque Stats & Violins"),
   sidebarLayout(
     sidebarPanel(
@@ -1529,8 +1576,9 @@ ui <- fluidPage(
       textInput("ylab", "Y-axis label", ""),
       textInput("xlab", "X-axis label", ""),
       textInput("order", "Group order (comma-sep, optional)", ""),
-      selectInput("palette_name", "Colour theme", THEME_CHOICES),
-      textInput("palette", "Custom palette (comma-sep hex)", ""),
+      # (a plain select: selectize shows an empty-valued choice as a blank box)
+      selectInput("palette_name", "Colour theme", THEME_CHOICES, selectize = FALSE),
+      textInput("palette", "Custom palette (comma-sep hex; replaces the default)", ""),
       tags$small(textOutput("palette_status")),
       selectInput("font_family", "Font",
                   c("Default sans" = "sans", "Arial", "Helvetica", "Times New Roman",
@@ -1703,10 +1751,10 @@ server <- function(input, output, session) {
     p <- palette_parsed()$colours
     if (length(p)) p else OKABE_ITO
   })
-  # (250 ms: long enough not to flash "not a colour" at every keystroke of a hex code, short enough
-  # that the status is there as soon as the typing stops -- CT-R2 N9: it looked empty at 900 ms)
+  # (L12 UXA-9: the box itself now waits for typing to stop, so the status follows at once; CT-R2 N9:
+  # it looked empty when it came 900 ms late)
   palette_settled <- debounce(reactive(list(txt = input$palette %||% "", name = input$palette_name %||% "",
-                                            n = length(current_levels()))), 250)
+                                            n = length(current_levels()))), 50)
   output$palette_status <- renderText({
     s <- palette_settled()
     if (!identical(s$name, "")) return("")
@@ -1841,8 +1889,9 @@ server <- function(input, output, session) {
         else if (!isTRUE(style_on())) {
           pn <- input$palette_name %||% ""; th <- names(THEME_CHOICES)[match(pn, THEME_CHOICES)]
           # CT-R2 N4: one rule -- a colour theme chosen after the style replaces the style's sample colours
-          sprintf("Colour theme %s replaced the paper style's sample colours (choose 'Paper style' to bring them back).",
-                  if (is.na(th)) pn else th)
+          # (L12 UXA-12: with no theme chosen it is the typed hex codes that replaced them)
+          sprintf("%s replaced the paper style's sample colours (choose 'Paper style' to bring them back).",
+                  if (identical(pn, "")) "Your custom palette" else paste("Colour theme", if (is.na(th)) pn else th))
         }
         else if (!length(hit)) sprintf("None of the style's %d sample names (%s) is in this data, so no style colour is used.",
                                        length(sp), paste(utils::head(names(sp), 4), collapse = ", "))
@@ -1860,12 +1909,14 @@ server <- function(input, output, session) {
   load_paper_style <- function() {
     path <- paper_style_path()
     if (!file.exists(path)) {
-      paper_style_status(paste0("No paper style (looked for ", path, ")."))
+      # L12 UXA-17: the file's name only, never the server's folders
+      where <- if (nzchar(Sys.getenv("CFU_PAPER_STYLE", ""))) ", named by CFU_PAPER_STYLE" else " beside the app"
+      paper_style_status(paste0("No paper style (looked for ", basename(path), where, ")."))
       return(invisible(NULL))
     }
     style <- tryCatch(jsonlite::read_json(path, simplifyVector = TRUE), error = function(e) NULL)
     if (is.null(style) || !is.list(style)) {
-      paper_style_status(paste0("Paper style at ", path, " could not be read; nothing was applied."))
+      paper_style_status(paste0("Paper style ", basename(path), " could not be read; nothing was applied."))
       return(invisible(NULL))
     }
     s <- if (is.list(style$settings)) style$settings else style
@@ -1934,7 +1985,7 @@ server <- function(input, output, session) {
                    "sample_palette")
     paper_style_applied(list(inputs = applied, sample_palette = kept))
     paper_style_report(list(applied = said, skipped = skipped, unused = setdiff(names(s), used_keys)))
-    paper_style_status(paste0("Paper style: ", path, ", saved ",
+    paper_style_status(paste0("Paper style: ", basename(path), ", saved ",
                               if (!is.null(style$created_at)) style$created_at else "at an unknown time", "."))
     invisible(applied)
   }
@@ -2113,8 +2164,12 @@ server <- function(input, output, session) {
             geom_segment(data = bar, aes(x = x - 0.17, xend = x + 0.17, y = cen, yend = cen),
                          linewidth = 0.7, color = "#12211d", inherit.aes = FALSE)
       }
+      # L12 UXA-6: plate means side by side, as plaque_stats.py places them (x0 + linspace(-0.05, 0.05)),
+      # so plates with much the same mean do not hide one another
+      rm$.x <- as.numeric(rm$group) + stats::ave(numeric(nrow(rm)), rm$group, FUN = function(z)
+        if (length(z) > 1) seq(-0.05, 0.05, length.out = length(z)) else 0)
       g <- g +
-        geom_point(data = rm, aes(group, value, fill = replicate, shape = .shape),
+        geom_point(data = rm, aes(.x, value, fill = replicate, shape = .shape),
                    size = 4.2, color = "#12211d", stroke = 0.9) +
         scale_fill_manual(values = sm$rcol, name = "plate", guide = "none") +
         scale_color_manual(values = sm$rcol, name = "plate", guide = "none") +
@@ -2145,7 +2200,7 @@ server <- function(input, output, session) {
                  if (!is.null(np) && np$compact && superplot) "n = plaques, N = plates.")
     g <- g +
       labs(title = if (nzchar(input$title %||% "")) input$title else NULL,
-           y = if (nzchar(input$ylab %||% "")) input$ylab else metric_name(),
+           y = if (nzchar(input$ylab %||% "")) input$ylab else axis_label(metric_name()),
            x = if (nzchar(input$xlab %||% "")) input$xlab else NULL) +
       theme_classic(base_size = lk$base_size, base_family = family) +
       theme(plot.title = element_text(face = "bold"),
@@ -2442,7 +2497,7 @@ server <- function(input, output, session) {
       st <- stats(); con <- file(f, open = "w", encoding = "UTF-8"); on.exit(close(con))
       section <- function(title, df) {
         writeLines(paste0("# ", title), con)
-        utils::write.csv(df, con, row.names = FALSE, na = "")
+        utils::write.csv(csv_safe(df), con, row.names = FALSE, na = "")
         writeLines("", con)
       }
       section("Omnibus test", data.frame(
@@ -2455,9 +2510,9 @@ server <- function(input, output, session) {
       if (length(c(st$notes, st$warnings))) writeLines(paste0("# NOTE: ", c(st$notes, st$warnings)), con)
     }, error = failed("statistics CSV")))
   output$dl_sumg <- downloadHandler("summary_by_group.csv",
-    content = function(f) write_csv(summ_group_full(), f))
+    content = function(f) write_csv(csv_safe(summ_group_full()), f))
   output$dl_sumr <- downloadHandler("summary_by_replicate.csv",
-    content = function(f) write_csv(if (!is.null(stats()$rm)) rep_means() else data.frame(), f))
+    content = function(f) write_csv(csv_safe(if (!is.null(stats()$rm)) rep_means() else data.frame()), f))
 }
 
 shinyApp(ui, server)

@@ -320,7 +320,7 @@ def test_A7_paste_sentence_is_only_the_sentence(tmp_path):
     res = ps.run(_args(tmp_path, _frame()))
     s = ps.paste_sentence("diameter_mm", res["summary"], res["omni"], res["unit"], res["have_rep"])
     assert "##" not in s and "\n" not in s
-    assert s.startswith("diameter_mm differed between the 3 samples (one-way ANOVA on plate means")
+    assert s.startswith("Diameter differed between the 3 samples (one-way ANOVA on plate means")
     assert "Pairwise (Tukey HSD)" in s and "T4 " in s
 
 
@@ -559,7 +559,7 @@ def test_A6_every_allowed_center_error_runs_end_to_end(tmp_path, center, error):
     if (center, error) == ("median", "ci95"):
         # CT-R2 N3: 3 plates per sample -> the plate bootstrap is called approximate, not a 95 % CI
         # CT-R3 (stats N3): no brackets inside brackets
-        assert ("bootstrap interval of the median, approximate (too narrow with fewer than about 10 plates, "
+        assert ("bootstrap interval of the median, approximate (too narrow with fewer than about 20 plates, "
                 "plates resampled, 2,000 bootstrap resamples, seed 7)") in res["figure_sentence"]
         assert "95 % CI" not in res["figure_sentence"]
 

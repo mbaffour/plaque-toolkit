@@ -361,7 +361,7 @@ def test_a_f10_sentence_is_the_engines(tmp_path):
     df, inf = _read(tmp_path, "w.csv", _wide())
     a = A.compute(df, _sel(df), inf)
     assert "##" not in a["sentence"] and not a["sentence"].startswith(">")
-    assert "diameter_mm" in a["sentence"] and "p = < " not in a["sentence"]
+    assert a["sentence"].startswith("Diameter ") and "p = < " not in a["sentence"]
     o = ps._plot_opts(a["opts"])
     assert a["sentence"] == ps.paste_sentence("diameter_mm", a["summ"], a["omni"], a["unit"], True,
                                               a["opts"], centers=ps.center_table(a["d"], a["order"], o))
@@ -476,7 +476,7 @@ def test_a_browser_preview_equals_download_and_failed_upload(browser_page, tmp_p
     import base64
     page, srv = browser_page(os.path.join(PS_DIR, "app_py.py"), tmp_path)
     off = "() => [...document.querySelectorAll('a.shiny-download-link.ct-off')].length"
-    assert page.evaluate(off) == 8
+    assert page.evaluate(off) == 9
     page.click("#load_example"); _idle(page, 3)
     assert page.evaluate(off) == 0
     src = page.get_attribute("#fig_preview img", "src")
@@ -490,7 +490,7 @@ def test_a_browser_preview_equals_download_and_failed_upload(browser_page, tmp_p
     page.set_input_files("#file", bad); _idle(page, 2)
     assert "Could not use bad.csv" in page.inner_text("#messages")
     assert page.query_selector("#fig_preview img") is None
-    assert page.evaluate(off) == 8
+    assert page.evaluate(off) == 9
 
 
 # =========================================================================== B: agreement, the rest

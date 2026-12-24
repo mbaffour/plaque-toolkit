@@ -39,6 +39,7 @@ import itertools
 import json
 import math
 import os
+import re
 import sys
 from datetime import datetime
 
@@ -72,23 +73,72 @@ __version__ = "1.1.0"            # the stand-alone plaque-stats package's own ve
 
 def _toolkit_version():
     """Version shown in report headers and run_config: the Plaque Toolkit's (repo `_version.py`)
-    when this engine runs inside the toolkit, else the stand-alone package's own (CT-R1 web F23)."""
-    try:
-        from _version import __version__ as v          # repo root on sys.path (desktop app, tests)
+    when this engine runs inside the toolkit, else the stand-alone package's own (CT-R1 web F23).
+    The file is READ, never run (L12 SEC-S8): a `_version.py` that merely sits in a parent folder
+    must not execute. A host that has already imported it (the desktop app) is believed."""
+    v = getattr(sys.modules.get("_version"), "__version__", None)
+    if v:
         return "Plaque Toolkit %s" % v
-    except Exception:                                  # noqa: BLE001
-        pass
     try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        vp = os.path.join(os.path.dirname(here), "_version.py")
-        if os.path.isfile(vp) and os.path.isfile(os.path.join(os.path.dirname(here), "plaque_size_tool.py")):
-            ns = {}
-            with open(vp, encoding="utf-8") as fh:
-                exec(compile(fh.read(), vp, "exec"), ns)     # dependency-free by its own contract
-            return "Plaque Toolkit %s" % ns["__version__"]
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if os.path.isfile(os.path.join(root, "plaque_size_tool.py")):
+            with open(os.path.join(root, "_version.py"), encoding="utf-8") as fh:
+                m = re.search(r"""^__version__\s*=\s*["']([\w.+-]+)["']""", fh.read(4096), re.M)
+            if m:
+                return "Plaque Toolkit %s" % m.group(1)
     except Exception:                                  # noqa: BLE001
         pass
     return "plaque_stats v%s" % __version__
+
+
+# L12 UXA-5: the columns the toolkit writes, as (axis label, word in a sentence, unit). Display only:
+# file names, CSV columns and run_config keep the column name.
+_COLUMN_NAMES = {"diameter_mm": ("Diameter (mm)", "diameter", "mm"), "area_mm2": ("Area (mm²)", "area", "mm²"),
+                 "diameter_pxl": ("Diameter (px)", "diameter", "px"), "area_pxl": ("Area (px²)", "area", "px²"),
+                 "turbidity": ("Turbidity", "turbidity", "")}
+
+
+def axis_label(metric):
+    """The y-axis label of a measured column (a label the user typed wins over this)."""
+    return _COLUMN_NAMES.get(str(metric).lower(), (str(metric),))[0]
+
+
+def _sentence_name(metric):
+    """(name of the measure in a sentence, ' mm' or '' to follow each value)."""
+    known = _COLUMN_NAMES.get(str(metric).lower())
+    if known is None:
+        return str(metric), ""
+    return known[1], (" " + known[2]) if known[2] else ""
+
+
+def _formula_like(v):
+    """A text cell a spreadsheet would run as a formula (L12 SEC-S2). Plain numbers are not."""
+    if not (isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r")):
+        return False
+    try:
+        float(v)
+    except ValueError:
+        return True
+    return False
+
+
+def csv_safe(df):
+    """A copy of a table for writing to CSV: text cells and headers that would run as a formula get a
+    leading apostrophe. Numbers, and the caller's table (figure names, sentences), are untouched."""
+    def fix(v):
+        return "'" + v if _formula_like(v) else v
+    out = df.copy()
+    out.columns = range(out.shape[1])           # by position: two columns may share a name
+    for i in out.columns:
+        if not pd.api.types.is_numeric_dtype(out[i].dtype):
+            out[i] = out[i].astype(object).map(fix)      # (pandas >= 1.3: no isetitem)
+    out.columns = [fix(c) for c in df.columns]
+    return out
+
+
+def csv_text(df):
+    """The CSV text of a table, safe to open in a spreadsheet (web downloads)."""
+    return csv_safe(df).to_csv(index=False)
 
 
 def _stamp(args):
@@ -855,6 +905,8 @@ def _two_sided_t_power_by_integral(tc, dfree, nc):
     half = dfree / 2.0
     lconst = -half * math.log(2.0) - special.gammaln(half)
     lo, hi = float(st.chi2.ppf(1e-17, dfree)), float(st.chi2.isf(1e-17, dfree))
+    if nc - tc * math.sqrt(hi / dfree) > 9.0:
+        return 1.0       # Phi is 1 to 1e-19 over the whole chi-square mass: the quadrature adds only error
 
     def f(v):
         if v <= 0:
@@ -870,11 +922,10 @@ def _two_sided_t_power_by_integral(tc, dfree, nc):
 
 def _power_two_sample(d, n, alpha=0.05):
     """Power of a two-sided two-sample t-test with n per group for a standardised difference d
-    (noncentral t). Finite for every d >= 0 and n >= 2 on every supported SciPy: SciPy's nct is
-    used when it returns finite tail probabilities (so the numbers are those of every earlier
-    release), and the definition of the noncentral t is integrated directly when it does not
-    (SciPy 1.17 returns NaN for some large noncentralities). A ValueError for d < 0, a
-    non-finite d or n < 2 -- those are caller errors, never hidden."""
+    (noncentral t), by integrating the definition of the noncentral t. Finite for every d >= 0
+    and n >= 2 on every supported SciPy. SciPy's nct is not used (L12 SCI-S2): some versions
+    return NaN, and a finite but wrong value cannot be told apart from a right one. A ValueError
+    for d < 0, a non-finite d or n < 2 -- those are caller errors, never hidden."""
     d = float(d)
     if not (math.isfinite(d) and d >= 0):
         raise ValueError("standardised difference must be finite and >= 0 (got %r)" % (d,))
@@ -883,13 +934,6 @@ def _power_two_sample(d, n, alpha=0.05):
     dfree = 2 * int(n) - 2
     nc = d * math.sqrt(n / 2.0)
     tc = float(st.t.ppf(1 - alpha / 2.0, dfree))
-    import warnings
-    with warnings.catch_warnings(), np.errstate(all="ignore"):
-        warnings.simplefilter("ignore")
-        up = float(st.nct.sf(tc, dfree, nc))
-        low = float(st.nct.cdf(-tc, dfree, nc))
-    if all(math.isfinite(x) and 0.0 <= x <= 1.0 for x in (up, low)):
-        return float(up + low)
     p = _two_sided_t_power_by_integral(tc, dfree, nc)
     if not math.isfinite(p):
         raise ValueError("power could not be computed (d = %r, n = %r)" % (d, n))
@@ -898,16 +942,23 @@ def _power_two_sample(d, n, alpha=0.05):
 
 def plates_needed(d, power=0.80, alpha=0.05, n_max=1000):
     """Smallest n per group that detects a standardised difference d with the given power
-    (None when it would take more than n_max). Power rises with n, so this is the first n of
-    the scan whose power reaches the target; every power value is finite (_power_two_sample)."""
+    (None when it would take more than n_max). Power rises with n, so the first n that reaches
+    the target is found by bisection (L12 SCI-S2: a scan of up to 999 integrals was slow);
+    every power value is finite (_power_two_sample)."""
     if not (d == d) or d <= 0:
         return None
     if math.isinf(d):
         return 2
-    for n in range(2, n_max + 1):
-        if _power_two_sample(d, n, alpha) >= power:
-            return n
-    return None
+    if _power_two_sample(d, n_max, alpha) < power:
+        return None
+    lo, hi = 1, n_max                       # power(hi) reaches the target, lo does not (1: no test)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if _power_two_sample(d, mid, alpha) >= power:
+            hi = mid
+        else:
+            lo = mid
+    return hi
 
 
 def detectable_effect(n, power=0.80, alpha=0.05):
@@ -1722,7 +1773,9 @@ def center_table(df, order, opts, by=("group",)):
     return out
 
 
-BOOT_MIN_PLATES = 10            # from here on the plate bootstrap of the median keeps its 95 % CI name
+# L12 SCI-S1: from here on the plate bootstrap of the median keeps its 95 % CI name. Below it the interval
+# is too narrow (it was still about 90 % coverage at 10 plates in the review's simulation).
+BOOT_MIN_PLATES = 20
 # CT-R3 (stats N3): no brackets inside brackets ("median (bootstrap interval of the median
 # (approximate: ...))"); the reason follows a comma
 BOOT_APPROX = ("bootstrap interval of the median, approximate (too narrow with fewer than about "
@@ -1765,7 +1818,7 @@ def figure_sentence(opts, have_rep, n_units=None, grouped=False):
         if center == "median":
             bar = "median of all plaques"
             # CT-R2 N3: the plate-cluster bootstrap covers only 73-90 % at 3-8 plates, so below
-            # 10 plates (or when the count is unknown) it is not called a 95 % CI
+            # BOOT_MIN_PLATES (or when the count is unknown) it is not called a 95 % CI
             if error == "ci95" and ns and ns[-1] < 2:
                 # one plate per sample: center_table() resamples the plaques, not plates
                 wh = ("95 %% CI of the median (%s bootstrap resamples of the plaques, seed %d)"
@@ -2520,7 +2573,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
 
     ax.set_xticks(pos); ax.set_xticklabels([_lk.safe_text(g) for g in order], fontweight="bold")
     ax.set_xlim(0.4, len(order) + 0.6)
-    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or metric_name), fontsize=13, fontweight="bold")
+    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or axis_label(metric_name)), fontsize=13, fontweight="bold")
     if opts["xlabel"]:
         ax.set_xlabel(_lk.safe_text(opts["xlabel"]), fontsize=13)
     if log_y:
@@ -2717,7 +2770,7 @@ def _centers_from(summ, omni, center, error):
 
 def _what_values(center, error, have_rep, unit, n_min=None):
     """'mean ± SEM of the plate means' -- what the quoted numbers are. `n_min`: the fewest plates
-    behind a plate-bootstrap median interval (CT-R2 N3: approximate below 10 plates)."""
+    behind a plate-bootstrap median interval (approximate below BOOT_MIN_PLATES)."""
     stat = _CENTER_WORDS.get((center, error), center)
     if (center, error) == ("median", "ci95") and have_rep and unit == "replicate" \
             and not (n_min is not None and (n_min >= BOOT_MIN_PLATES or n_min < 2)):
@@ -2761,6 +2814,9 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
     center, error = o["center"], o["_error"]
     if comp is not None:
         return _paste_grouped(metric, comp, unit, control)
+    metric, u = _sentence_name(metric)
+    if u or metric == "turbidity":
+        metric = metric[0].upper() + metric[1:]                # it opens the sentence
     omni = omni or {}
     if summ is None or not len(summ):
         return ""
@@ -2783,7 +2839,8 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
 
     def val(g):
         c = cen.get(g)
-        return "n/a" if c is None else _value_text(c[0], c[1], c[2], c[3], error)
+        t = "n/a" if c is None else _value_text(c[0], c[1], c[2], c[3], error)
+        return t if t == "n/a" else t + u
 
     if len(order) == 2:
         g1, g2 = order
@@ -2826,6 +2883,7 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
 def _paste_grouped(metric, comp, unit, control):
     if comp is None or not len(comp):
         return "%s: no subgroup could be compared with the control %s." % (metric, control)
+    metric, u = _sentence_name(metric)
     on = "plate means" if unit == "replicate" else "single plaques (pseudoreplicated)"
     uw = _unit_word(unit)
     if control is None:
@@ -2842,7 +2900,7 @@ def _paste_grouped(metric, comp, unit, control):
             else:
                 ptxt = "Holm-adjusted " + p_text(p)
             bits.append("%s on %s vs %s on %s (%s on %s, %d vs %d %s, %s)"
-                        % (_num(r["mean_subgroup"]), r["subgroup"], _num(r["mean_control"]), control,
+                        % (_num(r["mean_subgroup"]) + u, r["subgroup"], _num(r["mean_control"]) + u, control,
                            r["test"], on, int(r["n_subgroup"]), int(r["n_control"]), uw, ptxt))
         out.append("In %s, %s was %s." % (g, metric, "; ".join(bits)))
     return ("Each subgroup was compared with the control %s within its group (values are means of "
@@ -3436,7 +3494,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     ax.set_xticks(np.arange(1, len(group_order) + 1))
     ax.set_xticklabels([_lk.safe_text(g) for g in group_order], fontweight="bold")
     ax.set_xlim(0.4, len(group_order) + 0.6)
-    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or metric_name), fontsize=13, fontweight="bold")
+    ax.set_ylabel(_lk.safe_text(opts["ylabel"] or axis_label(metric_name)), fontsize=13, fontweight="bold")
     if opts.get("xlabel"):
         ax.set_xlabel(_lk.safe_text(opts["xlabel"]), fontsize=13)
     if log_y:
@@ -3698,9 +3756,9 @@ def run_grouped(args):
     sw = size_warning(df["value"].values, metric)            # CT-R3 F8
     if sw:
         info["warnings"].insert(0, sw)
-    summ.to_csv(os.path.join(out, "grouped_summary_%s.csv" % mt), index=False)
+    csv_safe(summ).to_csv(os.path.join(out, "grouped_summary_%s.csv" % mt), index=False)
     if len(comp):
-        comp.to_csv(os.path.join(out, "control_comparisons_%s.csv" % mt), index=False)
+        csv_safe(comp).to_csv(os.path.join(out, "control_comparisons_%s.csv" % mt), index=False)
 
     opts = dict(args); opts["_sublabel"] = args.get("_sublabel") or args["subgroup"]
     fig = plot_grouped(df, group_order, sub_order, control, opts, metric, comp)
@@ -3780,9 +3838,9 @@ def run(args):
         omni["warnings"].insert(0, sw)
     summ = group_summary(df, order, unit=unit)
     rep = replicate_means(df)
-    summ.to_csv(os.path.join(out, f"summary_by_group_{mt}.csv"), index=False)
+    csv_safe(summ).to_csv(os.path.join(out, f"summary_by_group_{mt}.csv"), index=False)
     if rep is not None:
-        rep.to_csv(os.path.join(out, f"summary_by_replicate_{mt}.csv"), index=False)
+        csv_safe(rep).to_csv(os.path.join(out, f"summary_by_replicate_{mt}.csv"), index=False)
     # group means on the analysis unit (plate means when unit=replicate) — the "magnitude" of differences
     src = rep if (unit == "replicate" and rep is not None) else df
     unit_means = src.groupby("group")["value"].mean().to_dict()
@@ -3793,7 +3851,7 @@ def run(args):
                            "posthoc": omni.get("posthoc") or "", "equal_var": omni.get("equal_var"),
                            "effect": ek or "", "effect_value": eff.get(ek, float("nan")) if ek else float("nan"),
                            "sd_ratio": omni.get("sd_ratio"), "n_warnings": len(omni.get("warnings", []))}])
-    tests.to_csv(os.path.join(out, f"omnibus_test_{mt}.csv"), index=False)
+    csv_safe(tests).to_csv(os.path.join(out, f"omnibus_test_{mt}.csv"), index=False)
     pw = omni.get("pairwise") or []
     extra = {(r["group_a"], r["group_b"]): r for r in pw}
     pw_df = pd.DataFrame()
@@ -3808,7 +3866,7 @@ def run(args):
                 row.setdefault(k, v)
             rows.append(row)
         pw_df = pd.DataFrame(rows)
-        pw_df.to_csv(os.path.join(out, f"pairwise_tests_{mt}.csv"), index=False)
+        csv_safe(pw_df).to_csv(os.path.join(out, f"pairwise_tests_{mt}.csv"), index=False)
 
     fig = plot_violin(df, order, args, metric, posthoc)
     base = os.path.join(out, f"violin_{mt}")
