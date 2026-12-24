@@ -1,7 +1,7 @@
 # webapp/app.py — Plaque Toolkit on the web (Shiny for Python).
 # -----------------------------------------------------------------------------------------------
 # Upload a plate photo -> set the dish size -> DETECT with the Precise engine (PST + PlaqSeg +
-# ResNet gate, the SAME validated in-process code as the desktop app) -> see the annotated plate +
+# ResNet gate, the SAME in-process code as the desktop app; Precise is not validated) -> see the annotated plate +
 # a per-plaque table -> download the CSV / annotated image. Runs in any browser (incl. Chrome OS).
 #
 # Reuses the repo's engine directly (precise.pipeline.run_inprocess), so numbers match the desktop
@@ -263,7 +263,9 @@ HELP = """
 <h4>What this is</h4>
 <p>The <b>Plaque Toolkit</b> measurement engine, in your browser. Upload a Petri-dish photo, tell it
 the dish diameter, and it detects and measures the plaques with the <b>Precise</b> engine — the same
-validated code as the desktop app (PST detector + PlaqSeg YOLO + a ResNet precision gate).</p>
+code as the desktop app (PST detector + PlaqSeg YOLO + a ResNet precision gate).</p>
+<p><b>Precise is in-house and not validated</b>, and PlaqSeg itself is not peer-reviewed. The only citable
+mode is <b>Published</b>, in the desktop app and on the command line.</p>
 <h4>How to use it</h4>
 <ol>
 <li><b>Upload</b> a plate photo (JPG / PNG / TIFF, up to 30 MB and 60 megapixels). A flat, evenly lit, top-down shot works best.</li>
@@ -276,8 +278,9 @@ validated code as the desktop app (PST detector + PlaqSeg YOLO + a ResNet precis
 </ol>
 <h4>Good to know</h4>
 <ul>
-<li><b>Diameters are area-equivalent</b> (the diameter of a circle with the same area) — validated
-   against manual Fiji tracing (ICC 0.974). See the repo's <code>validation/</code>.</li>
+<li><b>Diameters are area-equivalent</b> (the diameter of a circle with the same area). The toolkit's
+   comparison with manual Fiji tracing (100 plaques, ICC 0.974; see the repo's <code>validation/</code>)
+   does not record which engine was used, so it is not a validation of Precise.</li>
 <li>Precise is <b>conservative on very dense plates</b> (it under-counts rather than guessing). For
    crowded plates, the desktop app adds manual add/erase tools.</li>
 <li>Nothing is kept: your photo and results are held in temporary folders only while this page is

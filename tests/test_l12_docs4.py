@@ -186,3 +186,19 @@ def test_guide_command_switches_exist():
                          ("plaque_stats/plaque_stats.py", "--no-legend-key"),
                          ("plaque_stats/agreement/agreement.py", "--no-key")):
         assert '"%s"' % flag in read(script) and flag in legend_section()
+
+
+# --------------------------------------------------------------------------- V-docs-9 / -11
+def test_upgrading_carries_the_changed_outlines_and_files():
+    text = " ".join(read("docs/UPGRADING.md").split())
+    for words in ("dash-dot", "plates finish out of order", "previous_runs", "`planned`",
+                  "stale_<file>", "measure_samples.py", "label store"):
+        assert words in text, words
+
+
+@pytest.mark.parametrize("rel", ["webapp/app.py", "webapp/README_HF.md"])
+def test_web_wording_calls_precise_not_validated_as_the_readme_does(rel):
+    text = " ".join(read(rel).replace("<b>", "").replace("</b>", "").replace("**", "").split())
+    assert "Precise is in-house and not validated" in text
+    assert "validated code" not in text and "validated in-process code" not in text
+    assert "In-house, not validated;" in read("README.md")
