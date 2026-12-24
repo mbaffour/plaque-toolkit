@@ -73,21 +73,25 @@ class Ticks:
             self.during()
 
 
-def slowed(monkeypatch, name, calls, seconds=0.6):
+def slowed(monkeypatch, name, calls, ticks, needed=10):
+    """The engine call waits until the UI timer has fired `needed` times. A blocked UI thread
+    cannot fire it, so the wait then times out (no dependence on how loaded the machine is)."""
     ps = ST._engine()
     real = getattr(ps, name)
 
     def slow(*a, **k):
         calls.append(threading.current_thread() is threading.main_thread())
-        time.sleep(seconds)
+        deadline = time.monotonic() + 60
+        while ticks.n < needed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        calls.append(ticks.n >= needed)
         return real(*a, **k)
-    monkeypatch.setattr(ps, name, slow)
+    monkeypatch.setattr(ps, name, functools.wraps(real)(slow))
 
 
 # --------------------------------------------------------------------------- SP-1
 def test_sp1_window_stays_responsive_and_a_second_run_is_refused(st, win, monkeypatch, tmp_path):
     calls, seen = [], []
-    slowed(monkeypatch, "run_stats", calls)
 
     def during():
         seen.append((st.analyse_btn.isEnabled(), st.zip_btn.isEnabled(), st.savefig_btn.isEnabled(),
@@ -95,11 +99,12 @@ def test_sp1_window_stays_responsive_and_a_second_run_is_refused(st, win, monkey
         st.analyse_btn.click()                 # a disabled button
         st._analyse()                          # and the method itself, mid-run
     ticks = Ticks(during)
+    slowed(monkeypatch, "run_stats", calls, ticks)
     ticks.timer.start()
     st.analyse_btn.click()
     ticks.timer.stop()
-    assert ticks.n >= 10                       # about 30 ticks fit into the 0.6 s
-    assert calls == [False]                    # one run, off the UI thread
+    assert calls == [False, True]              # one run, off the UI thread, the timer firing
+    assert st._pool.stackSize() == appui.WORKER_STACK_BYTES
     assert seen == [(False, False, False, "Analyzing… please wait.", True)]
     assert st.analyse_btn.isEnabled() and st.zip_btn.isEnabled() and st.savefig_btn.isEnabled()
     assert st.err.text() == "" and st._chips["test"].text() == "one-way ANOVA"
@@ -111,7 +116,6 @@ def test_sp1_zip_is_written_off_the_ui_thread_without_pyplot(st, monkeypatch, tm
     ps = ST._engine()
     real_plt, figs = ps.plt, plt.get_fignums()
     calls, during_calls = [], []
-    slowed(monkeypatch, "run", calls)
     real_subplots = plt.subplots
 
     def subplots(*a, **k):
@@ -126,10 +130,11 @@ def test_sp1_zip_is_written_off_the_ui_thread_without_pyplot(st, monkeypatch, tm
         st._analyse()
     save_as(monkeypatch, tmp_path / "all.zip")
     ticks = Ticks(during)
+    slowed(monkeypatch, "run", calls, ticks)
     ticks.timer.start()
     st.zip_btn.click()
     ticks.timer.stop()
-    assert ticks.n >= 10 and calls == [False] and during_calls == [(False, False)]
+    assert calls == [False, True] and during_calls == [(False, False)]
     assert ps.plt is real_plt and plt.get_fignums() == figs
     assert st.zip_btn.isEnabled() and st.err.text() == ""
     names = zipfile.ZipFile(tmp_path / "all.zip").namelist()
@@ -149,6 +154,44 @@ def test_sp1_errors_arrive_as_the_same_plain_messages(st, monkeypatch, tmp_path)
     st.analyse_btn.click()
     assert st.err.text().startswith("Analysis failed: choose Variances: Unequal (Welch) The previous")
     assert st.report.toPlainText() == before and st.zip_btn.isEnabled() and st.isEnabled()
+
+
+def _member(path, name):
+    """A ZIP member with what differs between ANY two exports taken out: dates, random SVG ids,
+    the ZIP's own file name."""
+    data = zipfile.ZipFile(path).read(name)
+    if not name.endswith((".svg", ".pdf", ".json", ".md")):
+        return data
+    text = data.decode("latin1")
+    text = re.sub(r"<dc:date>.*?</dc:date>|/CreationDate \([^)]*\)|"
+                  r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d)?(\.\d+)?", "DATE", text)
+    text = re.sub(r'(id="|url\(#|href="#)([mph])[0-9a-f]{10}', r"\1ID", text)
+    text = re.sub(r"(C[0-9a-f]+_[0-9a-f]+_)[0-9a-f]{10}", r"\1ID", text)
+    return text.replace(os.path.basename(str(path)), "X.zip").encode("latin1")
+
+
+def test_sp1_the_worker_path_gives_the_same_bytes_as_running_inline(qtbot, monkeypatch, tmp_path):
+    def export(name):
+        w = appui.MainWindow()
+        qtbot.addWidget(w)
+        tab = w.study_tab
+        tab._load_frame(pd.read_csv(EXAMPLE))
+        tab.analyse_btn.click()
+        save_as(monkeypatch, tmp_path / name)
+        tab.zip_btn.click()
+        assert tab.err.text() == ""
+        tables = [getattr(tab, t).model()._df.to_csv() for t in ("tbl_group", "tbl_rep", "tbl_cmp")]
+        return [tab.report.toPlainText(), tab.fig_caption.text(), tab.key_text.text()] + tables
+    with monkeypatch.context() as inline:
+        inline.setattr(ST.study_jobs, "run_in_worker", lambda pool, fn: fn())
+        screen_a = export("a.zip")
+    screen_b = export("b.zip")
+    assert screen_a == screen_b
+    a, b = tmp_path / "a.zip", tmp_path / "b.zip"
+    names = sorted(zipfile.ZipFile(a).namelist())
+    assert names == sorted(zipfile.ZipFile(b).namelist()) and len(names) == 26
+    for n in names:
+        assert _member(a, n) == _member(b, n), n
 
 
 # --------------------------------------------------------------------------- SP-10
@@ -292,3 +335,15 @@ def test_uxa16_grouped_takes_the_unit_and_a_refusal_puts_the_control_back(win, m
     tab.unit_sel.setCurrentIndex(tab.unit_sel.findData("replicate"))
     assert tab.err.text().startswith("Analysis failed: Statistical unit: per plate needs plates")
     assert tab.unit_sel.currentData() == "plaque"
+
+
+def test_uxa16_per_plaque_tests_a_file_without_a_plate_column(st):
+    rng = np.random.default_rng(5)
+    st._load_frame(pd.DataFrame({"group": ["A"] * 20 + ["B"] * 20,
+                                 "diameter_mm": np.r_[rng.normal(1, 0.1, 20), rng.normal(2, 0.1, 20)]}))
+    st.analyse_btn.click()
+    assert "set Statistical unit to Per plaque" in st.warn_lbl.text()
+    assert st._chips["test"].text() == "none (1 plate per sample)"
+    st.unit_sel.setCurrentIndex(st.unit_sel.findData("plaque"))
+    assert st.err.text() == "" and st._chips["unit"].text() == "plaque"
+    assert st._chips["p"].text() == "< 0.001"

@@ -2600,10 +2600,11 @@ class StudyTab(QWidget):
         return True
 
     # ---------------------------------------------------------------- figure
-    def _build_fig(self, opts, plot=None):
-        """`plot`: the engine's figure function, when the caller has replaced it on the module."""
+    def _build_fig(self, opts, plot=None, result=None):
+        """`plot`: the engine's figure function, when the caller has replaced it on the module;
+        `result`: the (kind, payload) a job captured, so it does not read the tab's state."""
         ps = _engine()
-        kind, pl = self._last
+        kind, pl = result or self._last
         plot = plot or (ps.plot_violin if kind == "single" else ps.plot_grouped)
         if kind == "single":
             return plot(pl["df"], pl["order"], opts, pl["metric_name"], pl["posthoc"])
@@ -3067,7 +3068,7 @@ class StudyTab(QWidget):
                     for fmt in formats:
                         self._save_figure_file(fig, "%s.%s" % (base, fmt), opts["dpi"])
                     shown["text"] = self._figure_text(fig)
-                swap = {name: lambda *a, **k: self._build_fig(opts, plot), "_save_fig": save,
+                swap = {name: lambda *a, **k: self._build_fig(opts, plot, (kind, pl)), "_save_fig": save,
                         stats_name: pl["computed"].replay(getattr(ps, stats_name))}
                 with study_jobs.replaced(ps, **swap):
                     ps.run(args)
