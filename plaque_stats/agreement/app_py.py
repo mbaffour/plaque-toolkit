@@ -35,6 +35,20 @@ FIGURES = {"both": ("Both (A + B)", "both", ""),
            "a": ("A · Method comparison", "scatter", "_A_method_comparison"),
            "b": ("B · Bland–Altman", "bland", "_B_bland_altman")}
 FIG_DPI = 300                    # the figure's dpi: the PNG, the ZIP and the stand-alone key use it
+MAX_UPLOAD_MB = 20               # L12 SEC-S4: a 45 MB CSV stalled every other visitor for up to a minute
+
+
+def check_size(n_bytes):
+    """L12 SEC-S4: a plain refusal above MAX_UPLOAD_MB, before anything is parsed."""
+    if n_bytes > MAX_UPLOAD_MB * 1024 * 1024:
+        raise ValueError("it is %.1f MB and this app reads at most %d MB. Keep only the two columns "
+                         "you compare, or use the command line (agreement.py) for a larger file."
+                         % (n_bytes / (1024.0 * 1024.0), MAX_UPLOAD_MB))
+
+
+def input_entry_name(src_name):
+    """L12 SEC-S16: the ZIP entry of the input file carries no folder part of the uploaded name."""
+    return "input_" + (os.path.basename((src_name or "data.csv").replace("\\", "/")) or "data.csv")
 
 
 def fig_base(k, what):
@@ -453,7 +467,7 @@ def zip_bytes(df, tool, manual, opts, src_name=None, src_bytes=None):
                 else:
                     z.write(p, fn)
             if src_bytes is not None:
-                z.writestr("input_" + os.path.basename(src_name or "data.csv"), src_bytes)
+                z.writestr(input_entry_name(src_name), src_bytes)
         return buf.getvalue()
 
 
@@ -637,6 +651,7 @@ def server(input, output, session):
             return
         name, path = f[0]["name"], f[0]["datapath"]
         try:
+            check_size(os.path.getsize(path))                    # L12 SEC-S4
             df, nt = read_paired(path, name)
             data = open(path, "rb").read()
         except Exception as e:                                    # noqa: BLE001
