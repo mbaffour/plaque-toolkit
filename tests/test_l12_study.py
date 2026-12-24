@@ -222,7 +222,9 @@ def test_uxa1_legend_key_follows_the_split_samples(st, dialogs):
     def entries():
         st.analyse_btn.click()
         key = ST._legend_key().from_figure(st._last_fig)
-        return [e["label"] for e in key["entries"]]
+        labels = [e["label"] for e in key["entries"]]
+        assert labels[-3:] == ["plate1", "plate2", "plate3"]     # the plate markers follow the samples
+        return labels[:-3]
     assert entries() == ["T4", "T7", "lambda"]
     assert st.key_text.text().index("T4") < st.key_text.text().index("lambda")
     st._select_sample(1)
@@ -233,3 +235,44 @@ def test_uxa1_legend_key_follows_the_split_samples(st, dialogs):
     st.remove_btn.click()
     assert entries() == ["T7 delta", "lambda"]
     assert "T4" not in st.key_text.text() and "T7 delta" in st.key_text.text()
+
+
+# =========================================================================== 2. UXA-7
+def test_uxa7_empty_state_panel_and_try_the_example(win, st, dialogs, qtbot):
+    assert not st.empty_panel.isHidden() and st.tree.isHidden()
+    assert st.open_csv_btn.text() == "Open a CSV" and st.example_btn.text() == "Try the example"
+    texts = [l.text() for l in st.columns_lbls]
+    assert len(texts) == 3
+    for col, text in zip(("diameter_mm", "group", "replicate"), texts):
+        assert text.startswith("<b>%s</b>" % col)
+    st.example_btn.click()
+    assert st.err.text() == "" and _counts(st) == _file_counts()
+    assert st.empty_panel.isHidden() and not st.tree.isHidden() and not st._dirty
+    assert "made-up numbers" in _status(win)
+    st.analyse_btn.click()
+    assert st._last is not None
+    dialogs["question"].append(QMessageBox.Yes)
+    st.clear_btn.click()
+    assert not st.empty_panel.isHidden()
+
+
+def test_uxa7_example_works_without_the_shipped_file(st, dialogs, monkeypatch):
+    """The packaged app has no plaque_stats/*.csv: the engine writes the same example."""
+    monkeypatch.setattr(ST, "_example_csv", lambda: None)
+    st.example_btn.click()
+    assert st.err.text() == "" and _counts(st) == _file_counts()
+
+
+def test_uxa7_open_a_csv_with_no_sample_offers_to_create_one(win, st, dialogs, tmp_path):
+    f = tmp_path / "WT_plate1.csv"
+    f.write_text("diameter_mm\n1.0\n1.1\n", encoding="utf-8")
+    dialogs["openN"].append(([str(f)], ""))
+    st.open_csv_btn.click()                                  # cancelled
+    assert st._samples == [] and dialogs["seen"] == [("sample", "WT")]
+    assert st.err.text() == ("Not added: WT_plate1.csv. Create or select a sample first, then add "
+                             "CSV(s) to it.")
+    dialogs["openN"].append(([str(f)], ""))
+    dialogs["sample"].append("")                             # accept the prefilled name
+    st.add_csv_btn.click()
+    assert [(g, [(r, d) for r, d, _a in p]) for g, _s, p in _snap(st)] == [("WT", [("plate1", [1.0, 1.1])])]
+    assert st.err.text() == ""

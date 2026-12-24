@@ -508,12 +508,30 @@ class _MsgLabel(QLabel):
         self.setVisible(bool(text))
 
 
+# L12 UXA-7: what the empty tab says a CSV needs, one column per line
+CSV_COLUMNS = (
+    ("diameter_mm", "one row per plaque: its diameter in millimetres (required)"),
+    ("group", "or 'sample': the sample's name; several names in one file make several samples"),
+    ("replicate", "the plate the plaque is on (plate1, plate2, …); each plate is one replicate"),
+)
+
+
+def _example_csv():
+    """The shipped example study's path, or None (the packaged app carries the engine but not this
+    file; the engine writes the same bytes with make_example -- see StudyTab._try_example)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "plaque_stats", "example_data_wide.csv")
+    return path if os.path.exists(path) else None
+
+
 class _SampleDialog(QDialog):
     """Create / edit a sample: a name (the group / x-axis category) + an optional 2nd factor."""
-    def __init__(self, parent, name="", subgroup=""):
+    def __init__(self, parent, name="", subgroup="", why=""):
         super().__init__(parent)
         self.setWindowTitle("Sample")
         lay = QVBoxLayout(self)
+        if why:                                                  # L12 UXA-7
+            said = QLabel(why); said.setWordWrap(True); lay.addWidget(said)
         form = QGridLayout()
         self.name_in = QLineEdit(name); self.name_in.setPlaceholderText("e.g. WT")
         self.sub_in = QLineEdit(subgroup); self.sub_in.setPlaceholderText("optional, e.g. LE392")
@@ -732,6 +750,7 @@ class StudyTab(QWidget):
         self.tree.setRootIsDecorated(True)
         self.tree.itemSelectionChanged.connect(self._on_tree_selection)
         v.addWidget(self.tree)
+        v.addWidget(self._build_empty_panel())
 
         self.count_lbl = QLabel("No samples yet — click “New sample”, then add its plates.")
         self.count_lbl.setObjectName("Placeholder")
@@ -742,6 +761,38 @@ class StudyTab(QWidget):
         v.addWidget(self.count_lbl)
         v.addWidget(_flow([self.clear_btn, self.save_study_btn, self.load_study_btn]))
         return card
+
+    def _build_empty_panel(self):
+        """L12 UXA-7: shown in place of the sample tree while there is no sample."""
+        box = QFrame(); box.setObjectName("SummaryCard")
+        v = QVBoxLayout(box); v.setContentsMargins(16, 12, 16, 12); v.setSpacing(6)
+        head = QLabel("Start from a table of plaques (one CSV can hold every sample):")
+        head.setWordWrap(True); v.addWidget(head)
+        self.columns_lbls = []
+        for col, what in CSV_COLUMNS:
+            lab = QLabel("<b>%s</b> — %s" % (col, what)); lab.setTextFormat(Qt.RichText)
+            lab.setWordWrap(True); lab.setObjectName("Placeholder")
+            self.columns_lbls.append(lab); v.addWidget(lab)
+        self.open_csv_btn = QPushButton("Open a CSV"); self.open_csv_btn.setObjectName("Primary")
+        self._bind(self.open_csv_btn, self._add_csvs)
+        self.example_btn = QPushButton("Try the example")
+        self.example_btn.setToolTip("Load the example study that comes with the tool (made-up numbers: "
+                                    "3 phages, 3 plates each).")
+        self._bind(self.example_btn, self._try_example)
+        self.example_btn.setVisible(bool(_example_csv()) or self._stats_ok)
+        v.addWidget(_flow([self.open_csv_btn, self.example_btn]))
+        self.empty_panel = box
+        return box
+
+    def _try_example(self):
+        path = _example_csv()
+        with tempfile.TemporaryDirectory(prefix="plaque_example_") as tmp:
+            if path is None:
+                _engine().make_example(tmp)
+                path = os.path.join(tmp, "example_data_wide.csv")
+            self._load_frame(_read_text_table(path), "example_data_wide.csv")
+        self._status("Loaded the example study (made-up numbers): %d samples, %d plates. Now click "
+                     "Analyze." % (len(self._samples), len(self._plates)), 12000)
 
     # ================================================================ ANALYZE
     def _build_analyse_card(self):
@@ -1204,9 +1255,13 @@ class StudyTab(QWidget):
                 combined.append((os.path.basename(p), parts))
             else:
                 plain.extend(parts)
-        if plain and target is None:
-            problems.append("Create or select a sample first, then add CSV(s) to it.")
-            plain = []
+        if plain and target is None:                     # L12 UXA-7: offer to create it
+            target = self._offer_sample(plain)
+            if target is None:
+                problems.append("Not added: %s. Create or select a sample first, then add CSV(s) "
+                                "to it." % ", ".join(dict.fromkeys(os.path.basename(p["path"])
+                                                                   for p in plain)))
+                plain = []
         added, said, first = [], [], None
         for name, parts in combined:
             for part in parts:
@@ -1241,6 +1296,18 @@ class StudyTab(QWidget):
             self._status(msg + ((" " + extra) if extra else ""), 12000)
         if problems:
             self._warn(" ".join(problems))
+
+    def _offer_sample(self, parts):
+        """No sample is selected: ask for the new sample's name. None when cancelled."""
+        stem = os.path.splitext(os.path.basename(parts[0]["path"]))[0]
+        dlg = _SampleDialog(self, _sample_guess(stem), why="No sample is selected. Name the sample "
+                            "that these %d plate(s) belong to, or Cancel." % len(parts))
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        name, sub = dlg.values()
+        if not name:
+            return None
+        return self._samples[self._sample_index(name, sub)]
 
     def _sample_index(self, group, subgroup=""):
         """The index of sample (group, subgroup), created at the end when it is new."""
@@ -1527,6 +1594,9 @@ class StudyTab(QWidget):
             top.setExpanded(True)
         self.tree.blockSignals(False)
         n = len(self._samples)
+        self.empty_panel.setVisible(n == 0)                  # L12 UXA-7
+        self.tree.setVisible(n > 0)
+        self.count_lbl.setVisible(n > 0)
         if n == 0:
             self.count_lbl.setText("No samples yet — click “New sample”, then add its plates.")
         else:
