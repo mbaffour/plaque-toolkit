@@ -9,6 +9,149 @@ the conditions. A release with no such heading changed no number.
 
 ---
 
+## Unreleased — improvement loop 2026-12 (same branch, on top of the click-through below)
+
+Eight read-only reviews (security, documentation, desktop use, the analysis front-ends, speed,
+measurement accuracy, the correctness of the maths, robustness to awkward inputs) were triaged
+and fixed one file-lane at a time, each fix with a regression test that fails on the old code.
+`plaque_size_tool.py` default and `--published` CSVs and the turbidity `plaques_all.csv` /
+`per_phage.csv` stay byte-identical to the frozen v1.1.0 baseline. This entry grows as lanes
+are merged. **Not done yet:** the turbidity tool's lane (QC of over-exposed blank / flat frames,
+dark-frame warning, orientation tags, exit codes) has not run; those findings are still open.
+
+### Numbers that change
+
+No measured value changes (no diameter, area, count, turbidity, titer or statistic).
+
+### Results, texts and files that change (read this before re-running old work)
+
+* **Analyze tab: a CSV that holds several samples is no longer pooled.** "Add CSV(s)" and
+  "Import & assign" on a file with a `group` / `sample` column used to put every group into ONE
+  sample, plate by plate (the shipped example gave plates of 72 / 73 / 74 plaques mixing T4, T7
+  and lambda). The file is now split into one sample per name, as "Load study..." always did.
+  **Any analysis built by adding a combined CSV that way was a comparison of mixtures and should
+  be re-run.**
+* **Paste-ready sentences and axis labels.** Figures and sentences say "Diameter (mm)" /
+  "Diameter in T4 was 2.00 ± 0.05 mm" instead of the raw column name (`diameter_mm`), in the
+  statistics engine, the Python web app and R. The agreement sentence gives the regression slope
+  to three decimals, as the figure does (0.98 -> 0.985 on the shipped validation data), and says
+  so when an ICC limit falls outside -1 to 1 (the limits themselves are unchanged).
+* **Median interval wording.** The bootstrap interval of the median is called "approximate"
+  below 20 plates per group (the word was dropped at 10 plates before; a check with 1500
+  simulations found about 90 % coverage at 8-12 plates, 93 % at 20). The interval is unchanged.
+* **Exit codes.** Command lines now return non-zero where they used to "succeed": no arguments,
+  `-d` on a missing / empty folder, `-i` together with `-d`, `-p nan`, an unwritable `-o`
+  (checked before measuring), `summarize_plates.py` on a missing or empty folder,
+  `python -m app.batch_measure` when an image failed, `plaque_app.py` with an unknown option,
+  `make_figure.py` without a CSV. Scripts that ignored these cases will now see them.
+* **File names, only on a real collision.** Two photos with the same name and different
+  extensions in one folder (`a.tif` + `a.png`, a camera's raw + JPEG pair) used to overwrite each
+  other's results; they are now written as `a_tif` / `a_png` (size command line and Batch).
+* **New files beside outputs.** Every command-line overlay gets `out_<name>_legend_key.*` and
+  `out_<name>_legend_text.txt`; the Fiji bundle's map gets its key and text; Batch writes
+  `stale_*` copies of the previous combined tables until a run completes, and
+  `run_metadata.json` gains `complete`, `cancelled`, `skipped_files`.
+* **CSV text cells.** A sample or plate name starting with `=`, `+`, `-` or `@` is written with
+  a leading apostrophe in the statistics CSVs, `summary.csv` and the compiled Excel workbook, so
+  a spreadsheet cannot run it as a formula (`+phage` -> `'+phage`). Numbers are untouched.
+* **Label files.** Exported labels store the photo's file name, not its full path. A label file
+  can no longer make the app open or copy a file elsewhere on the computer: the photo is looked
+  for beside the label file, in the folder chosen on Validate, and (for labels in the toolkit's
+  own `out` folder) one folder up. Keep photos with their labels.
+* **Compiled Excel workbook.** New `N_PLATES_SIZED_<mode>` columns after `N_PLATES` (the
+  diameter statistics use only plates that have a size); later columns shift right.
+* **Precise.** A bundled model file that is not the shipped one (SHA-256 pinned in
+  `precise/weights_check.py`; the three hashes equal the files in the `v1.0.6` tag) is refused
+  before loading; your own weights load as before with a one-line notice. Detection is unchanged.
+  Not exercised with real model loading on the development machine (no torch there).
+* **Photo web app.** The annotated plate is drawn as the desktop app draws it (numbered outlines
+  at measured size, the dish circle the scale came from); the count banner and search-area ring
+  are gone. Uploads over 30 MB or 60 megapixels are refused before decoding.
+
+### Legend key (the standing figure rule)
+
+* `pip install .` now ships the legend-key module (it produced no keys before).
+* The command-line overlay, the Fiji bundle's map, the Batch tab (button + legend text) and the
+  photo web app's annotated plate have their legend key, legend text and, where there is a
+  switch, the same key placed on the figure.
+* With `plaque_stats/` itself on the import path (the Shiny app, the flat wheel) the measuring
+  tools silently wrote no key files; fixed.
+* Agreement figures mark points outside the limits of agreement with triangles as well as
+  colour; keys and legend text follow.
+
+### Wrong answers that are now caught or explained
+
+* A 16-bit TIFF that carries an orientation tag was read as an all-white image (0 plaques, "no
+  dish found"); it is read correctly now.
+* New plate warnings, shown in the app's flag line, Batch notes and on the command line: the
+  image is nearly black / white / flat (for example 12-bit data in a 16-bit file), the dish is
+  outside the pixel size the detector was tuned for (under 600 or over 2500 px across), the mm
+  scale was taken from the image file (which value, and a warning when it implies an implausible
+  photo or X and Y differ).
+* `--check-small` (size command line) says when the Small pass finds at least twice as many
+  plaques as Standard and 10 or more extra.
+* A Batch that is stopped or fails no longer leaves combined tables that look finished.
+* macOS `._name` files on USB drives no longer fail a whole folder run; pictures that are not
+  measured because of their name or format are listed.
+* The Dish box accepts a decimal comma (`9,5` was read as 95), refuses over-long entries instead
+  of dropping digits, and hints when the size is outside 30-200 mm.
+
+### Desktop app
+
+* Closing or quitting with unsaved Measure edits asks Save / Discard / Cancel.
+* Flagged rows are tinted, the diameter is the second column, plate warnings are one short line
+  with the rest behind "more", and a damaged image gets one plain sentence (details on request).
+* Analyze: an empty-state panel names the three CSV columns and offers "Open a CSV" / "Try the
+  example"; the figure is in view after Analyze with the result and the spread caution above it
+  (plot options moved below the figure); wait cursor during Analyze and ZIP export; the Report
+  has headings; table columns are not cut off.
+* Canvas: trackpad scrolling zooms smoothly and pinch zooms; each tool has its own cursor; Esc
+  cancels the action in progress.
+* The training store migrates older catalogs instead of writing rows under the wrong header, and
+  reports a store that cannot be written.
+
+### Statistics, web apps, R
+
+* Power is always computed with the integral (verified against two independent routes and R),
+  no longer through SciPy's noncentral t; values moved by at most 8e-12.
+* A perfectly reversed data set no longer crashes the ICC interval.
+* Web apps: text boxes redraw after you stop typing; result line and downloads above the figure;
+  the agreement app accepts two pasted columns; uploads are limited to 20 MB.
+* R: plate means no longer hide each other, the legend text explains brackets and stars, the
+  sidebar scrolls on its own, no server path is shown.
+
+### Security and packaging
+
+* Version files are read as text, never executed. GitHub Actions run with read-only permission
+  and are pinned to commit SHAs. Four committed records no longer carry a local path.
+  Precise does not go online or install packages by itself. The photo web app deletes photo
+  copies after measuring.
+* Windows launchers quote dropped file names. **Not verified on Windows.**
+* Source installs include SciPy (Analyze and Fiji agreement need it).
+
+### Documentation
+
+* The automatic-statistics rule is described as the engine applies it (parametric below 8 plates
+  per group, otherwise by Shapiro-Wilk at 0.05 / m; unequal variances choose Welch, never a rank
+  test). Plaque size, QC flags, the convex-hull definition of `DIAMETER_MM`, the two meanings of
+  `TRANSMITTANCE`, the exposure dependence of `OD`, and what the Toolkit-vs-Fiji file does and
+  does not record are documented. New: `docs/START_HERE.md`, `docs/COUNT_GROUND_TRUTH.md`.
+
+### Known issues / owner decisions (from this loop's reviews)
+
+* **Which edge is the dish?** The tool's circle sits on the outermost edge of the dish in the
+  photo (an independent rim fit agrees within 0.9 %), while the Dish box's tooltip says to enter
+  the agar base (often ~85 mm). What users should enter is being decided; nothing was changed.
+* The bundled `Test_plates/small` plates are measured with `-p 55` in the frozen baseline; a
+  review argues they are the same 90 mm dishes as `large`. Treat their mm values as fixture
+  values, not physical sizes, until this is settled.
+* Standard and Small outline the same plaque differently (see `docs/ENGINES.md`); do not mix
+  them in one dataset.
+* Count accuracy cannot be claimed from this repository (`docs/COUNT_GROUND_TRUTH.md`).
+* "Place key on figure" starts off on Measure and Batch and on elsewhere.
+
+---
+
 ## Unreleased — click-through 2026-11 (branch `claude/clickthrough-2026-11`, on top of 1.3.0)
 
 Six testers used the apps the way a user would (desktop Measure/Batch/Compare, desktop Analyze,
