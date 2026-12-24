@@ -1,0 +1,100 @@
+"""Lane "size" of the 2026-12 loop: command-line tool, its warnings, the app's engine wrapper.
+Synthetic inputs and bundled plates only. Every CLI run writes into tmp_path."""
+import os
+import shutil
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import plaque_size_tool as pst  # noqa: E402
+
+SAMPLE = os.path.join(ROOT, "app", "resources", "sample.tif")
+
+
+def _cli(args, cwd, script="plaque_size_tool.py", prelude=""):
+    path = os.path.join(ROOT, script)
+    cmd = [sys.executable, "-B", path]
+    if prelude:
+        code = ("import sys, runpy\n%s\nsys.path.insert(0, %r)\nsys.argv = [%r] + sys.argv[1:]\n"
+                "runpy.run_path(%r, run_name='__main__')" % (prelude, ROOT, path, path))
+        cmd = [sys.executable, "-B", "-c", code]
+    return subprocess.run(cmd + list(args), cwd=str(cwd), capture_output=True, text=True,
+                          timeout=600)
+
+
+def _blank(path, value=0, shape=(800, 800)):
+    cv2.imwrite(str(path), np.full(shape + (3,), value, np.uint8))
+    return str(path)
+
+
+# ------------------------------------------------------------------ ROB-F18 legend key
+def test_f18_overlay_gets_key_and_text(tmp_path):
+    r = _cli(["-i", SAMPLE, "-p", "100", "-o", "o"], tmp_path)
+    assert r.returncode == 0, r.stderr
+    o = tmp_path / "o"
+    assert (o / "out_sample_legend_key.tif").is_file() and (o / "out_sample_legend_key.png").is_file()
+    import plaque_gui
+    from plaque_stats import legend_key
+    want = legend_key.text_starter(plaque_gui.outline_key([("detected plaque", (0, 255, 0), "solid")]))
+    text = (o / "out_sample_legend_text.txt").read_text()
+    assert text == want + "\n"
+    assert text.startswith("detected plaque (") and text.endswith("green, solid line).\n")
+    key = cv2.imread(str(o / "out_sample_legend_key.png"))
+    assert ((key == (0, 255, 0)).all(axis=2)).sum() > 20          # the exact outline colour
+    # the default overlay is the plate itself, nothing added
+    assert cv2.imread(str(o / "out_sample.tif")).shape == cv2.imread(SAMPLE).shape
+
+
+def test_f18_key_on_figure_is_the_standalone_key(tmp_path):
+    import plaque_gui
+    assert _cli(["-i", SAMPLE, "-p", "100", "-o", "plain"], tmp_path).returncode == 0
+    r = _cli(["-i", SAMPLE, "-p", "100", "-o", "k", "--key-on-figure"], tmp_path)
+    assert r.returncode == 0, r.stderr
+    plain = cv2.imread(str(tmp_path / "plain" / "out_sample.tif"))
+    keyed = cv2.imread(str(tmp_path / "k" / "out_sample.tif"))
+    H, W = plain.shape[:2]
+    assert np.array_equal(keyed[:H, :W], plain)
+    key = plaque_gui.outline_key([("detected plaque", (0, 255, 0), "solid")])
+    patch = plaque_gui.key_image_for(plain.shape, key)
+    x, y = plaque_gui.key_origin(plain.shape, patch.shape)
+    assert np.array_equal(keyed[y:y + patch.shape[0], x:x + patch.shape[1]], patch)
+
+
+def test_f18_classes_follow_what_is_drawn(monkeypatch):
+    import pandas as pd
+    g = pd.DataFrame({"SOURCE": ["auto", "watershed"]})
+    none = pd.DataFrame()
+    some = pd.DataFrame({"a": [1]})
+    monkeypatch.setattr(pst, "debug_mode", False)
+    assert pst.overlay_classes(g, some, some, some) == [
+        ("detected plaque", (0, 255, 0), "solid"),
+        ("plaque recovered by watershed", (0, 255, 255), "solid")]
+    monkeypatch.setattr(pst, "debug_mode", True)
+    assert [s[1] for s in pst.overlay_classes(g, some, none, some)][2:] == [(255, 0, 0), (255, 128, 0)]
+    assert pst.overlay_classes(g.iloc[0:0], some, some, some) == []
+
+
+def test_f18_no_plaque_no_stale_key(tmp_path):
+    img = tmp_path / "p.tif"
+    shutil.copy(SAMPLE, img)
+    assert _cli(["-i", str(img), "-o", "o"], tmp_path).returncode == 0
+    assert (tmp_path / "o" / "out_p_legend_key.png").is_file()
+    _blank(img)
+    assert _cli(["-i", str(img), "-o", "o"], tmp_path).returncode == 0
+    assert not [n for n in os.listdir(tmp_path / "o") if "legend" in n]
+
+
+def test_f18_without_matplotlib_one_note_and_measure(tmp_path):
+    d = tmp_path / "in"
+    d.mkdir()
+    shutil.copy(SAMPLE, d / "a.tif")
+    shutil.copy(SAMPLE, d / "b.tif")
+    r = _cli(["-d", "in", "-o", "o"], tmp_path, prelude="sys.modules['matplotlib'] = None")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("NOTE: no legend key was written") == 1
+    assert (tmp_path / "o" / "data-green-b.csv").is_file()

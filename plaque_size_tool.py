@@ -121,6 +121,9 @@ def parse_args():
                     help="add QC_FLAG / QC_REASON columns (EDGE, LARGE?, MERGED?, NESTED, TINY, BRIGHT, "
                          "OVERLAP) to every CSV; purely additive -- no measurement changes "
                          "(see plaque_qc.py)")
+    ap.add_argument("--key-on-figure", dest="key_on_figure", action="store_true",
+                    help="also place the legend key on the annotated image, in a margin beside it "
+                         "(the key is always written next to it as out_<name>_legend_key)")
     ap.add_argument("-o", "--out", required=False, default=None,
                     help="output folder for the CSVs, annotated images and run_metadata.json "
                          "(default: ./out inside the current working directory)")
@@ -228,20 +231,25 @@ def get_contours(binary_image):
     return imutils.grab_contours(contours)
 
 
+# the overlay's outline colours (BGR), shared by the drawing and its legend key (L12 ROB-F18)
+PLAQUE_BGR, WATERSHED_BGR = (0, 255, 0), (255, 255, 0)
+RED_BGR, OTHER_BGR, DISH_BGR = (0, 0, 255), (100, 100, 100), (0, 128, 255)
+
+
 def draw_contours(image, green_df, red_df, other_df, plate_df):
     image_copy = image.copy()
     for index, green in green_df.iterrows():
         # watershed-recovered plaques in cyan, normal detections in green
-        colour = (255, 255, 0) if green.get('SOURCE', 'auto') == 'watershed' else (0, 255, 0)
+        colour = WATERSHED_BGR if green.get('SOURCE', 'auto') == 'watershed' else PLAQUE_BGR
         draw_one_contour(image_copy, green, colour)
         if debug_mode:
             for index, red in red_df.iterrows():
-                draw_one_contour(image_copy, red, (0, 0, 255))
+                draw_one_contour(image_copy, red, RED_BGR)
             for index, other in other_df.iterrows():
                 # draw_one_contour(image_copy, other, (200, 150, 150))
-                draw_one_contour(image_copy, other, (100, 100, 100))
+                draw_one_contour(image_copy, other, OTHER_BGR)
             for index, plate in plate_df.iterrows():
-                draw_one_contour(image_copy, plate, (0, 128, 255))
+                draw_one_contour(image_copy, plate, DISH_BGR)
 
     return image_copy
 
@@ -267,6 +275,70 @@ def draw_one_contour(image, c_df, color):
         cv2.putText(image, f"#{c_df['INDEX_COL']}:{c_df['DIAMETER_MM']}", (cx, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                     (25,51,0), 1)
     return image_w_contours
+
+
+def overlay_classes(green_df, red_df, other_df, plate_df):
+    """[(name, RGB, line style)] of the outline classes draw_contours really draws on this
+    image (L12 ROB-F18). The debug outlines are drawn inside the plaque loop, so a plate with
+    no plaque has no outline at all."""
+    if not len(green_df):
+        return []
+    rgb = lambda bgr: tuple(reversed(bgr))
+    if 'SOURCE' in green_df.columns:
+        recovered = green_df['SOURCE'] == 'watershed'
+    else:
+        recovered = pd.Series(False, index=green_df.index)
+    spec = []
+    if (~recovered).any():
+        spec.append(("detected plaque", rgb(PLAQUE_BGR), "solid"))
+    if recovered.any():
+        spec.append(("plaque recovered by watershed", rgb(WATERSHED_BGR), "solid"))
+    if debug_mode:
+        for df, name, bgr in ((red_df, "rejected: small irregular outline", RED_BGR),
+                              (other_df, "rejected outline", OTHER_BGR),
+                              (plate_df, "dish candidate", DISH_BGR)):
+            if len(df):
+                spec.append((name, rgb(bgr), "solid"))
+    return spec
+
+
+_key_note_printed = False
+
+
+def _no_key(exc):
+    """One NOTE per run when the key cannot be made; the measurement goes on."""
+    global _key_note_printed
+    if not _key_note_printed:
+        _key_note_printed = True
+        print("NOTE: no legend key was written for the annotated images (%s: %s). It needs "
+              "matplotlib; the measurements are not affected." % (type(exc).__name__, exc))
+
+
+def overlay_key(green_df, red_df, other_df, plate_df):
+    """The legend key of one overlay (plaque_stats/legend_key.py through plaque_gui's one
+    outline-key builder), or None when nothing is outlined or matplotlib is missing."""
+    try:
+        import plaque_gui
+        return plaque_gui.outline_key(overlay_classes(green_df, red_df, other_df, plate_df))
+    except Exception as exc:
+        _no_key(exc)
+        return None
+
+
+def write_overlay_key(key, overlay_path):
+    """<overlay>_legend_key.(its format + png) and <overlay>_legend_text.txt. Key files of an
+    earlier run are removed first, so a plate that now has no outline keeps no old key."""
+    base, ext = os.path.splitext(overlay_path)
+    for old in (base + "_legend_key" + ext, base + "_legend_key.png", base + "_legend_text.txt"):
+        if os.path.isfile(old):
+            os.remove(old)
+    if key is None:
+        return
+    try:
+        import plaque_gui
+        plaque_gui.write_key_files_for(key, overlay_path)
+    except Exception as exc:
+        _no_key(exc)
 
 
 OUTPUT_DIR_NAMES = ('out', 'out_batch', 'out_turbidity', 'out_precise', 'out_precise_smoke',
@@ -383,10 +455,12 @@ def write_images(out_dir, output_image, binary_image, high_contrast_image, image
     ext = os.path.splitext(image_path)[1]
     if ext.lower() in ('.heic', '.heif'):   # OpenCV cannot write HEIC
         ext = '.png'
-    imwrite_checked(f'{out_dir}/out_{stem}{ext}', output_image)
+    overlay_path = f'{out_dir}/out_{stem}{ext}'
+    imwrite_checked(overlay_path, output_image)
     # cv2.imwrite(f'{out_dir}/out_red-{os.path.split(image_path)[1]}', output_image_red)
     #cv2.imwrite(f'{out_dir}/contrast-{os.path.split(image_path)[1]}', high_contrast_image)
     #cv2.imwrite(f'{out_dir}/binary-{os.path.split(image_path)[1]}', binary_image)
+    return overlay_path
 
 
 def write_data(out_dir, image_path, green_df, red_df, other_df):
@@ -988,7 +1062,15 @@ def _process_one(image_path, plate_size, run_images, args):
 
         if not os.path.exists(out_dir_path):
             os.makedirs(out_dir_path)
-        write_images(out_dir_path, output, binary_image, high_contrast, image_path)
+        key = overlay_key(green_df_copy, red_df_copy, other_df_copy, plate_df_copy)
+        if key is not None and args.get('key_on_figure'):
+            try:
+                import plaque_gui
+                output = plaque_gui.place_key(output, key)[0]
+            except Exception as exc:
+                _no_key(exc)
+        overlay_path = write_images(out_dir_path, output, binary_image, high_contrast, image_path)
+        write_overlay_key(key, overlay_path)
 
         # format float values
         # green_df_copy['ENCL_DIAMETER_MM'] = green_df_copy['ENCL_DIAMETER_MM'].apply(lambda x: f"{x:.2f}")
