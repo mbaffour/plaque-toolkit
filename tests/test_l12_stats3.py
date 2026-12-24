@@ -161,3 +161,38 @@ def test_the_r_app_says_the_same_mark():
     with open(os.path.join(STATS, "app.R"), encoding="utf-8") as fh:
         r = fh.read()
     assert '", filled rectangles"' in r and '", filled violin"' not in r
+
+
+# ------------------------------------------------------------- item 3: a workbook that unpacks too far
+def _bomb(path, mb=201):
+    """A small .xlsx-named zip whose one part declares (and holds) `mb` MB of zeros."""
+    import zipfile
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        with z.open("xl/worksheets/sheet1.xml", "w") as fh:
+            for _ in range(mb):
+                fh.write(b"\0" * (1024 * 1024))
+    assert os.path.getsize(path) < 1024 * 1024
+
+
+def test_a_workbook_that_unpacks_past_200_mb_is_refused_before_it_is_parsed(monkeypatch, tmp_path):
+    p = str(tmp_path / "big.xlsx")
+    _bomb(p)
+    parsed = []
+    monkeypatch.setattr(pd, "read_excel", lambda *a, **kw: parsed.append(a))
+    want = ("big.xlsx unpacks to 201 MB and workbooks are read up to 200 MB; save the columns you need "
+            "as a CSV file and use that.")
+    for read in (ps.read_table, A.read_upload):
+        with pytest.raises(ps.StatsError) as e:
+            read(p)
+        assert e.value.message == want
+    with pytest.raises(SystemExit, match="unpacks to 201 MB"):
+        ps.main([p, "--out", str(tmp_path / "o")])
+    assert parsed == [] and not (tmp_path / "o").exists()
+
+
+def test_an_ordinary_workbook_reads_as_before(tmp_path):
+    pytest.importorskip("openpyxl")
+    p = str(tmp_path / "ok.xlsx")
+    _frame().to_excel(p, index=False)
+    got = A.read_upload(p)[0]
+    assert len(got) == len(_frame()) and list(got["group"].unique()) == ["A", "B", "C"]

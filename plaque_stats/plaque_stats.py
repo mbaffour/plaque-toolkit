@@ -45,6 +45,7 @@ import os
 import re
 import sys
 import textwrap
+import zipfile
 from datetime import datetime
 
 import numpy as np
@@ -357,6 +358,23 @@ def _sniff_delimiter(header, default):
     return best if counts[best] else default
 
 
+XLSX_MAX_UNPACKED_MB = 200      # L12 V-security-7: an .xlsx is a zip; a few KB can unpack to gigabytes
+
+
+def _check_workbook_size(path):
+    """Refuse a workbook whose parts declare more than XLSX_MAX_UNPACKED_MB unpacked, before any of
+    it is parsed. (The zip reader never hands out more than a part declares.)"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            total = sum(i.file_size for i in z.infolist())
+    except Exception:                                      # noqa: BLE001 -- not a zip: the reader says so
+        return
+    if total > XLSX_MAX_UNPACKED_MB * 1024 * 1024:
+        raise StatsError("%s unpacks to %.0f MB and workbooks are read up to %d MB; save the columns you "
+                         "need as a CSV file and use that." % (os.path.basename(str(path)),
+                                                               total / (1024.0 * 1024.0), XLSX_MAX_UNPACKED_MB))
+
+
 def read_table(path, return_info=False, *, text_columns=None):
     """Read a CSV / TSV / TXT / XLSX table the way a person typed it (CT-R1 SM-F1, SM-F2, web F4).
 
@@ -383,6 +401,7 @@ def read_table(path, return_info=False, *, text_columns=None):
     base = os.path.basename(str(path))
     if ext in (".xlsx", ".xls"):
         # CT-R2: a file named .xlsx that is not a workbook (or an unreadable one) gave a traceback
+        _check_workbook_size(path)
         try:
             raw = pd.read_excel(path, dtype=object, keep_default_na=False, na_values=[""])
         except Exception as e:                                         # noqa: BLE001
