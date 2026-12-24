@@ -226,7 +226,7 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   them in one dataset.
 * Count accuracy cannot be claimed from this repository (`docs/COUNT_GROUND_TRUTH.md`).
 * "Place key on figure" starts off on Measure, Batch and the photo web app, and on in the
-  Analyze, agreement and statistics figures.
+  Compare, Analyze, agreement and statistics figures.
 * Saved desktop figures do not draw the dish circle (the photo web app's annotated image does,
   with a key entry). Whether they should is the owner's call; it would change every overlay.
 * The dish size is remembered between launches (named at launch). Whether it should be is the
