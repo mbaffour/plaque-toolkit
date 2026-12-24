@@ -235,3 +235,56 @@ def test_the_saved_summary_tables_hold_no_formula(tab, dialogs, tmp_path):
     cells = _raw_names(path) + _raw_names(str(tmp_path / "sum_pairwise.csv"))
     assert "'=WT" in cells and "'-80C stock" in cells
     assert not [c for c in cells if c[:1] in ("=", "@") or c.startswith("-80C")]
+
+
+# ------------------------------------------------------------ V-security-3 / 5: the label store
+def test_the_label_store_marks_formula_cells_and_reads_them_back(tmp_path):
+    import csv
+    import json
+    import label_store as ls
+    root = str(tmp_path / "store")
+    meta = {"image": "=1+1.tif", "mm_per_px": 0.05}
+    plaques = [{"=3+3": "=4+4", "source": "auto", "x_px": -2.5}]
+    paths = [ls.file_into_store(meta, plaques, root=root, engine="=2+2", app_version="@x",
+                                notes="'=kept", source="app"),
+             ls.file_into_store(dict(meta, image="-80C_2.tif"), plaques, root=root, notes="-"),
+             ls.file_into_store(dict(meta, image="'+q.tif"), plaques, root=root)]
+    cat = os.path.join(root, "catalog.csv")
+    with open(cat, newline="", encoding="utf-8") as fh:
+        raw = list(csv.reader(fh))
+    assert not [c for r in raw for c in r if c[:1] in ("=", "+", "-", "@")]
+    _header, rows = ls._read_catalog(cat)          # after two rewrites the first row is as filed
+    assert [r["image"] for r in rows] == ["=1+1.tif", "-80C_2.tif", "'+q.tif"]
+    assert [r["sample"] for r in rows] == ["=1+1", "-80C", "'+q"]
+    assert (rows[0]["engine"], rows[0]["app_version"], rows[0]["notes"]) == ("=2+2", "@x", "'=kept")
+    assert ls.catalog_summary(root) == (3, 3, {"=1+1": 1, "-80C": 1, "'+q": 1})
+    with open(os.path.splitext(paths[0])[0] + ".csv", newline="", encoding="utf-8") as fh:
+        assert list(csv.reader(fh)) == [["'=3+3", "source", "x_px"], ["'=4+4", "auto", "-2.5"]]
+    with open(paths[0], encoding="utf-8") as fh:                  # the JSON keeps the real names
+        assert json.load(fh)["meta"]["image"] == "=1+1.tif"
+
+
+@pytest.mark.parametrize("path", ["//server/share/p.png", "\\\\server\\share\\p.png",
+                                  "\\/server/share/p.png", "/\\server\\share\\p.png"])
+def test_a_network_path_is_never_looked_at(tmp_path, monkeypatch, path):
+    import label_store as ls
+    assert ls.is_network_path(path)
+    looked = []
+    monkeypatch.setattr(ls.os.path, "isabs", lambda p: True)       # as Windows would answer
+    monkeypatch.setattr(ls.os.path, "isfile", lambda p: looked.append(p) or False)
+    assert ls.find_image(str(tmp_path / "labels_x.json"), {"image_path": path}) == (None, None)
+    assert path not in looked
+
+
+def test_ordinary_paths_are_not_network_paths():
+    import label_store as ls
+    for p in ("/Users/a/p.png", "C:\\a\\p.png", "p.png", "", "/a//b.png"):
+        assert not ls.is_network_path(p)
+
+
+def test_importing_the_label_store_still_loads_no_pandas():
+    import subprocess
+    import sys
+    code = "import sys; import label_store; print('pandas' in sys.modules)"
+    out = subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, capture_output=True, text=True)
+    assert out.stdout.strip() == "False", out.stderr
