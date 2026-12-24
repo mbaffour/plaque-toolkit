@@ -135,7 +135,7 @@ def main():
     keep = _size_rows(df, a.metric)
     if keep is not None:
         n_all = len(df)
-        df = df[keep]
+        df = df[pd.Series(keep, index=df.index, dtype=bool)]   # [] on an empty table selects no columns
         print("Sizes from %d of %d plaques (the rest are flagged CORE? / NO_SIZE in QC_FLAG)"
               % (len(df), n_all))
     df = df[df[a.metric] > 0]

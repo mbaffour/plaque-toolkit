@@ -105,7 +105,8 @@ def main():
                 # count is every row. Without QC_FLAG every row is sized, as before. Any
                 # spelling of the column / case of the flags (plaque_qc.flag_column, has_flag).
                 keep = plaque_qc.sized_rows(df) if plaque_qc is not None else None
-                sized = df if keep is None else df[keep]
+                # a boolean Series: the bare list [] of a zero-plaque table selects no columns
+                sized = df if keep is None else df[pd.Series(keep, index=df.index, dtype=bool)]
                 dia = pd.to_numeric(sized.get("DIAMETER_MM"), errors="coerce").dropna()
                 dia = dia[dia > 0]
                 rec["%s_count" % m] = int(len(df))

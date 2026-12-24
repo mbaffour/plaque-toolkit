@@ -45,7 +45,9 @@ def _sized(d):
     keep = plaque_qc.sized_rows(d) if plaque_qc is not None else None
     if keep is None:
         return d, None
-    return d[keep], int(sum(keep))
+    # a boolean Series, not the bare list: on a table with no rows the empty list [] would
+    # select NO COLUMNS, and the plate (zero plaques, e.g. from Batch) crashed the summary
+    return d[pd.Series(keep, index=d.index, dtype=bool)], int(sum(keep))
 
 
 def _stats_row(plate, d, csv_found=True):
