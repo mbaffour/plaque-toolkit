@@ -72,7 +72,7 @@ plaques under about 2.5 mm; **Small (< ~2.5 mm)** is for plates of small plaques
 haloed plaques at their dark centre only; **Auto (both scales)** merges both passes and is
 provisional. Published offers Standard and Small; Precise ignores the choice. Details:
 [ENGINES.md](ENGINES.md).
-**Do not mix Small and Standard sizes in one dataset.** Small outlines run systematically smaller than Standard outlines of the same plaque: a reviewer measured per-plate median differences of 9–17 % on the bundled small-plaque plates and 25–51 % on the bundled haloed plates.
+**Do not mix Small and Standard sizes in one dataset.** Small outlines run systematically smaller than Standard outlines of the same plaque: a December 2026 check of the toolkit measured per-plate median differences of 9–17 % on the bundled small-plaque plates and 25–51 % on the bundled haloed plates.
 
 iPhone **HEIC works directly**. (Rebuilding the installers is covered in
 [DEVELOPER.md](DEVELOPER.md).)
@@ -528,10 +528,10 @@ Read the columns with these limits:
   lawn), and `OD`, `TURBIDITY` and `CLARITY` are empty. `ABSOLUTE_OD` in `qc.csv` says which. Do not
   combine the two.
 - **`OD` is an apparent optical density and depends on exposure.** Keep exposure the same for the
-  blank and every plate. In a reviewer's synthetic test with the blank held fixed, a ±10 % exposure
+  blank and every plate. In a synthetic test (December 2026 check) with the blank held fixed, a ±10 % exposure
   change in the plate image changed `OD` by about ±40 %.
 - **`--flat` without `--dark` does not remove a dark offset** (the camera's signal with no light).
-  A reviewer's test found `OD` off by up to 0.22 without `--dark`, and `--flat` alone changing nothing
+  A synthetic test in the same check found `OD` off by up to 0.22 without `--dark`, and `--flat` alone changing nothing
   when the blank and plate dishes are in the same place. Give `--dark` as well.
 - **`CLARITY` cuts are this tool's defaults,** not a published standard: clear below 0.33,
   intermediate 0.33 to 0.66, turbid above 0.66 (`TURBIDITY`).
