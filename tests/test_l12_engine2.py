@@ -252,3 +252,19 @@ def test_summarize_plain_run_notes_it_and_a_folder_above_the_csvs(tmp_path, caps
     assert "did not finish" in capsys.readouterr().out
     summarize_plates.summarize(str(tmp_path), recursive=True)   # pointed one level higher
     assert "run into %s did not finish" % out in capsys.readouterr().out
+
+
+def test_summarize_reads_the_run_status_as_the_batch_module_does(tmp_path):
+    """Supervisor follow-up: summarize_plates must not import the app package (it is installed
+    without it), so it reads the field itself; the two rules must stay the same."""
+    import json
+    import summarize_plates
+    from app import batch_measure
+    assert "from app" not in open(summarize_plates.__file__, encoding="utf-8").read()
+    for content in (None, "{", "[]", "{}", '{"complete": true}', '{"complete": false}',
+                    '{"complete": "yes"}', '{"complete": null}'):
+        folder = tmp_path / ("c%d" % abs(hash(content)))
+        folder.mkdir()
+        if content is not None:
+            (folder / "run_metadata.json").write_text(content, encoding="utf-8")
+        assert summarize_plates._run_status(str(folder)) is batch_measure.run_status(str(folder))

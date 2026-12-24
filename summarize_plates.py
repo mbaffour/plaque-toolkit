@@ -137,18 +137,16 @@ def stale_csvs(out_dir):
 
 
 def _run_status(folder):
-    """app.batch_measure.run_status: False when the Batch run into ``folder`` did not finish.
-    A copy of this script on its own reads the same ``complete`` field itself."""
+    """False when the Batch run into ``folder`` did not finish: the ``complete`` field of its
+    run_metadata.json, the rule of app.batch_measure.run_status (a test keeps the two equal).
+    Read here, not imported: this script is installed without the ``app`` package and can be
+    copied on its own."""
     try:
-        from app.batch_measure import run_status
-    except Exception:
-        try:
-            with open(os.path.join(folder, "run_metadata.json"), encoding="utf-8") as fh:
-                done = json.load(fh).get("complete")
-        except (OSError, ValueError, AttributeError):
-            return None
-        return done if isinstance(done, bool) else None
-    return run_status(folder)
+        with open(os.path.join(folder, "run_metadata.json"), encoding="utf-8") as fh:
+            done = json.load(fh).get("complete")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return done if isinstance(done, bool) else None
 
 
 def unfinished_runs(out_dir, csvs):
