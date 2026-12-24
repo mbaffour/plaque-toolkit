@@ -478,7 +478,8 @@ def test_detect_area_keeps_what_was_edited_while_it_ran(tab, qtbot, gate):
 def test_detect_area_is_ignored_when_the_image_has_changed(tab, window, qtbot, monkeypatch, gate, tmp_path):
     old = tab.editor
     old._detect_region((30, 30, 70, 70))
-    n = len(old.plaques)
+    kept = old.plaques                       # (the old editor itself is destroyed, lane leak3)
+    n = len(kept)
     other = tmp_path / "plates" / "Q.tif"
     shutil.copy(tab.image_path, other)
     _open(window, qtbot, monkeypatch, other)
@@ -489,7 +490,7 @@ def test_detect_area_is_ignored_when_the_image_has_changed(tab, window, qtbot, m
     plaque_canvas._area_pool().waitForDone()
     qtbot.wait(100)
     assert new is not old and len(new.plaques) == n == rows and not new.dirty
-    assert len(old.plaques) == n and calls == []
+    assert len(kept) == n and calls == []
     assert new._btns["region"].isEnabled()
 
 

@@ -30,8 +30,8 @@ import numpy as np
 import cv2
 import pandas as pd
 
-from PySide6.QtCore import (Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent, QThreadPool,
-                            QTimer)
+from PySide6.QtCore import (Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent, QThread,
+                            QThreadPool, QTimer)
 from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPainterPath, QPolygonF, QFont,
                            QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor, QActionGroup)
 from PySide6.QtWidgets import (
@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QGraphicsScene, QGraphicsItem, QGraphicsEllipseItem, QGraphicsRectItem, QGraphicsPolygonItem,
     QGraphicsLineItem, QGraphicsSimpleTextItem, QGraphicsPathItem, QGraphicsPixmapItem, QPushButton,
     QButtonGroup, QLabel, QComboBox, QSpinBox, QMenu, QFileDialog, QMessageBox, QInputDialog,
-    QColorDialog, QLineEdit, QCheckBox, QScrollArea)
+    QColorDialog, QDialog, QLineEdit, QCheckBox, QScrollArea)
 
 
 class FlowLayout(QLayout):
@@ -685,6 +685,8 @@ class PlaqueCanvas(QWidget):
     calibration_changed = Signal(object)
     # emitted once, when the first unsaved hand edit is made on this plate
     dirty_changed = Signal(bool)
+    # (also what a late call finds after the editor was destroyed: nothing is running)
+    _area_job = None
 
     def __init__(self, det, image_path, out_dir, on_change=None, parent=None, face="#ffffff"):
         super().__init__(parent)
@@ -1964,8 +1966,46 @@ class PlaqueCanvas(QWidget):
             if self.parentWidget() is not None:
                 self._fill_more_menu()
             else:                               # another image took its place in the tab: what a
-                self._area_job = None           # running Detect area finds is no longer wanted
+                self._drop_area_job()           # running Detect area finds is no longer wanted
         return super().event(e)
+
+    def _drop_area_job(self):
+        job, self._area_job = self._area_job, None
+        if job is not None:
+            job[0].cancel()
+
+    def release(self):
+        """Another image has taken this editor's place: stop its work and destroy it.
+
+        Dropping the reference is not enough (memory lane, December 2026: each photo opened kept
+        30-40 MB for ever). The editor's own buttons, boxes and menu entries are connected to
+        lambdas and methods that hold the editor, and those references live inside Qt, where
+        Python's collector cannot see them. They end only when the Qt objects are destroyed."""
+        self._drop_area_job()
+        self._on_change = None
+        self.hide()
+        self._end_timer = QTimer(self)
+        self._end_timer.timeout.connect(self._destroy_when_idle)
+        self._end_timer.start(0)
+
+    def _destroy_when_idle(self):
+        """A detection can end while a menu or dialog of this editor is still open, or while its
+        files are being written. Its code is then waiting in a nested event loop and goes on
+        afterwards: it is destroyed only once the program is back in its main loop."""
+        if (QThread.currentThread().loopLevel() > 1
+                or any(d.isVisible() for d in self.findChildren(QDialog))):
+            self._end_timer.setInterval(200)
+            return
+        self._end_timer.stop()
+        # The photo and everything measured on it go now, by name. The small Python shell that is
+        # left (the editor and its view refer to each other) waits for the next full collection,
+        # which can be minutes away (app/main_gc.py). Only plain data: emptying the whole object
+        # while Qt destroys it crashed the collector afterwards.
+        self.det, self._plaques, self.candidates = {}, [], []
+        self.orig_bgr = self.proc_gray = self.lawn_gray = None
+        self._undo, self._redo = [], []
+        self._layout_cache = self._key_cache = None
+        self.deleteLater()
 
     def showEvent(self, e):
         super().showEvent(e)
