@@ -480,3 +480,21 @@ def test_layout_the_sentence_and_downloads_sit_above_the_figure(tmp_path, width)
             browser.close()
     finally:
         stop()
+
+
+# =========================================================================== 6. V-web-7
+def test_v7_the_example_picture_and_guide_are_the_validation_data_as_drawn_now(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    df, _ = ag.read_paired(os.path.join(ROOT, "validation", "paired_toolkit_vs_fiji.csv"))
+    t, m, _n, _d = ag.pair_values(df, "diam_tool_mm", "diam_fiji_mm")
+    s = ag.full_stats(t, m)
+    fresh = str(tmp_path / "f.png")
+    ag.save_figure(ag.make_figure(s), fresh)
+    small = [cv2.resize(cv2.imread(p), (480, 250), interpolation=cv2.INTER_AREA).astype(float)
+             for p in (fresh, os.path.join(AG_DIR, "example_output.png"))]
+    assert np.abs(small[0] - small[1]).mean() < 4.0
+    guide = open(os.path.join(AG_DIR, "GUIDE.html"), encoding="utf-8").read()
+    assert "<tr><td>%d</td>" % s["n"] in guide
+    for value in (s["r"], s["icc"], s["ccc"], s["slope"]):
+        assert "%.3f" % value in guide
+    assert "−%.3f to +%.3f mm" % (-s["loa_lo"], s["loa_hi"]) in guide

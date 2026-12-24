@@ -78,20 +78,19 @@ a paste-ready sentence + interpretation.</p>
 <h2>3 · What you get — the worked example</h2>
 <figure>
   <img alt="Method comparison scatter and Bland-Altman plot" src="example_output.png">
-  <figcaption><b>Left (A):</b> each plaque's tool vs manual value against the dashed line of identity.
+  <figcaption>100 plaques from the toolkit's validation set. <b>Left (A):</b> each plaque's tool vs manual value against the dashed line of identity.
   <b>Right (B):</b> Bland–Altman — the difference (tool − manual) vs the mean of the two; the green line
-  is the mean bias, the amber dashed lines the 95% limits of agreement; red points fall outside them (the current version of the tool
-  draws those as red triangles).</figcaption>
+  is the mean bias, the amber dashed lines the 95% limits of agreement; red triangles fall outside them.</figcaption>
 </figure>
 <div class="card">
 <b>Every line in the figure — decoded</b>
 
 <p style="margin:8px 0 3px"><b>Panel A · Method comparison</b> — each dot is one plaque (manual on x, tool on y):</p>
 <ul style="margin:0 0 8px">
-  <li><span style="display:inline-block;width:26px;border-top:2px dashed #9fb3ab;vertical-align:middle"></span>
+  <li><span style="display:inline-block;width:26px;border-top:2px dashed #7f8c8d;vertical-align:middle"></span>
      &nbsp;<b>identity line (y = x)</b> — where a dot lands if the tool reads <i>exactly</i> the same as the
      manual value. It's the reference for "perfect agreement," <b>not fitted</b> to your data.</li>
-  <li><span style="display:inline-block;width:26px;border-top:3px solid #b45309;vertical-align:middle"></span>
+  <li><span style="display:inline-block;width:26px;border-top:3px solid #3f5b8c;vertical-align:middle"></span>
      &nbsp;<b>linear fit</b> — the least-squares regression through your dots; its equation
      (<code>y = slope·x + intercept</code>) is in the box. This is where your data <i>actually</i> sit.</li>
   <li><b>Read the two together</b> (the whole point of Panel A): lines <b>overlapping</b> = excellent
@@ -118,16 +117,18 @@ via <code>--no-key</code> / <code>--no-stats</code> on the command line.</p>
 </div>
 <div class="scroll"><table>
   <thead><tr><th>n</th><th>r (R²)</th><th>ICC(A,1) [95% CI]</th><th>Lin's CCC</th><th>bias</th><th>95% LoA</th></tr></thead>
-  <tbody><tr><td>120</td><td>0.99 (0.98)</td><td>0.99 [0.98–0.99] <span class="k">excellent</span></td>
-    <td>0.99</td><td>−0.027 mm (−2.6%)</td><td>−0.128 to +0.074 mm</td></tr></tbody>
+  <tbody><tr><td>100</td><td>0.98 (0.96)</td><td>0.97 [0.95–0.99] <span class="k">excellent</span></td>
+    <td>0.97</td><td>−0.028 mm (−1.8%)</td><td>−0.146 to +0.089 mm</td></tr></tbody>
 </table></div>
 <div class="card paste"><b>Paste-ready sentence</b>
-  <p style="margin:6px 0 0">Plaque diameter measured with Plaque Toolkit closely agreed with Fiji/ImageJ
-  (n = 120): highly correlated (Pearson r = 0.992, R² = 0.983, p &lt; 0.001), with an intraclass
-  correlation coefficient ICC(A,1) = 0.989 (95% CI 0.983–0.993; excellent agreement) and Lin's
-  concordance correlation CCC = 0.989. Bland–Altman analysis showed a mean bias of −0.027 mm (−2.6%;
-  paired t-test p &lt; 0.001) with 95% limits of agreement of −0.128 to +0.074 mm, and a regression
-  slope of 0.99 (1.0 = no proportional bias).</p></div>
+  <p style="margin:6px 0 0">Diameters measured with Plaque Toolkit agreed closely with Fiji / ImageJ
+  (n = 100): very strongly correlated (Pearson r = 0.979, R² = 0.958, p &lt; 0.001), with an intraclass
+  correlation coefficient ICC(A,1) = 0.974 (95% CI 0.949 to 0.985): excellent agreement, graded on the
+  interval (Koo &amp; Li 2016), and Lin's concordance correlation CCC = 0.974. Bland-Altman analysis showed a
+  mean bias of −0.028 mm (−1.8%; significantly different from zero, paired t-test p &lt; 0.001) with 95%
+  limits of agreement of −0.146 to +0.089 mm (each limit ±0.020 mm, 95% CI), and a regression slope of 0.985
+  (1.0 = no proportional bias). There is no evidence of a proportional bias (Bland-Altman slope +0.006,
+  p = 0.775).</p></div>
 
 <h2>4 · Understand it — interactive Bland–Altman</h2>
 <p class="muted">Drag the sliders and watch the plots + verdict update. This is simulated data — it
