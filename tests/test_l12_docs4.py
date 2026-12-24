@@ -150,3 +150,39 @@ def test_excel_cell_has_no_apostrophe_and_the_guide_says_so(measured):
     guide = read("docs/USER_GUIDE.md")
     assert "The apostrophe stays in the file" not in guide
     assert "with no apostrophe character in it" in guide
+
+
+# --------------------------------------------------------------------------- V-docs-7
+def legend_section():
+    guide = read("docs/USER_GUIDE.md")
+    return guide.split("## 5g. Legend key and legend text", 1)[1].split("\n## 6.", 1)[0]
+
+
+def test_guide_legend_key_section_names_every_tool():
+    text = legend_section()
+    for tool in ("**Measure**", "**Batch**", "**Compare turbidity**", "**Analyze**", "**Fiji agreement**",
+                 "webapp/app.py", "plaque_stats/app_py.py", "plaque_stats/agreement/app_py.py",
+                 "plaque_stats/app.R", "plaque_size_tool.py", "plaque_turbidity.py",
+                 "app.batch_measure", "measure_samples.py", "plot_sensitive_violin.py",
+                 "make_figure.py", "plaque_stats.py", "agreement.py", "plaque_gui.py"):
+        assert tool in text, tool
+
+
+def test_guide_legend_key_labels_exist_in_the_source():
+    text = legend_section()
+    sources = "".join(read(p) for p in (
+        "app/ui.py", "app/study_tab.py", "app/plaque_canvas.py", "webapp/app.py",
+        "plaque_stats/app_py.py", "plaque_stats/agreement/app_py.py", "plaque_stats/app.R"))
+    for label in ("Place key on figure", "Legend key…", "Legend text", "Legend text starter", "Copy",
+                  "Export all", "Save results", "Export everything (ZIP)…", "More ▾",
+                  "Download key (JPG)", "Download key (PNG)", "Legend text starter (copy and edit)",
+                  "Legend key (PNG + SVG + PDF)"):
+        assert label in text and label in sources, label
+
+
+def test_guide_command_switches_exist():
+    for script, flag in (("plaque_size_tool.py", "--key-on-figure"),
+                         ("make_figure.py", "--legend-key"),
+                         ("plaque_stats/plaque_stats.py", "--no-legend-key"),
+                         ("plaque_stats/agreement/agreement.py", "--no-key")):
+        assert '"%s"' % flag in read(script) and flag in legend_section()

@@ -152,7 +152,8 @@ markers, the outline colour when it differs. Edit it freely; it is a starting po
   includes `violin_<metric>_legend_key.(png|svg|pdf|tiff)` and `violin_<metric>_legend_text.txt`.
 * **Compare turbidity:** each colour histogram is saved with `hist_<metric>_legend_key.png` and
   `hist_<metric>_legend_text.txt` beside it, and so is each box plot (`compare_<metric>_…`); the
-  tab shows the text starter with **Copy**.
+  tab shows the text starter with **Copy** and has **Legend key…** and **Place key on figure**
+  (on at first launch).
 * **Measure and Batch:** the plate overlay has a key of its outline colours: **More ▾ → Legend key…**
   (also written by **Export all** and **Save results**); Batch writes it beside every annotated image.
   Both tabs have **Place key on figure**.
@@ -162,6 +163,8 @@ markers, the outline colour when it differs. Edit it freely; it is a starting po
   `--no-legend` to keep the key off the figure); the web app (`app_py.py`) and the R Shiny
   app (`app.R`) each have a *Legend key* download (PNG + SVG + PDF + text, zipped),
   *Place key on figure* and the text starter with *Copy*.
+* **`measure_samples.py` and `plot_sensitive_violin.py`:** every picture gets
+  `<picture>_legend_key.*` and `<picture>_legend_text.txt`; `--key-on-figure` also draws the key on it.
 * **`make_figure.py`:** `--legend-key` writes `<out>_legend_key.(png|pdf|svg)` +
   `<out>_legend_text.txt`; `--key-on-figure` draws it on the figure.
 
