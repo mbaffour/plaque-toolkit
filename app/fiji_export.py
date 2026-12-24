@@ -5,6 +5,7 @@ From the editor's plaques + image it writes, into a folder:
   * ``<name>_RoiSet.zip``       ImageJ ROIs (oval / polygon) in the crop's pixel frame,
                                 ordered top-down so ROI #k == plaque #k
   * ``<name>_map.png``          the crop with numbered plaques (an at-a-glance map)
+  * ``<name>_map_legend_key.png`` + ``<name>_map_legend_text.txt``  the map's legend key
   * ``<name>_registration.csv`` per-plaque crop-frame X/Y (px & mm) + the app measurements
   * ``<name>_fiji.txt``         how-to (calibration + the three ways to line plaques up)
 
@@ -19,6 +20,22 @@ import pandas as pd
 
 from app import engine_api, imagej_roi
 import plate_crop
+
+
+# L12 UX-U11: the map draws one thing, a dot at each plaque centre with its number. The dot and
+# its key entry read this one colour.
+MAP_DOT_RGB = (255, 0, 0)
+
+
+def map_key(n_plaques):
+    """The legend key of ``<name>_map.png`` (None when the map has no plaques)."""
+    if not n_plaques:
+        return None
+    from plaque_stats import legend_key
+    colour = "#%02X%02X%02X" % MAP_DOT_RGB
+    return legend_key.make_key([legend_key.entry("Plaque centres, numbered as in the app", colour,
+                                                 kind="marker", marker="o", edge="none")],
+                               fontsize=9.0, frameon=True)
 
 
 def _contour_xy(p):
@@ -50,9 +67,14 @@ def _measure(area_pxl, ppm, published=None):
     return pgui.measure(area_pxl, ppm, published)   # CT-R1 F7: the result's own engine flag
 
 
-def save_bundle(plaques, orig_bgr, plate, ppm, lawn_gray, out_dir, base_name, published=None):
-    """Write the full Fiji registration bundle. Returns a dict of output paths + metadata."""
+def save_bundle(plaques, orig_bgr, plate, ppm, lawn_gray, out_dir, base_name, published=None,
+                key_on_figure=False):
+    """Write the full Fiji registration bundle. Returns a dict of output paths + metadata.
+
+    The map's legend key and legend text are always written beside it (L12 UX-U11);
+    ``key_on_figure`` also places that key beside the map, leaving the map's own pixels as is."""
     import cv2
+    import plaque_gui as pgui
     os.makedirs(out_dir, exist_ok=True)
     mm_per_px = ppm if ppm else None       # `ppm` (det['pxl_per_mm']) is already mm-per-pixel
     x0, y0, x1, y1 = plate_crop.crop_box_from_plate(orig_bgr.shape, plate)
@@ -66,7 +88,9 @@ def save_bundle(plaques, orig_bgr, plate, ppm, lawn_gray, out_dir, base_name, pu
 
     # 3) ROIs (crop frame) + registration rows + a numbered map
     crop = np.ascontiguousarray(orig_bgr[y0:y1, x0:x1]).copy()
-    rois, reg = [], []
+    rois, reg, numbers = [], [], []
+    dot_bgr = MAP_DOT_RGB[::-1]
+    font = pgui.figure_metrics(crop.shape)          # the numbers in the key's own font and size
     for i, p in enumerate(plaques, start=1):
         cx, cy = p["center"]
         xc, yc = cx - x0, cy - y0
@@ -85,16 +109,25 @@ def save_bundle(plaques, orig_bgr, plate, ppm, lawn_gray, out_dir, base_name, pu
                     "MEAN_GRAY": row["MEAN_GRAY"], "TURBIDITY_REL": row["TURBIDITY_REL"],
                     "SOURCE": row["SOURCE"]})
         p0 = (int(round(xc)), int(round(yc)))
-        cv2.circle(crop, p0, 3, (0, 0, 255), -1)
-        cv2.putText(crop, str(i), (p0[0] + 5, p0[1] - 5),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(crop, str(i), (p0[0] + 5, p0[1] - 5),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.circle(crop, p0, 3, dot_bgr, -1)
+        _w, th = pgui.text_size(str(i), font["font_px"], font["stroke"])
+        numbers.append((str(i), p0[0] + 5, p0[1] - 5 - th, font["font_px"], (255, 255, 255),
+                        font["stroke"]))
+    pgui._draw_texts(crop, numbers)                 # after every dot, so no dot covers a number
 
     roiset = os.path.join(out_dir, f"{base_name}_RoiSet.zip")
     imagej_roi.write_roiset(rois, roiset)
     map_path = os.path.join(out_dir, f"{base_name}_map.png")
-    cv2.imwrite(map_path, crop)
+    key = map_key(len(plaques))
+    key_path, text_path = (os.path.join(out_dir, f"{base_name}_map_legend_{s}")
+                           for s in ("key.png", "text.txt"))
+    for stale in (key_path, text_path):             # a re-export with no plaques keeps none
+        if os.path.exists(stale):
+            os.remove(stale)
+    if key_on_figure:
+        crop, _rect = pgui.place_key(crop, key)
+    pgui.pst.imwrite_checked(map_path, crop)        # never a silent False
+    pgui.write_key_files_for(key, map_path)
 
     reg_cols = ["INDEX", "X_CROP_PX", "Y_CROP_PX", "X_MM", "Y_MM", "DIAMETER_MM",
                 "AREA_MM2", "MEAN_GRAY", "TURBIDITY_REL", "SOURCE"]
@@ -102,8 +135,11 @@ def save_bundle(plaques, orig_bgr, plate, ppm, lawn_gray, out_dir, base_name, pu
     pd.DataFrame(reg, columns=reg_cols).to_csv(reg_path, index=False)
 
     readme = _write_readme(out_dir, base_name, info, len(plaques))
+    if key is None:
+        key_path = text_path = None
     return {"tiff": info["tiff"], "roiset": roiset, "map": map_path,
             "registration": reg_path, "readme": readme,
+            "legend_key": key_path, "legend_text": text_path,
             "n": len(plaques), "calibrated": bool(mm_per_px), "out_dir": out_dir}
 
 
@@ -123,6 +159,9 @@ def _write_readme(out_dir, base_name, info, n):
     L.append(f"  {base_name}_plate.tif        the plate crop — OPEN THIS in Fiji")
     L.append(f"  {base_name}_RoiSet.zip       the app's plaques as ImageJ ROIs (same order)")
     L.append(f"  {base_name}_map.png          the crop with plaque numbers drawn on")
+    if n:
+        L.append(f"  {base_name}_map_legend_key.png  the map's legend key")
+        L.append(f"  {base_name}_map_legend_text.txt the same key as a sentence for a figure legend")
     L.append(f"  {base_name}_registration.csv per-plaque X/Y (px & mm) + app measurements")
     L.append("")
     L.append("THREE WAYS TO COMPARE THE SAME PLAQUE (use any / all):")

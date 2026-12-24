@@ -39,6 +39,49 @@ MODE_KWARGS = {
 }
 
 
+# L12 ROB-F10: picture formats that are not read; a folder holding one is told so.
+UNREAD_IMAGE_EXTS = (".bmp", ".webp")
+
+
+def _is_appledouble(name):
+    """macOS writes ._<name> beside every file on a FAT / exFAT drive: metadata, not an image
+    (L12 ROB-F11). Skipped everywhere, without a message."""
+    return name.startswith("._")
+
+
+def skipped_files(folder):
+    """[{"file", "reason"}] for the pictures directly in ``folder`` that Batch does NOT measure:
+    an unread format, or a name the toolkit takes for its own output (L12 ROB-F10)."""
+    if not folder or not os.path.isdir(folder):
+        return []
+    import plaque_size_tool as pst
+    out = []
+    for name in sorted(os.listdir(folder), key=natural_key):
+        ext = os.path.splitext(name)[1].lower()
+        if (_is_appledouble(name) or ext not in IMAGE_EXTS + UNREAD_IMAGE_EXTS
+                or not os.path.isfile(os.path.join(folder, name))):
+            continue
+        if ext in UNREAD_IMAGE_EXTS:
+            reason = "%s is not read; save it as TIFF, PNG or JPEG" % ext
+        elif pst.is_toolkit_output_file(name, folder):
+            prefix = next((p for p in pst.OUTPUT_FILE_PREFIXES if name.startswith(p)), None)
+            reason = ("names starting %s are taken for the toolkit's own output; rename it" % prefix
+                      if prefix else "a plate crop the toolkit exported (it has a .fiji.txt beside it)")
+        else:
+            continue
+        out.append({"file": name, "reason": reason})
+    return out
+
+
+def skipped_note(skipped):
+    """One sentence listing the skipped files and why, or ''."""
+    if not skipped:
+        return ""
+    return "%d file%s not measured: %s." % (
+        len(skipped), " was" if len(skipped) == 1 else "s were",
+        "; ".join("%s (%s)" % (s["file"], s["reason"]) for s in skipped))
+
+
 def find_images(folder):
     """Return a sorted list of absolute-ish image paths directly inside ``folder``
     (NON-recursive) whose extension is one of IMAGE_EXTS. Hidden/za matching is
@@ -48,7 +91,7 @@ def find_images(folder):
     out = []
     for name in os.listdir(folder):
         path = os.path.join(folder, name)
-        if not os.path.isfile(path):
+        if not os.path.isfile(path) or _is_appledouble(name):
             continue
         if os.path.splitext(name)[1].lower() in IMAGE_EXTS:
             try:
@@ -84,7 +127,8 @@ def unsearched_subfolders(folder):
         found = False
         for r, dirs, files in os.walk(sub):
             dirs[:] = [d for d in dirs if not is_out(d)]
-            if any(os.path.splitext(f)[1].lower() in IMAGE_EXTS for f in files):
+            if any(os.path.splitext(f)[1].lower() in IMAGE_EXTS and not _is_appledouble(f)
+                   for f in files):
                 found = True
                 break
         if found:
@@ -166,8 +210,104 @@ def _safe_float(v):
     return f if f == f else None
 
 
+# L12 ROB-F9: the two combined tables. A run sets the previous ones aside as stale_<name> before
+# it measures anything, so a killed or failed run leaves no table that looks like its result.
+COMBINED_FILES = ("per_plate.csv", "all_plaques.csv")
+
+
+def run_status(out_dir):
+    """Did the last Batch run into ``out_dir`` finish? True / False from the ``complete`` field of
+    its run_metadata.json; None when there is no record (no run, or one from an older version).
+    Anything that reads per_plate.csv, all_plaques.csv or the per-plate folders can ask this."""
+    import json
+    try:
+        with open(os.path.join(out_dir, "run_metadata.json"), encoding="utf-8") as fh:
+            done = json.load(fh).get("complete")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return done if isinstance(done, bool) else None
+
+
+class OutputFolderError(OSError):
+    """The results cannot be written to the output folder; str() is the message for the user."""
+
+
+def check_output_folder(out_dir):
+    """Create ``out_dir`` if needed and prove a file can be written in it, BEFORE anything is
+    measured (L12 ROB-F13). Raises OutputFolderError with one plain sentence."""
+    import errno
+    import tempfile
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix=".tmp_write_", dir=out_dir):
+            pass
+    except OSError as exc:
+        why = {errno.EACCES: "you do not have permission to write there",
+               errno.EPERM: "you do not have permission to write there",
+               errno.EROFS: "it is on a read-only disk",
+               errno.ENOSPC: "the disk is full",
+               errno.EEXIST: "a file with that name is in the way",
+               errno.ENOTDIR: "a file with that name is in the way"}.get(exc.errno, exc.strerror)
+        raise OutputFolderError("Results cannot be saved in %s: %s. Choose another output folder."
+                                % (out_dir, why)) from None
+
+
+def _write_csv_atomic(df, path):
+    """df.to_csv(path) through a temporary file, so ``path`` is either whole or absent."""
+    tmp = os.path.join(os.path.dirname(path), ".tmp_" + os.path.basename(path))
+    try:
+        df.to_csv(tmp, index=False)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _write_run_record(out_dir, engine, settings, images, extra):
+    """run_metadata.json through provenance.write_metadata, replaced in one step: it writes into a
+    staging folder that holds a copy of the current record (so earlier runs stay listed)."""
+    import shutil
+    import tempfile
+    import provenance
+    current = os.path.join(out_dir, "run_metadata.json")
+    try:
+        with tempfile.TemporaryDirectory(prefix=".tmp_run_", dir=out_dir) as staging:
+            if os.path.isfile(current):
+                shutil.copy(current, staging)
+            written = provenance.write_metadata(staging, "app/batch_measure.py", engine,
+                                                settings, images, extra)
+            if written:
+                os.replace(written, current)
+                return True
+    except Exception as exc:
+        print("  (could not write run_metadata.json: %s)" % exc)
+    return False
+
+
+def output_names(images):
+    """{image path: name of its result folder and files}. The name is the file's stem; only
+    images whose stems collide (a.tif, a.png, A.jpg: compared without case, as macOS and Windows
+    folders are) get the extension added, so none overwrites another (L12 ROB-F5)."""
+    stems = {p: os.path.splitext(os.path.basename(p))[0] for p in images}
+    count = {}
+    for stem in stems.values():
+        count[stem.lower()] = count.get(stem.lower(), 0) + 1
+    names = {p: stem for p, stem in stems.items() if count[stem.lower()] == 1}
+    taken = {n.lower() for n in names.values()}
+    for p, stem in stems.items():
+        if p not in names:
+            base = "%s_%s" % (stem, os.path.splitext(p)[1][1:])
+            name, k = base, 2
+            while name.lower() in taken:
+                name, k = "%s_%d" % (base, k), k + 1
+            names[p] = name
+            taken.add(name.lower())
+    return names
+
+
 def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=False,
-                  out_dir=None, progress=None, crops=False, scale=None, key_on_figure=False):
+                  out_dir=None, progress=None, crops=False, scale=None, key_on_figure=False,
+                  should_cancel=None):
     """Measure every image in ``folder`` and write combined CSVs.
 
     Parameters
@@ -188,7 +328,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         engine_api.DEFAULT_PLAQUE_SIZE for Current and Sensitive, Standard for Published (Small when ``small`` is True). Published never
         runs Auto (it falls back to Standard); Precise ignores it.
     out_dir : str or None
-        Output directory. Defaults to ``<folder>/out_batch`` and is created.
+        Output directory. Defaults to ``<folder>/out_batch`` and is created. Checked for writing
+        before anything is measured (OutputFolderError).
     progress : callable(str) or None
         Optional status callback, invoked once per image.
     crops : bool
@@ -199,10 +340,14 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         Draw the legend key on every annotated image (the Batch tab's "Place key on figure").
         The stand-alone key (in the overlay's format, + PNG) and the legend text are written
         beside every annotated image either way (CT-R2 N8).
+    should_cancel : callable() -> bool or None
+        Asked before each image. True stops the run: ``cancelled`` is True, the returned tables
+        hold the plates measured so far, no per_plate.csv / all_plaques.csv is written and the
+        run stays marked incomplete.
 
     Returns
     -------
-    dict with keys: summary_df, all_df, out_dir, n_images, errors, plaque_size (the plaque size
+    dict with keys: summary_df, all_df, out_dir, n_images, errors, output_names, skipped, skipped_note, cancelled, plaque_size (the plaque size
     that ran; None for Precise).
     """
     # Imported here (not at module top) so importing this module stays cheap and
@@ -219,7 +364,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     if out_dir is None:
         out_dir = os.path.join(folder, "out_batch")
-    os.makedirs(out_dir, exist_ok=True)
+    check_output_folder(out_dir)
 
     # detect_single kwargs for the non-precise modes. Honour the caller's
     # ``watershed`` flag, and let an explicit small=True still apply in published
@@ -252,14 +397,40 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     images = find_images(folder)
     N = len(images)
+    skipped = skipped_files(folder)
+    names = output_names(images)
 
     plate_rows = []     # one dict per image -> per_plate.csv
     all_frames = []     # list of per-image plaque DataFrames -> all_plaques.csv
     errors = []         # list of {"image", "error"} for failures
     det_info = {}       # image -> dish provenance (CT-R1 detection D2-D4)
 
+    # ---- mark the folder "not finished" before anything is measured (L12 ROB-F9) ------- #
+    import uuid
+    import provenance
+    engine_label = provenance.engine_name(published=(mode == "published"),
+                                          sensitive=(mode == "sensitive"),
+                                          precise=(mode == "precise"))
+    settings = {"mode": mode, "plate_size_mm": plate_mm, "small": small_used,
+                "plaque_size": scale_used, "watershed": watershed_used, "crops": bool(crops),
+                "folder": folder, "key_on_figure": bool(key_on_figure)}
+    run_id = uuid.uuid4().hex[:12]
+    for leftover in COMBINED_FILES:
+        old = os.path.join(out_dir, leftover)
+        if os.path.exists(old):
+            os.replace(old, os.path.join(out_dir, "stale_" + leftover))
+    if not _write_run_record(out_dir, engine_label, settings, [],
+                             {"run_id": run_id, "complete": False}):
+        old = os.path.join(out_dir, "run_metadata.json")     # it must not speak for this run
+        if os.path.exists(old):
+            os.replace(old, os.path.join(out_dir, "stale_run_metadata.json"))
+
+    cancelled = False
     for i, path in enumerate(images, start=1):
-        name = os.path.splitext(os.path.basename(path))[0]
+        if should_cancel is not None and should_cancel():
+            cancelled = True
+            break
+        name = names[path]
         perimg = os.path.join(out_dir, name)
         try:
             # ---- detect -------------------------------------------------- #
@@ -290,7 +461,12 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
             # the data-green-<name>.csv mirroring the single-image GUI output.
             # CT-R2 N8 (the standing figure rule): every overlay ships its legend key + text,
             # one per overlay because the outline classes present differ from plate to plate
-            plaque_gui.save_results(plaques, orig_bgr, path, perimg, ppm,
+            # save_results names its files after the path's stem; it reads nothing from it
+            # here (write_provenance=False), so a clashing image is passed under its own name
+            save_as = path
+            if name != os.path.splitext(os.path.basename(path))[0]:
+                save_as = os.path.join(folder, name + os.path.splitext(path)[1])
+            plaque_gui.save_results(plaques, orig_bgr, save_as, perimg, ppm,
                                     lawn_gray, plate=plate, published=(mode == "published"),
                                     write_provenance=False,   # the batch writes its own below
                                     key=bool(key_on_figure), write_key=True,
@@ -412,44 +588,51 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         summary_df[col] = pd.array(summary_df[col].tolist(), dtype="Int64")
 
     if all_frames:
-        all_df = pd.concat(all_frames, ignore_index=True)
+        # pandas deprecates letting empty frames (a plate with no plaques) and all-empty
+        # columns (mm without a dish) take part in a concat; they are left out and the
+        # columns restored, which writes the same CSV (L12 ROB-F15)
+        full = [f.dropna(axis=1, how="all") for f in all_frames if len(f)]
+        all_df = (pd.concat(full, ignore_index=True).reindex(columns=all_frames[0].columns)
+                  if full else all_frames[0])
     else:
         # empty frame with the expected columns so downstream code never KeyErrors
         all_df = pd.DataFrame(columns=[
             "IMAGE", "INDEX", "AREA_PXL", "DIAMETER_PXL", "AREA_MM2",
             "DIAMETER_MM", "MEAN_GRAY", "TURBIDITY_REL", "CIRCULARITY", "OVERLAP", "SOURCE", "QC_FLAG"])
 
-    summary_df.to_csv(os.path.join(out_dir, "per_plate.csv"), index=False)
-    all_df.to_csv(os.path.join(out_dir, "all_plaques.csv"), index=False)
+    if not cancelled:               # part of a folder must not look like the folder's result
+        _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
+        _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
 
+    by_file = {os.path.basename(p): n for p, n in names.items()}
     # Provenance sibling: which engine, settings and toolkit version made these
-    # CSVs (PT-9). Purely additive -- no measurement column changes.
-    try:
-        import provenance
-        provenance.write_metadata(
-            out_dir, "app/batch_measure.py",
-            provenance.engine_name(published=(mode == "published"),
-                                   sensitive=(mode == "sensitive"),
-                                   precise=(mode == "precise")),
-            {"mode": mode, "plate_size_mm": plate_mm, "small": small_used,
-             "plaque_size": scale_used,
-             "watershed": watershed_used, "crops": bool(crops), "folder": folder,
-             "key_on_figure": bool(key_on_figure)},
-            [dict({"file": r.get("image"), "n_plaques": r.get("n_plaques"),
-                   "mm_per_px": r.get("mm_per_px"), "axis_ratio": r.get("axis_ratio"),
-                   "tilt_flag": r.get("tilt_flag"), "error": r.get("error")},
-                  **det_info.get(r.get("image"), {}))
-             for r in plate_rows],
-            {"n_failed": len(errors)})
-    except Exception as exc:
-        print("  (could not write run_metadata.json: %s)" % exc)
+    # CSVs (PT-9). Purely additive -- no measurement column changes. Written LAST: its
+    # ``complete`` field is the marker that the files above are this run's (L12 ROB-F9).
+    _write_run_record(
+        out_dir, engine_label, settings,
+        [dict({"file": r.get("image"), "output_name": by_file.get(r.get("image")),
+               "n_plaques": r.get("n_plaques"),
+               "mm_per_px": r.get("mm_per_px"), "axis_ratio": r.get("axis_ratio"),
+               "tilt_flag": r.get("tilt_flag"), "error": r.get("error")},
+              **det_info.get(r.get("image"), {}))
+         for r in plate_rows],
+        {"run_id": run_id, "complete": not cancelled, "cancelled": cancelled,
+         "n_failed": len(errors), "skipped_files": skipped})
+    for leftover in () if cancelled else COMBINED_FILES + ("run_metadata.json",):
+        stale = os.path.join(out_dir, "stale_" + leftover)
+        if os.path.exists(stale):
+            os.remove(stale)
 
     return {
         "summary_df": summary_df,
         "all_df": all_df,
         "out_dir": out_dir,
         "n_images": N,
+        "skipped": skipped,             # [{"file", "reason"}]: pictures not measured
+        "skipped_note": skipped_note(skipped),
+        "output_names": by_file,        # image file name -> its result folder / file name
         "errors": errors,
+        "cancelled": cancelled,         # stopped by should_cancel: the tables are partial
         "plaque_size": scale_used,      # what ran (None for Precise): the tab's no-plaque hint
     }
 
@@ -487,19 +670,28 @@ def main(argv=None):
         # an empty folder used to "succeed" with 0 images and two header-only CSVs
         print("No images found in %s (looked for %s). Nothing was written."
               % (args.folder, ", ".join(IMAGE_EXTS)))
+        note = skipped_note(skipped_files(args.folder))
+        if note:
+            print(note)
         return 1
 
-    res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
-                        out_dir=args.out, crops=args.crops, progress=lambda s: print(s))
+    try:
+        res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
+                            out_dir=args.out, crops=args.crops, progress=lambda s: print(s))
+    except OutputFolderError as exc:
+        print(exc, file=sys.stderr)
+        return 1
 
     # Print the per-plate summary as plain text.
     summary = res["summary_df"]
     print()
     print(summary.to_string(index=False))
     print()
+    if res["skipped_note"]:
+        print(res["skipped_note"])
     print("images: %d   errors: %d   out_dir: %s"
           % (res["n_images"], len(res["errors"]), res["out_dir"]))
-    return 0
+    return 1 if res["errors"] else 0          # L12 ROB-F15: a script must see a failure
 
 
 if __name__ == "__main__":
