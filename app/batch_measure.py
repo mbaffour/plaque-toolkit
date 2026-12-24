@@ -323,6 +323,19 @@ def _write_csv_atomic(df, path):
         os.replace(tmp, path)
 
 
+def _names_as_text(df, columns):
+    """A copy of ``df`` for writing to CSV: in ``columns`` (those that begin with a file name), a
+    cell a spreadsheet would run as a formula gets the leading apostrophe, by the helper
+    summary.csv uses (L12 V-security-3). The caller's table, and the files and folders on disk,
+    keep the real names."""
+    from summarize_plates import _safe_cell
+    out = df.copy()
+    for column in columns:
+        if column in out.columns:
+            out[column] = out[column].map(_safe_cell)
+    return out
+
+
 def _write_run_record(out_dir, engine, settings, images, extra):
     """run_metadata.json through provenance.write_metadata, replaced in one step: it writes into a
     staging folder that holds a copy of the current record (so earlier runs stay listed)."""
@@ -970,8 +983,10 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
             "DIAMETER_MM", "MEAN_GRAY", "TURBIDITY_REL", "CIRCULARITY", "OVERLAP", "SOURCE", "QC_FLAG"])
 
     if not cancelled:               # part of a folder must not look like the folder's result
-        _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
-        _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
+        _write_csv_atomic(_names_as_text(summary_df, ("image", "error")),
+                          os.path.join(out_dir, "per_plate.csv"))
+        _write_csv_atomic(_names_as_text(all_df, ("IMAGE",)),
+                          os.path.join(out_dir, "all_plaques.csv"))
 
     all_df.attrs["keys"] = keys     # travels with the table the Batch tab keeps (batch_key)
 

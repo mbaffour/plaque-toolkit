@@ -367,3 +367,24 @@ def test_a_record_cannot_send_the_clean_up_outside_the_output_folder(tmp_path):
         "tool": "app/batch_measure.py", "images": [{"file": "q.tif", "output_name": ".."},
                                                     {"file": "q.tif", "output_name": "../in"}]}))
     assert batch_measure._previous_plates(str(out)) == []
+
+
+# =========================================================================== V-security-3: names
+@pytest.mark.parametrize("workers", [1, 3])
+def test_a_formula_like_file_name_is_written_as_text_in_the_combined_tables(tmp_path, workers):
+    import pandas as pd
+    stems = ["=1+1", "+phage", "-T4", "@x", "\tt", "plain"]
+    folder, out = _folder(tmp_path, *[s + ".tif" for s in stems]), str(tmp_path / "o")
+    open(os.path.join(folder, "=bad.png"), "w").write("x")
+    res = batch_measure.batch_measure(folder, out_dir=out, workers=workers)
+    images = list(res["summary_df"]["image"])
+    assert sorted(images) == sorted([s + ".tif" for s in stems] + ["=bad.png"])   # real names
+    safe = [i if i == "plain.tif" else "'" + i for i in images]
+    per_plate = pd.read_csv(os.path.join(out, "per_plate.csv"))
+    assert list(per_plate["image"]) == safe
+    bad = per_plate[per_plate["image"] == "'=bad.png"]["error"].iloc[0]
+    assert bad.startswith("'=bad.png: not a readable image")
+    plaques = pd.read_csv(os.path.join(out, "all_plaques.csv"))
+    assert set(plaques["IMAGE"]) == {s for s in safe if s != "'=bad.png"}
+    assert set(res["all_df"]["IMAGE"]) == {s + ".tif" for s in stems}
+    assert os.path.isfile(os.path.join(out, "=1+1", "data-green-=1+1.csv"))
