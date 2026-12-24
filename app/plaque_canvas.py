@@ -144,7 +144,7 @@ class _Toolbar(QWidget):
             self._full_widths = [flow.itemAt(i).sizeHint().width() for i in range(flow.count())]
         rows, x = 1, 0
         for w in self._full_widths:
-            if x and x + w > self.width():
+            if x and x + w >= self.width():             # (as FlowLayout breaks its rows)
                 rows, x = rows + 1, 0
             x += w + flow._hspace
         self._set_small(rows > 2)

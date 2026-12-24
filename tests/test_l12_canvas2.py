@@ -255,6 +255,19 @@ def test_u4_the_toolbar_has_two_rows_and_every_action(tab, window, qtbot, themed
     assert ed._btns["select"].text() == "Select / pan" and _rows(ed) == 2
 
 
+def test_u4_no_width_from_a_small_window_up_needs_a_third_row(tab, qtbot, themed):
+    ed = plaque_canvas.PlaqueCanvas(dict(tab.det), tab.image_path, tab.editor.out_dir)
+    qtbot.addWidget(ed)
+    ed.show()
+    seen = set()
+    for w in range(509, 760):
+        ed.resize(w, 600)
+        QApplication.sendPostedEvents()
+        assert _rows(ed) <= 2, w
+        seen.add(ed._btns["select"].text())
+    assert seen == {"Select", "Select / pan"}
+
+
 MORE = ["Labels on the plaques", "Scale bar length", "Scale bar colour…", "Select all plaques", "Deselect all"]
 
 
