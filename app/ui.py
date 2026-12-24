@@ -488,6 +488,7 @@ class MeasureTab(QWidget):
         self._save_error = None
         self._save_exc = None      # the exception itself, for the sentence about it (V-desktop-3)
         self._out_dirs = {}        # {photo folder: where its results go}, when not its "out" folder
+        self._small_head, self._small_n = "", None
         self._small_msg = ""       # what the background Small pass says about this plate (ACC-3)
         self._small_job = None     # the ProcessJob counting it, while it runs
         self._small_done = False   # this result has had its answer
@@ -849,7 +850,10 @@ class MeasureTab(QWidget):
             unit = "mm" if "(mm)" in self._metric_caps["median"].text() else "px"
             res = "%s plaques · median %s %s" % (self._metrics["count"].text(),
                                                  self._metrics["median"].text(), unit)
-            if self.flag_label.text():
+            if self._small_msg:                  # beside the count: the end of the line may be cut
+                res = res.replace(" plaques ", " plaques (Small finds %s) ⚠ " % self._small_n, 1)
+                flag = self.flag_label.text()
+            elif self.flag_label.text():
                 res += " ⚠"
                 flag = self.flag_label.text()
             parts.insert(0, res)
@@ -969,11 +973,17 @@ class MeasureTab(QWidget):
         self.flag_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         for w in (self.flag_head, self.flag_label):
             w.setTextFormat(Qt.PlainText)
+        # V-desktop-5: the small-plaque check's line is information, but the one that changes what
+        # the user should do: never only behind "more"
+        self.flag_small = QLabel(""); self.flag_small.setObjectName("FlagLine")
+        self.flag_small.setProperty("level", "action")
+        self.flag_small.setTextFormat(Qt.PlainText); self.flag_small.setWordWrap(True)
         self._flag_notes = []
         row = QHBoxLayout(); row.setSpacing(8)
         row.addWidget(self.flag_head, 1); row.addWidget(self.flag_more, 0, Qt.AlignTop)
         grid.addLayout(row, 2, 0, 1, 4)
-        grid.addWidget(self.flag_label, 3, 0, 1, 4)
+        grid.addWidget(self.flag_small, 3, 0, 1, 4)
+        grid.addWidget(self.flag_label, 4, 0, 1, 4)
         self._set_flags([])
         return card
 
@@ -994,14 +1004,20 @@ class MeasureTab(QWidget):
             self.flag_head.style().unpolish(self.flag_head); self.flag_head.style().polish(self.flag_head)
         self.flag_head.setText(head)
         self.flag_head.setToolTip(messages.plain(self.flag_label.text()))
+        said = any(text == self._small_msg for _r, text, _h in self._flag_notes[1:])
+        self.flag_small.setText(self._small_head if said else "")
+        self.flag_small.setToolTip(messages.plain(self._small_msg) if said else "")
         self._show_flag_details()
 
     def _show_flag_details(self):
         n, on = len(self._flag_notes), self.flag_more.isChecked()
+        own = bool(self.flag_small.text())                           # it has a line of its own
         hidden = self.flag_label.text() != self.flag_head.text()     # something is not shown yet
         self.flag_head.setVisible(n > 0)
         self.flag_more.setVisible(hidden)
-        self.flag_more.setText("Less ▴" if on else "%d more ▾" % (n - 1) if n > 1 else "Details ▾")
+        self.flag_small.setVisible(own and not on)                   # (it is in the details too)
+        self.flag_more.setText("Less ▴" if on else "%d more ▾" % (n - 1 - own) if n - own > 1 else
+                               "Details ▾")
         self.flag_more.setToolTip("Show or hide every message about this plate, in full.")
         self.flag_label.setVisible(hidden and on)
         QTimer.singleShot(0, self._sync_min_height)
@@ -1450,7 +1466,9 @@ class MeasureTab(QWidget):
         self._small_msg = plaque_qc.small_check_sentence(n, n_small,
                                                          published=bool(self.det.get("published")))
         if self._small_msg:
-            self._small_head = "The Small pass finds %d plaques, Standard found %d." % (n_small, n)
+            import re                                # the sentence without its aside in brackets
+            self._small_head = re.sub(r"\s*\([^()]*\)", "", self._small_msg)
+            self._small_n = n_small
             self.refresh_table()
 
     def on_detected(self, det):

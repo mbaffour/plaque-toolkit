@@ -417,3 +417,42 @@ def test_v3_legend_keys_that_cannot_be_written(window, qtbot, dialogs, tmp_path,
     box = _error_box(tab)
     assert box.text().startswith("Could not save the legend keys in the folder “keys”: the app may not write there")
     assert "Errno" not in box.text() and "Errno 13" in box.detailedText()
+
+
+# =========================================================================== V-desktop-5
+LINE = ("Standard found 16; the Small pass finds 42. If this plate has small plaques, choose Small or "
+        "Auto and detect again.")
+
+
+def test_v5_what_the_small_check_found_is_seen_without_a_click(themed, window, qtbot, dialogs, small_pass):
+    """The bundled sample: another message leads, and the check's line was behind "1 more"."""
+    small_pass.open_gate()
+    tab = _open(window, qtbot, dialogs, os.path.join(ROOT, "app", "resources", "sample.tif"), scale="standard")
+    alone, more = tab.flag_head.text(), tab.flag_more.text()
+    assert alone and not tab.flag_small.isVisible()
+    qtbot.waitUntil(lambda: tab._small_done, timeout=TIMEOUT)
+    assert tab.flag_head.text() == alone and tab.flag_more.text() == more       # they stay as they were
+    assert tab.flag_small.isVisible() and tab.flag_small.text() == LINE
+    assert tab.flag_small.height() >= tab.flag_small.heightForWidth(tab.flag_small.width())    # not cut
+    tab.flag_more.click()                                      # the details have the full sentence, once
+    assert "more is not always better" in tab.flag_label.text() and not tab.flag_small.isVisible()
+    tab.flag_more.click()
+    assert tab.flag_small.isVisible()
+    # a small window folds the results column away: its one line has the number
+    tab._set_results_collapsed(True)
+    assert tab._params_summary_full.startswith("16 plaques (Small finds 42) ⚠ · median")
+    tab._set_results_collapsed(False)
+    # the next result starts without it
+    small_pass.n = 16
+    tab.redetect_btn.click()
+    qtbot.waitUntil(lambda: not tab.busy and tab._small_done, timeout=TIMEOUT)
+    assert not tab.flag_small.isVisible() and "Small pass" not in tab.flag_label.text()
+
+
+def test_v5_as_the_only_message_it_is_the_flag_line(window, qtbot, dialogs, neutral_plate_tif):
+    tab = _open(window, qtbot, dialogs, neutral_plate_tif, scale="standard")
+    import plaque_qc
+    tab._small_msg, tab._small_head, tab._small_n = plaque_qc.small_check_sentence(16, 42), LINE, 42
+    tab._set_flags([(tab._INFO, tab._small_msg, tab._small_head)])
+    assert tab.flag_head.text() == LINE and tab.flag_head.isVisible() and not tab.flag_small.isVisible()
+    assert tab.flag_more.text() == "Details ▾"

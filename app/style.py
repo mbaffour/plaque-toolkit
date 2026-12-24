@@ -366,6 +366,9 @@ QLabel#FlagLine {{
 QLabel#FlagLine[level="info"] {{
     color: {c['text_muted']};
 }}
+QLabel#FlagLine[level="action"] {{
+    color: {c['text']};
+}}
 QLabel#FlagDetails {{
     color: {c['text']};
     font-size: 12px;
