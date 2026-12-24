@@ -16,6 +16,7 @@ The maths + figures are the SAME validated engine as the standalone Plaque Stats
 (`plaque_stats/plaque_stats.py`), reused here directly, so results are identical. The ZIP export
 hands the engine the SAME in-memory table and the SAME options as the screen (CT-R1 F1/F2/F14).
 """
+import contextlib
 import csv
 import io
 import json
@@ -249,6 +250,62 @@ def _plate_split_col(df):
     return None, None
 
 
+def _lower_col(df, *names):
+    """The first column of `df` called one of `names`, whatever its case, or None."""
+    for want in names:
+        for c in df.columns:
+            if str(c).strip().lower() == want:
+                return c
+    return None
+
+
+def _sample_cols(df):
+    """(sample column, 2nd-factor column or None) of a COMBINED table: a 'group' / 'sample' column
+    that, with 'subgroup' when there is one, names several samples. (None, None) otherwise.
+    L12 UXA-1: such a file used to be pooled into one sample, one plate per replicate id."""
+    sub = _lower_col(df, "subgroup")
+    for want in ("group", "sample"):
+        col = _lower_col(df, want)
+        if col is None:
+            continue
+        g = df[col].astype(str).str.strip()
+        sg = df[sub].astype(str).str.strip() if sub is not None else [""] * len(df)
+        if len({(a, b) for a, b in zip(g, sg) if a}) > 1:
+            return col, sub
+    return None, None
+
+
+def _widen_long(df):
+    """The tab's "Long" export (metric / value columns) as diameter_mm / area_mm2 columns, so a
+    combined long file splits like the wide one and the two metrics are never read as one."""
+    met, val = _lower_col(df, "metric"), _lower_col(df, "value")
+    if met is None or val is None or _diam_col(df) is not None or _area_col(df) is not None:
+        return df
+    m = df[met].astype(str).str.strip().str.lower()
+    is_d = m.map(lambda x: "diam" in x and not _NOT_MM_RE.search(x))
+    is_a = m.map(lambda x: "area" in x and not _NOT_MM_RE.search(x))
+    if not (is_d.any() or is_a.any()):
+        return df
+    out = df.assign(diameter_mm=df[val].where(is_d, ""), area_mm2=df[val].where(is_a, ""))
+    out.attrs.update(df.attrs)
+    return out
+
+
+def _combined_said(name, parts):
+    """'3 samples x 3 plates from example_data_wide.csv' (the totals when the plates per sample
+    differ). `parts` are the parts of one combined file."""
+    per = {}
+    for p in parts:
+        k = (p["group"], p["subgroup"])
+        per[k] = per.get(k, 0) + (0 if p.get("no_plate") else 1)
+    n, counts = len(per), list(per.values())
+    s = "sample" if n == 1 else "samples"
+    if len(set(counts)) == 1:
+        return "%d %s x %d %s from %s" % (n, s, counts[0], "plate" if counts[0] == 1 else "plates", name)
+    each = ", ".join("%s: %d" % (" · ".join(x for x in k if x), v) for k, v in per.items())
+    return "%d %s, %d plates from %s (%s)" % (n, s, sum(counts), name, each)
+
+
 def _diam_col(df):
     """The diameter-in-millimetres column of a per-plaque table (case-insensitive), or None."""
     for c in df.columns:
@@ -452,12 +509,30 @@ class _MsgLabel(QLabel):
         self.setVisible(bool(text))
 
 
+# L12 UXA-7: what the empty tab says a CSV needs, one column per line
+CSV_COLUMNS = (
+    ("diameter_mm", "one row per plaque: its diameter in millimetres (required)"),
+    ("group", "or 'sample': the sample's name; several names in one file make several samples"),
+    ("replicate", "the plate the plaque is on (plate1, plate2, …); each plate is one replicate"),
+)
+
+
+def _example_csv():
+    """The shipped example study's path, or None (the packaged app carries the engine but not this
+    file; the engine writes the same bytes with make_example -- see StudyTab._try_example)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(root, "plaque_stats", "example_data_wide.csv")
+    return path if os.path.exists(path) else None
+
+
 class _SampleDialog(QDialog):
     """Create / edit a sample: a name (the group / x-axis category) + an optional 2nd factor."""
-    def __init__(self, parent, name="", subgroup=""):
+    def __init__(self, parent, name="", subgroup="", why=""):
         super().__init__(parent)
         self.setWindowTitle("Sample")
         lay = QVBoxLayout(self)
+        if why:                                                  # L12 UXA-7
+            said = QLabel(why); said.setWordWrap(True); lay.addWidget(said)
         form = QGridLayout()
         self.name_in = QLineEdit(name); self.name_in.setPlaceholderText("e.g. WT")
         self.sub_in = QLineEdit(subgroup); self.sub_in.setPlaceholderText("optional, e.g. LE392")
@@ -527,11 +602,13 @@ class _AssignDialog(QDialog):
             cb = QComboBox(); cb.setEditable(True)
             for g in groups:
                 cb.addItem(g)
-            cb.setCurrentText(_sample_guess(os.path.splitext(p["label"])[0] if p.get("label") else p["stem"]))
+            # L12 UXA-1: a combined file names its own samples, 2nd factors and plates
+            cb.setCurrentText(p.get("group") or _sample_guess(
+                os.path.splitext(p["label"])[0] if p.get("label") else p["stem"]))
             cb.setMinimumWidth(140)
             self.table.setCellWidget(i, 2, cb)
-            self.table.setItem(i, 3, QTableWidgetItem(""))
-            rep = QTableWidgetItem("")
+            self.table.setItem(i, 3, QTableWidgetItem(p.get("subgroup", "")))
+            rep = QTableWidgetItem(p.get("replicate") or "")
             rep.setToolTip("File: %s — leave blank for plate1, plate2, … (the file name is kept as the "
                            "plate's source)." % p["stem"])
             self.table.setItem(i, 4, rep)
@@ -674,6 +751,7 @@ class StudyTab(QWidget):
         self.tree.setRootIsDecorated(True)
         self.tree.itemSelectionChanged.connect(self._on_tree_selection)
         v.addWidget(self.tree)
+        v.addWidget(self._build_empty_panel())
 
         self.count_lbl = QLabel("No samples yet — click “New sample”, then add its plates.")
         self.count_lbl.setObjectName("Placeholder")
@@ -684,6 +762,38 @@ class StudyTab(QWidget):
         v.addWidget(self.count_lbl)
         v.addWidget(_flow([self.clear_btn, self.save_study_btn, self.load_study_btn]))
         return card
+
+    def _build_empty_panel(self):
+        """L12 UXA-7: shown in place of the sample tree while there is no sample."""
+        box = QFrame(); box.setObjectName("SummaryCard")
+        v = QVBoxLayout(box); v.setContentsMargins(16, 12, 16, 12); v.setSpacing(6)
+        head = QLabel("Start from a table of plaques (one CSV can hold every sample):")
+        head.setWordWrap(True); v.addWidget(head)
+        self.columns_lbls = []
+        for col, what in CSV_COLUMNS:
+            lab = QLabel("<b>%s</b> — %s" % (col, what)); lab.setTextFormat(Qt.RichText)
+            lab.setWordWrap(True); lab.setObjectName("Placeholder")
+            self.columns_lbls.append(lab); v.addWidget(lab)
+        self.open_csv_btn = QPushButton("Open a CSV"); self.open_csv_btn.setObjectName("Primary")
+        self._bind(self.open_csv_btn, self._add_csvs)
+        self.example_btn = QPushButton("Try the example")
+        self.example_btn.setToolTip("Load the example study that comes with the tool (made-up numbers: "
+                                    "3 phages, 3 plates each).")
+        self._bind(self.example_btn, self._try_example)
+        self.example_btn.setVisible(bool(_example_csv()) or self._stats_ok)
+        v.addWidget(_flow([self.open_csv_btn, self.example_btn]))
+        self.empty_panel = box
+        return box
+
+    def _try_example(self):
+        path = _example_csv()
+        with tempfile.TemporaryDirectory(prefix="plaque_example_") as tmp:
+            if path is None:
+                _engine().make_example(tmp)
+                path = os.path.join(tmp, "example_data_wide.csv")
+            self._load_frame(_read_text_table(path), "example_data_wide.csv")
+        self._status("Loaded the example study (made-up numbers): %d samples, %d plates. Now click "
+                     "Analyze." % (len(self._samples), len(self._plates)), 12000)
 
     # ================================================================ ANALYZE
     def _build_analyse_card(self):
@@ -741,7 +851,7 @@ class StudyTab(QWidget):
                                   "sample that needs (80 % power).")
         self.detect_in.editingFinished.connect(self._reanalyse_if_ready)
         self.analyse_btn = QPushButton("  Analyze  "); self.analyse_btn.setObjectName("Primary")
-        self._bind(self.analyse_btn, self._analyse)
+        self._bind(self.analyse_btn, self._analyse_clicked)
         # CT-R2 F16: the row wraps in a narrow window (the Analyze button used to be off screen)
         v.addWidget(_flow([_pair(QLabel("Metric:"), self.metric_sel), _pair(self.ctrl_cap, self.control_sel),
                            _pair(QLabel("Test:"), self.param_sel), _pair(self.var_cap, self.var_sel),
@@ -769,6 +879,12 @@ class StudyTab(QWidget):
             val = QLabel("—"); val.setStyleSheet("font-size:17px;font-weight:700;")
             grid.addWidget(cap, 0, col); grid.addWidget(val, 1, col)
             self._chips[key] = val
+        # L12 UXA-14: the engine's note on unequal spread stands with the numbers it qualifies
+        # (it was only the last paragraph of the Report)
+        self.caution_lbl = _MsgLabel(""); self.caution_lbl.setWordWrap(True)
+        self.caution_lbl.setVisible(False)
+        self.caution_lbl.setStyleSheet("color:%s;font-weight:600" % style.LIGHT["warn"])
+        grid.addWidget(self.caution_lbl, 2, 0, 1, len(self._chips))
         v.addWidget(self.stat_card)
 
         # results sub-tabs: Plot / Summary / Comparisons / Report
@@ -824,7 +940,9 @@ class StudyTab(QWidget):
 
     def _build_plot_tab(self):
         w = QWidget(); outer = QVBoxLayout(w); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(6)
-        outer.addWidget(self._build_customize_panel())
+        # L12 UXA-3: the figure comes first and its options sit under it (they used to push the
+        # figure below the window)
+        options = self._build_customize_panel()
         # CT-R1 F24: no second scroll area. The figure area is as tall as the canvas, so the tab's
         # own scroll bar scrolls the figure (it used to sit squeezed in a 365 px inner scroll box).
         self.fig_holder = QWidget()
@@ -840,6 +958,7 @@ class StudyTab(QWidget):
         self.fig_caption.setObjectName("Placeholder")
         self.fig_caption.setTextInteractionFlags(Qt.TextSelectableByMouse)
         outer.addWidget(self.fig_caption)
+        outer.addWidget(options)
         return w
 
     def _build_customize_panel(self):
@@ -1134,27 +1253,79 @@ class StudyTab(QWidget):
 
     def _add_csvs(self):
         idx = self._target_sample_index()
-        if idx is None:
-            self._warn("Create or select a sample first, then add CSV(s) to it."); return
+        target = None if idx is None else self._samples[idx]
         paths, _ = QFileDialog.getOpenFileNames(self, "Add per-plaque CSV(s) as replicate plates", "",
                                                 "CSV files (*.csv *.tsv *.txt);;All files (*.*)")
         if not paths:
             return
-        problems, notes, no_qc, added = [], [], [], []
+        problems, notes, no_qc, plain, combined = [], [], [], [], []
         for p in paths:
-            parts = self._parse_csv(p, problems, notes, no_qc)
-            for part in parts or []:
-                # CT-R1 F17: plate ids are plate1..n within the sample; the file name is the source
-                self._add_plate(idx, part["diam"], part["area"], source=part["source"],
-                                left_out=part["left_out"])
-                added.append(part)
-        if added:
-            self._refresh_tree(); self._select_sample(idx)
-            msg = "Added %d replicate plate(s)%s." % (len(added), _left_out_text(p["left_out"] for p in added))
+            parts = self._parse_csv(p, problems, notes, no_qc) or []
+            if parts and "group" in parts[0]:            # L12 UXA-1: the file names its samples
+                combined.append((os.path.basename(p), parts))
+            else:
+                plain.extend(parts)
+        if plain and target is None:                     # L12 UXA-7: offer to create it
+            target = self._offer_sample(plain)
+            if target is None:
+                problems.append("Not added: %s. Create or select a sample first, then add CSV(s) "
+                                "to it." % ", ".join(dict.fromkeys(os.path.basename(p["path"])
+                                                                   for p in plain)))
+                plain = []
+        added, said, first = [], [], None
+        for name, parts in combined:
+            for part in parts:
+                si = self._sample_index(part["group"], part["subgroup"])
+                first = si if first is None else first
+                if not part.get("no_plate"):
+                    self._add_plate(si, part["diam"], part["area"], rep=part["replicate"] or None,
+                                    source=part["source"], left_out=part["left_out"])
+                    added.append(part)
+            said.append(_combined_said(name, parts))
+        for part in plain:
+            # CT-R1 F17: plate ids are plate1..n within the sample; the file name is the source
+            si = next(i for i, s in enumerate(self._samples) if s is target)
+            self._add_plate(si, part["diam"], part["area"], source=part["source"],
+                            left_out=part["left_out"])
+            added.append(part)
+        if added or said:
+            self._refresh_tree()
+            if plain:
+                first = next(i for i, s in enumerate(self._samples) if s is target)
+            self._select_sample(first)
+            left = _left_out_text(p["left_out"] for p in added)
+            if said:
+                msg = "Added %s%s." % ("; ".join(said), left)
+                if plain:
+                    msg += " Added %d replicate plate(s) to '%s'." % (len(plain), target["group"])
+                elif target is not None and not self._plates_of(target):
+                    msg += " Nothing was added to '%s': the file names its own samples." % target["group"]
+            else:
+                msg = "Added %d replicate plate(s)%s." % (len(added), left)
             extra = " ".join(notes + ([_no_qc_note(no_qc)] if no_qc else []))
             self._status(msg + ((" " + extra) if extra else ""), 12000)
         if problems:
             self._warn(" ".join(problems))
+
+    def _offer_sample(self, parts):
+        """No sample is selected: ask for the new sample's name. None when cancelled."""
+        stem = os.path.splitext(os.path.basename(parts[0]["path"]))[0]
+        dlg = _SampleDialog(self, _sample_guess(stem), why="No sample is selected. Name the sample "
+                            "that these %d plate(s) belong to, or Cancel." % len(parts))
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        name, sub = dlg.values()
+        if not name:
+            return None
+        return self._samples[self._sample_index(name, sub)]
+
+    def _sample_index(self, group, subgroup=""):
+        """The index of sample (group, subgroup), created at the end when it is new."""
+        for i, s in enumerate(self._samples):
+            if s["group"] == group and s.get("subgroup", "") == subgroup:
+                return i
+        self._samples.append({"group": group, "subgroup": subgroup})
+        return len(self._samples) - 1
 
     def _parse_csv(self, path, problems=None, notes=None, no_qc=None):
         """Read a per-plaque CSV → a list of plates [{diam, area, left_out, source, stem, n}], or
@@ -1165,7 +1336,10 @@ class StudyTab(QWidget):
         CT-R2 F3: a table whose IMAGE / plate / replicate column holds several values is one
         plate per value (never pooled), said in `notes`. CT-R2 F1: a file without a QC_FLAG column
         is named in `no_qc`. CT-R2 F8: a plate whose plaques are ALL flagged asks the one
-        'plate without sizes' question."""
+        'plate without sizes' question.
+        L12 UXA-1: a COMBINED table (a group / sample column naming several samples) is one plate
+        per (sample, 2nd factor, plate), as Load study reads it; those parts also carry "group",
+        "subgroup" and "replicate"."""
         name = os.path.basename(path)
 
         def fail(msg):
@@ -1179,6 +1353,9 @@ class StudyTab(QWidget):
             df = _read_text_table(path)
         except (ValueError, OSError) as e:
             return fail("%s Skipped." % str(e).rstrip())          # CT-R2 F20: no '. —'
+        scol, subcol = _sample_cols(df)
+        if scol is not None:
+            df = _widen_long(df)
         keep, flags = _size_mask(df)                   # CT-R1 detection D10a
         if flags is None and no_qc is not None and len(df):
             no_qc.append(name)
@@ -1214,21 +1391,52 @@ class StudyTab(QWidget):
             a, abad = _numbers(kept[ac])
             if abad:
                 a = None
-        pcol, word = _plate_split_col(df)
-        if pcol is None:
-            keys, labels = [None], [None]
-        else:
-            labels = list(dict.fromkeys(v for v in df[pcol].astype(str).str.strip() if v))
-            keys = labels
         stem = os.path.splitext(name)[0]
+        # one entry per plate to make: (which rows, plate label, its (group, subgroup, replicate))
+        pcol, word, plates = None, "plate", []
+        is_study = scol is not None and _lower_col(df, "left_out_plaques") is not None
+        if scol is None:
+            pcol, word = _plate_split_col(df)
+            if pcol is None:
+                plates.append(([True] * len(df), None, None))
+            else:
+                col = df[pcol].astype(str).str.strip()
+                for key in dict.fromkeys(v for v in col if v):
+                    plates.append((list(col == key), key, None))
+        else:
+            gcol = df[scol].astype(str).str.strip()
+            sgcol = df[subcol].astype(str).str.strip() if subcol else [""] * len(df)
+            # EVERY plate column takes part, so two images of one replicate id are never pooled
+            pcols = [c for c in (_lower_col(df, w) for w in _PLATE_COLS) if c is not None]
+            rcol = _lower_col(df, "replicate", "rep")
+            cells = [df[c].astype(str).str.strip().tolist() for c in pcols]
+            keys = [(g, sg) + tuple(c[i] for c in cells)
+                    for i, (g, sg) in enumerate(zip(gcol, sgcol))]
+            for key in dict.fromkeys(k for k in keys if k[0]):
+                rid = key[2 + pcols.index(rcol)] if rcol is not None else ""
+                label = " · ".join(x for x in key if x)
+                plates.append(([k == key for k in keys], label, (key[0], key[1], rid)))
+            unnamed = sum(1 for g, blank in zip(gcol, no_mm) if not g and not blank)
+            if unnamed and notes is not None:
+                notes.append("%d row(s) of %s have no %s name and were left out."
+                             % (unnamed, name, str(scol).lower()))
+            if not pcols and notes is not None:
+                notes.append("%s has no plate (replicate) column: each sample was added as ONE plate."
+                             % name)
         parts = []
-        for key in keys:
-            rows = [True] * len(df) if key is None else list(df[pcol].astype(str).str.strip() == key)
-            if any(rows) and all(b for b, r in zip(no_mm, rows) if r):          # CT-R3 F1
+        for rows, label, who in plates:
+            extra = {}
+            if who is not None:
+                extra = {"group": who[0], "subgroup": who[1], "replicate": who[2]}
+            blank = all(b for b, r in zip(no_mm, rows) if r)
+            # the tab's own Save study file keeps a sample without plates, and a plate without
+            # plaques, as a row with blank sizes: read back as Load study reads it
+            placeholder = is_study and blank and sum(rows) == 1
+            if any(rows) and blank and not placeholder:          # CT-R3 F1
                 fail("%s: no millimetre sizes in this %s (it was measured without a scale). Set "
                      "the dish or use the Ruler on the Measure tab and save it again. Skipped."
-                     % (name if key is None else "%s · %s" % (name, key),
-                        "file" if key is None else word))
+                     % (name if label is None else "%s · %s" % (name, label),
+                        "file" if label is None else word))
                 continue
             sel = [r and k for r, k in zip(rows, keep)]
             sel_kept = pd.Series(sel, index=df.index)[pd.Series(keep, index=df.index, dtype=bool)]
@@ -1237,19 +1445,32 @@ class StudyTab(QWidget):
             g_flags = None if flags is None else [f for f, r in zip(flags, rows) if r]
             g_keep = [k for k, r in zip(keep, rows) if r]
             part = {"diam": diam, "area": area, "left_out": _left_out_account(g_flags, g_keep),
-                    "source": name if key is None else "%s · %s" % (name, key),
-                    "stem": stem if key is None else "%s · %s" % (stem, key),
-                    "path": path, "label": key}
+                    "source": name if label is None else "%s · %s" % (name, label),
+                    "stem": stem if label is None else "%s · %s" % (stem, label),
+                    "path": path, "label": label}
+            part.update(extra)
             part["n"] = len(diam)
-            if not diam and not self._ask_unsized(part["source"], part):
+            if is_study:
+                first = df[pd.Series(rows, index=df.index)].iloc[0]
+                lo = str(first[_lower_col(df, "left_out_plaques")]).strip()
+                if lo.replace(".", "", 1).isdigit():
+                    why = _lower_col(df, "left_out_why")
+                    part["left_out"] = {"n": int(float(lo)), "counts": {},
+                                        "why": str(first[why]).strip() if why else ""}
+                src = _lower_col(df, "source")
+                if src is not None and str(first[src]).strip():
+                    part["source"] = str(first[src]).strip()
+                rcol_ = _lower_col(df, "replicate")
+                part["no_plate"] = bool(placeholder and rcol_ and not str(first[rcol_]).strip())
+            elif not diam and not self._ask_unsized(part["source"], part):
                 fail("%s skipped: %s." % (part["source"], "no sizeable plaques" if part["left_out"]["n"]
                                           else "it has no plaques"))
                 continue
             parts.append(part)
         if pcol is not None and notes is not None:
             notes.append("%s holds %d %ss: added as %d plate(s)%s." % (
-                name, len(keys), word, len(parts),
-                "" if len(parts) == len(keys) else " (%d skipped)" % (len(keys) - len(parts))))
+                name, len(plates), word, len(parts),
+                "" if len(parts) == len(plates) else " (%d skipped)" % (len(plates) - len(parts))))
         return parts or None
 
     def _import_assign(self):
@@ -1265,9 +1486,16 @@ class StudyTab(QWidget):
             self._warn(" ".join(problems))
         if not parsed:
             return
+        empty = [p for p in parsed if p.get("no_plate")]     # L12 UXA-1: a saved study's
+        parsed = [p for p in parsed if not p.get("no_plate")]  # samples that hold no plate
         dlg = _AssignDialog(self, parsed, self._samples)
         if dlg.exec() != QDialog.Accepted:
             return
+        for p in empty:
+            self._sample_index(p["group"], p["subgroup"])
+        for name in dict.fromkeys(os.path.basename(p["path"]) for p in parsed if "group" in p):
+            notes.insert(0, _combined_said(name, [p for p in parsed + empty if "group" in p
+                                                 and os.path.basename(p["path"]) == name]) + ".")
         # CT-R2 F9: the left-out counts travel in each row; only the rows imported are counted
         self._apply_assignments(dlg.rows(), notes=notes, no_qc=no_qc)
 
@@ -1281,10 +1509,7 @@ class StudyTab(QWidget):
             if not g:
                 continue
             sub = (r.get("subgroup") or "").strip()
-            si = next((i for i, s in enumerate(self._samples)
-                       if s["group"] == g and s.get("subgroup", "") == sub), None)
-            if si is None:
-                self._samples.append({"group": g, "subgroup": sub}); si = len(self._samples) - 1
+            si = self._sample_index(g, sub)
             self._add_plate(si, r["diam"], r.get("area") or [],
                             rep=(r.get("replicate") or "").strip() or None, source=r.get("source", ""),
                             left_out=r.get("left_out"))
@@ -1379,6 +1604,9 @@ class StudyTab(QWidget):
             top.setExpanded(True)
         self.tree.blockSignals(False)
         n = len(self._samples)
+        self.empty_panel.setVisible(n == 0)                  # L12 UXA-7
+        self.tree.setVisible(n > 0)
+        self.count_lbl.setVisible(n > 0)
         if n == 0:
             self.count_lbl.setText("No samples yet — click “New sample”, then add its plates.")
         else:
@@ -1810,7 +2038,47 @@ class StudyTab(QWidget):
             self.annot_sel.setCurrentIndex(self.annot_sel.findData("auto"))
             self.annot_sel.blockSignals(False)
 
+    @contextlib.contextmanager
+    def _busy(self, message):
+        """L12 UXA-10: a wait cursor and a status message while the window cannot respond."""
+        from PySide6.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._status(message, 0)
+            bar = getattr(self.window(), "statusBar", None)
+            if bar is not None:
+                bar().repaint()                    # painted now: the event loop is about to block
+            yield
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _analyse_clicked(self):
+        """The Analyze button: analyse, then bring the result into view (L12 UXA-3). A control
+        that re-runs the analysis does not move the page."""
+        self._analyse()
+        if self._last is not None and not self.err.text():
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(60, self, self._show_result)    # after the layout has its new sizes
+
+    def _show_result(self):
+        """Scroll so the chips and the whole figure show; in a window too low for both, the figure."""
+        sa = self._scroll_area()
+        if sa is None or self._fig_container is None:
+            return
+        from PySide6.QtCore import QPoint
+
+        def top(widget):
+            return widget.mapTo(self, QPoint(0, 0)).y()
+        chips = top(self.warn_lbl if not self.warn_lbl.isHidden() else self.stat_card) - 4
+        bottom = top(self._fig_container) + self._fig_container.height() + 4
+        y = max(chips, min(bottom - sa.viewport().height(), top(self.fig_holder)))
+        sa.verticalScrollBar().setValue(int(y))
+
     def _analyse(self):
+        with self._busy("Analyzing… please wait."):
+            self._analyse_now()
+
+    def _analyse_now(self):
         self._clear_err()
         if len(self._plates) < 2:
             self._invalidate_analysis()
@@ -2019,7 +2287,7 @@ class StudyTab(QWidget):
         return (["Plaques left out of the sizes (%d in all; they count on their plate, but their "
                  "diameter is not this plate's edge definition):" % n] + ["  " + x for x in lines])
 
-    def _set_report(self, lines):
+    def _set_report(self, lines, sentence=()):
         lines = list(lines)
         if getattr(self, "_data_note", ""):
             lines += ["", "Data: " + self._data_note]
@@ -2029,6 +2297,10 @@ class StudyTab(QWidget):
         acc = self._account_lines()
         if acc:
             lines += [""] + acc
+        if sentence:
+            if "Check" in lines and lines[-1] == "Check":    # nothing to check: no empty heading
+                del lines[-2:]
+            lines += ["", "Sentence"] + list(sentence)
         self.report.setPlainText(self._words("\n".join(lines)))
 
     def _words(self, text):
@@ -2046,10 +2318,18 @@ class StudyTab(QWidget):
         kind, pl = self._last
         self._data_note = pl.get("data_note", "")
         self._plate_warns = list(pl.get("plate_warns") or [])
-        lines = (self._report_lines_single(pl) if kind == "single" else self._report_lines_grouped(pl))
-        self._set_report(lines)
+        lines, sentence = (self._report_lines_single(pl) if kind == "single"
+                           else self._report_lines_grouped(pl))
+        self._set_report(lines, sentence)
+        if self.canvas is not None:          # L12 UXA-18: a screen reader hears the result
+            self.canvas.setAccessibleName(self._words(sentence[0]))
+        # L12 UXA-14: the engine's notes about spread, verbatim, beside the chips
+        notes = (pl["omni"] if kind == "single" else pl.get("info") or {}).get("notes") or []
+        self.caution_lbl.setText(self._words("\n".join("Note: " + n for n in notes if "spread" in n)))
 
     def _report_lines_single(self, pl):
+        """(the Result / Why this test / Check sections, the Sentence section) -- L12 UXA-14.
+        Every statement is the engine's; only the headings and the line breaks are the tab's."""
         ps = _engine()
         metric_name, summ, omni = pl["metric_name"], pl["summary"], pl["omni"]
         unit, have_rep = pl["unit"], pl["have_rep"]
@@ -2058,49 +2338,79 @@ class StudyTab(QWidget):
             centers = ps.center_table(pl["df"], pl["order"], o)
         except (Exception, SystemExit):                            # noqa: BLE001
             centers = None
-        L = [ps.paste_sentence(metric_name, summ, omni, unit, have_rep, o, centers=centers), ""]
+        L = ["Result"]
+        p = omni.get("p")
+        if pl.get("one_plate"):
+            L.append("Test: none (1 plate per sample)")
+        elif p is None or p != p:          # no p: the engine's test entry says why, once
+            L.append(str(omni.get("test")))
+        else:
+            L.append("%s, %s" % (omni.get("test"), ps.p_text(p)))
+        if len(pl["order"]) > 2 and not pl.get("one_plate"):
+            post = omni.get("posthoc") or ""
+            if post == "Dunnett" and omni.get("control"):
+                post = "Dunnett, each sample vs %s" % omni["control"]
+            differ = [r for r in omni.get("pairwise") or [] if r["p_adj"] < 0.05]
+            if differ:                     # headed as the engine's sentence heads its pairs
+                L.append("Pairwise (%s):" % post if post else "Pairwise:")
+                L += ["  %s vs %s %s" % (r["group_a"], r["group_b"], ps.p_text(r["p_adj"]))
+                      for r in differ]
+        L += ["", "Why this test"]
         if pl.get("one_plate"):                          # CT-R3 F9: no test, said once
             L.append("Test choice: none. %s" % (omni.get("choice_note") or ""))
         else:
             L.append("Test choice: %s, followed by %s. %s %s" % (
                 omni.get("test"), omni.get("posthoc") or "no post-hoc test",
                 omni.get("choice_note") or "", omni.get("variance_rule") or ""))
+        L += ["", "Check"]
         sens = ps.sensitivity_text(omni)                  # CT-R3 F2: as in the ZIP's report
         if sens:
-            L.append("Sensitivity: " + sens)
-        ft = self._figure_text()
-        if ft:
-            L += ["", "Figure: " + ft]
-        L += ["", ps.power_sentence(omni.get("power"), unit).replace("**", "")]
+            diffs = (omni.get("sensitivity") or {}).get("differ") or []
+            tail = "; ".join(diffs) + "."
+            if diffs and sens.endswith(tail):            # one line per differing pair
+                L.append("Sensitivity: " + sens[:-len(tail)].rstrip(" ;"))
+                L += ["  " + d for d in diffs]
+            else:
+                L.append("Sensitivity: " + sens)
+        L.append(ps.power_sentence(omni.get("power"), unit).replace("**", ""))
         icc = omni.get("icc")
         if icc and icc.get("icc") == icc.get("icc"):
             L.append("Plate-to-plate variation: %.0f %% of the variance within a sample lies between "
                      "plates (ICC = %.2f; %d plates, %d plaques)."
                      % (100 * icc["icc"], icc["icc"], icc["n_plates"], icc["n_plaques"]))
-        ws, ns = list(omni.get("warnings") or []), list(omni.get("notes") or [])
-        if ws or ns:
-            L.append("")
-            L += ["⚠ " + w for w in ws]
-            L += ["Note: " + n for n in ns]
-        return L
+        L += ["⚠ " + w for w in omni.get("warnings") or []]
+        L += ["Note: " + n for n in omni.get("notes") or []]
+        sentence = [ps.paste_sentence(metric_name, summ, omni, unit, have_rep, o, centers=centers)]
+        ft = self._figure_text()
+        if ft:
+            sentence += ["", "Figure: " + ft]
+        return L, sentence
 
     def _report_lines_grouped(self, pl):
         ps = _engine()
         comp, unit, control = pl["comparisons"], pl["unit"], pl["control"]
-        L = [ps.paste_sentence(pl["metric_name"], comp=comp, unit=unit, control=control,
-                               opts=self._opts(pl["metric_key"])), ""]
-        L.append("p-values are Holm-adjusted within each sample (raw p in the p_raw column); each "
-                 "2nd-factor value is compared with the control '%s' by a %s on the %s."
-                 % (control, str(comp["test"].iloc[0]) if len(comp) else "test", ps._unit_word(unit)))
+        L = ["Result"]
+        rows = [r for _, r in comp.iterrows()]
+        # the differing comparisons; when none differs, every one with its p (no verdict of our own)
+        differ = [r for r in rows if r["p"] < 0.05] or rows
+        L += ["%s: %s vs %s, %s %s" % (
+            r["group"], r["subgroup"], control,
+            "Dunnett-adjusted" if str(r.get("test", "")) == "Dunnett" else "Holm-adjusted",
+            ps.p_text(r["p"])) for r in differ]
+        L += ["", "Why this test",
+              "p-values are Holm-adjusted within each sample (raw p in the p_raw column); each "
+              "2nd-factor value is compared with the control '%s' by a %s on the %s."
+              % (control, str(comp["test"].iloc[0]) if len(comp) else "test", ps._unit_word(unit))]
+        warns, notes = pl.get("warns") or [], (pl.get("info") or {}).get("notes") or []
+        L += ["", "Check"]
+        L += ["⚠ " + w for w in warns]
+        L += ["Note: " + n for n in notes]
+        sentence = [ps.paste_sentence(pl["metric_name"], comp=comp, unit=unit, control=control,
+                                      opts=self._opts(pl["metric_key"]))]
         ft = self._figure_text()
         if ft:
-            L += ["", "Figure: " + ft]
-        warns, notes = pl.get("warns") or [], (pl.get("info") or {}).get("notes") or []
-        if warns or notes:
-            L.append("")
-            L += ["⚠ " + w for w in warns]
-            L += ["Note: " + n for n in notes]
-        return L
+            sentence += ["", "Figure: " + ft]
+        return L, sentence
 
     # ---- display copies of the result tables (the raw numbers stay in self._last for the CSVs)
     @staticmethod
@@ -2404,6 +2714,7 @@ class StudyTab(QWidget):
             model.set_dataframe(df if df is not None else pd.DataFrame())
         else:
             view.setModel(PandasTableModel(df))
+        view.resizeColumnsToContents()          # L12 UXA-15: the 95 % CI was cut off with "..."
 
     def _invalidate_analysis(self):
         """A change to the compiled samples makes a prior analysis stale — clear everything shown or
@@ -2420,7 +2731,7 @@ class StudyTab(QWidget):
         for name in ("report", "key_text"):
             if hasattr(self, name):
                 getattr(self, name).clear()
-        for name in ("warn_lbl", "fig_caption", "size_lbl"):
+        for name in ("warn_lbl", "fig_caption", "size_lbl", "caution_lbl"):
             if hasattr(self, name):
                 getattr(self, name).setText("")
         for b in getattr(self, "_export_buttons", []):
@@ -2606,7 +2917,8 @@ class StudyTab(QWidget):
         if not path.lower().endswith(".zip"):
             path += ".zip"
         try:
-            self._write_everything(path)
+            with self._busy("Exporting everything (ZIP)… please wait."):
+                self._write_everything(path)
         except (Exception, SystemExit) as e:                      # noqa: BLE001 -- CT-R1 F1
             self._warn("Export failed: %s" % _stats_message(e)); return
         self._status("Exported everything: %s" % path, 6000)
