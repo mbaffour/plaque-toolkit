@@ -49,6 +49,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import PathPatch
 
@@ -2210,6 +2211,15 @@ class _SizedFigure(Figure):
         self._size_in = None
 
 
+def _new_figure(figsize, figure_class=Figure):
+    """(figure, axes) on its own Agg canvas, without pyplot (L12 analyze3): no global figure list
+    and no GUI backend, so it is safe in a worker thread and in a multi-session server, and the
+    figure is freed when the last reference goes (there is nothing to close)."""
+    fig = figure_class(figsize=figsize)
+    FigureCanvasAgg(fig)
+    return fig, fig.subplots()
+
+
 def _written_size(fig, base, args):
     """[width, height] in inches of the figure files just written at args["dpi"]: read from the PNG's
     header when there is one (L12 SP-6), else measured by a save in memory."""
@@ -2574,7 +2584,7 @@ def plot_violin(df, order, opts, metric_name, posthoc):
 
 def _plot_violin(df, order, opts, metric_name, posthoc):
     rng = np.random.default_rng(opts["seed"])
-    fig, ax = plt.subplots(figsize=(opts["width"], opts["height"]), FigureClass=_SizedFigure)
+    fig, ax = _new_figure((opts["width"], opts["height"]), _SizedFigure)
     rm = replicate_means(df)
     # the colour mapping this figure is drawn from -- and its legend key is built from
     gcol, rcol, neutral, reps = violin_colours(df, order, opts, rm)
@@ -3287,7 +3297,7 @@ def save_stats_table(summ, base, metric, unit, formats=("png",)):
                                         ("%.3g" % m if pd.notna(m) else "")
                                         for m, s in zip(summ["unit_mean"], summ["unit_sem"])]
         nrow = len(disp)
-        fig, ax = plt.subplots(figsize=(min(15, 2.0 + 0.92 * len(disp.columns)), 0.55 + 0.34 * (nrow + 1)))
+        fig, ax = _new_figure((min(15, 2.0 + 0.92 * len(disp.columns)), 0.55 + 0.34 * (nrow + 1)))
         ax.axis("off")
         ax.set_title(_lk.safe_text("Descriptive statistics — %s  (per plaque%s; tests use unit: %s)"
                                    % (metric, "; last two columns: plate means" if per_plate else "", unit)),
@@ -3315,7 +3325,6 @@ def _save_all(fig, base, formats):
             if fmt in ("tif", "tiff"):
                 kw["pil_kwargs"] = {"compression": "tiff_lzw"}
             fig.savefig(f"{base}.{fmt}", **kw)
-    plt.close(fig)
 
 
 def save_pairwise_table(unit_means, posthoc, base, metric, unit, formats=("png",), pairwise=None):
@@ -3339,7 +3348,7 @@ def save_pairwise_table(unit_means, posthoc, base, metric, unit, formats=("png",
     disp = pd.DataFrame(rows, columns=cols + ["p (adj)", "signif"])
     with matplotlib.rc_context(_TABLE_RC):
         nrow = len(disp)
-        fig, ax = plt.subplots(figsize=(min(14, 2.2 + 0.95 * len(disp.columns)), 0.75 + 0.32 * (nrow + 1)))
+        fig, ax = _new_figure((min(14, 2.2 + 0.95 * len(disp.columns)), 0.75 + 0.32 * (nrow + 1)))
         ax.axis("off")
         ax.set_title(_lk.safe_text("Pairwise comparisons — %s  (unit: %s)" % (metric, unit)),
                      fontsize=11, fontweight="bold", loc="left", pad=12)
@@ -3529,7 +3538,7 @@ def plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
 def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     import matplotlib.transforms as mtransforms
     rng = np.random.default_rng(opts["seed"])
-    fig, ax = plt.subplots(figsize=(opts["width"], opts["height"]), FigureClass=_SizedFigure)
+    fig, ax = _new_figure((opts["width"], opts["height"]), _SizedFigure)
     pal = clean_palette(opts.get("palette"), needed=len(sub_order), what="subgroup level")
     scol = {s: pal[i % len(pal)] for i, s in enumerate(sub_order)}          # colour per subgroup
     smark = {s: PLATE_MARKERS[c % len(PLATE_MARKERS)]                        # CT-R1 S2: repeats
@@ -3874,7 +3883,6 @@ def run_grouped(args):
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
         _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     final_size = _written_size(fig, base, args)           # the size of the files just written
-    plt.close(fig)
 
     rn = palette_repeat_note(sub_order, o, "subgroup level", "a different marker")
     cn = palette_close_note(sub_order, o, "subgroup level")
@@ -3980,7 +3988,6 @@ def run(args):
         _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     ann = getattr(fig, "annotation_note", "")
     final_size = _written_size(fig, base, args)           # the size of the files just written
-    plt.close(fig)
 
     if log_note:
         notes.append(log_note[0].upper() + log_note[1:] + ".")
