@@ -107,7 +107,13 @@ def detect_single(path, plate_mm=None, small=False, watershed=False, published=F
     # CT-R2: the plate's size warnings (large plaques outlined at the core, few sized, many
     # tiny), from the ONE call every tab uses. L12: plus the warnings about the picture itself,
     # so the Batch Notes column carries them too.
-    info["plate_warnings"] = image_warnings + plate_warnings(plaques, ppm, orig_bgr=orig_bgr,
+    size_warnings = []
+    try:
+        size_warnings = [w for w in (info.get("dish_warnings") or [])
+                         if w == plaque_qc.dish_size_warning(2.0 * float(plate["radius"]))]
+    except Exception:                         # no dish
+        pass
+    info["plate_warnings"] = image_warnings + size_warnings + plate_warnings(plaques, ppm, orig_bgr=orig_bgr,
                                                              plate=plate)
     return {
         "display_rgb": display_rgb,

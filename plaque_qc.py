@@ -513,6 +513,10 @@ DISH_MIN_FRAC = 0.30        # dish diameter below this fraction of the short sid
 DISH_OFFCENTRE_FRAC = 0.25  # dish centre further than this fraction of the short side from the centre
 DISH_CLIPPED_FRAC = 0.02    # dish circle past the frame by more than this fraction of its diameter
 MIN_SHORT_SIDE_PX = 600     # below this the pixel size gates swallow most plaques (CT-R1 F23)
+# L12 ROB-F6: the pixel size gates and threshold windows are fixed, so the detector only suits a
+# dish of this many pixels across. The bundled plates' dishes are 1119-2132 px. Outside the range
+# a 5x enlarged sample gave 66 plaques for 16, and half size gave 9.
+DISH_MIN_PX, DISH_MAX_PX = 600, 2500
 NO_DISH_WARNING = ("No dish found: sizes are in pixels only; make sure the whole dish is in the "
                    "frame (or set the plate by hand in the app).")
 
@@ -535,6 +539,13 @@ def dish_too_small(dish, image_shape):
     if d is None:
         return False
     return 2.0 * d[2] < DISH_MIN_FRAC * min(int(image_shape[0]), int(image_shape[1]))
+
+
+def dish_size_warning(diameter_px):
+    return ("The dish is %.0f px across, outside the %d-%d px range the detector was tuned for: "
+            "plaque counts and sizes may be wrong. Resize the photo so that the dish is about "
+            "1100-2100 px across and measure it again."
+            % (diameter_px, DISH_MIN_PX, DISH_MAX_PX))
 
 
 def dish_plausibility(dish, image_shape, image=None, scaled=False):
@@ -571,6 +582,8 @@ def dish_plausibility(dish, image_shape, image=None, scaled=False):
                    "plaque or another round object, not the dish: mm sizes are likely wrong. Use "
                    "Set plate on the real rim, or photograph the whole dish."
                    % (100.0 * 2.0 * r / short))
+    elif not DISH_MIN_PX <= 2.0 * r <= DISH_MAX_PX:
+        out.append(dish_size_warning(2.0 * r))
     off = math.hypot(cx - W / 2.0, cy - H / 2.0)
     if off > DISH_OFFCENTRE_FRAC * short:
         out.append("The dish found is far from the image centre (%.0f px off); check that its "

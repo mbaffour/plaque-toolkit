@@ -152,3 +152,34 @@ def test_f3_app_result_carries_the_cause(tmp_path):
     assert d["dish_warnings"][0].startswith("The image is nearly black")
     s = q.no_dish_sentence(d["dish_reason"])
     assert s.startswith("No dish found (the image is nearly black)") and "in the frame" not in s
+
+
+# ------------------------------------------------------------------ ROB-F6 dish pixel size
+@pytest.mark.parametrize("factor,warns", [(0.45, True), (1.0, False), (2.6, True)])
+def test_f6_dish_outside_tuned_size(tmp_path, factor, warns):
+    p = _sample_as(tmp_path / "s.tif", lambda a: cv2.resize(a, None, fx=factor, fy=factor))
+    from app import engine_api
+    d = engine_api.detect_single(p, plate_mm=100, scale="standard")
+    assert d["plate"], "a dish is found at this size"
+    for key in ("dish_warnings", "plate_warnings"):
+        hit = [w for w in d[key] if "px range the detector was tuned for" in w]
+        assert len(hit) == (1 if warns else 0), (key, d[key])
+    if warns:
+        assert hit[0].startswith("The dish is %.0f px across, outside the 600-2500 px"
+                                 % (2 * d["plate"]["radius"]))
+
+
+def test_f6_no_bundled_plate_warns():
+    """Both dish rules (the CLI's largest contour, the app's roundest)."""
+    import glob
+    import plaque_qc as q
+    files = glob.glob(os.path.join(ROOT, "Test_plates", "*", "*.tif")) + [SAMPLE]
+    assert len(files) == 18
+    for f in files:
+        image, _orig, _b = pst.read_and_dim(f)
+        binary = pst.process_image(image, 2.5)[0]
+        dishes = pst.filter_contours(pst.get_contours(binary), binary.shape)[3]
+        ad = dishes.apply(pst.calc_AREA_PXL_diff, axis=1)
+        for d in (dishes["ENCL_DIAMETER_PXL"].max(),
+                  dishes[ad <= ad.min() + 0.05]["ENCL_DIAMETER_PXL"].max()):
+            assert q.DISH_MIN_PX <= d <= q.DISH_MAX_PX, (f, d)
