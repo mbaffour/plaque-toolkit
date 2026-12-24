@@ -115,13 +115,13 @@ one or more measurement columns. Both apps auto-detect the columns.</p>
 <div class="scroll"><table><thead><tr><th>Sample A</th><th>Sample B</th><th>mean A</th><th>mean B</th><th>&Delta; (A&minus;B)</th><th>p (adj)</th><th>signif</th></tr></thead><tbody><tr><td>Sample A</td><td>Sample C</td><td>0.49</td><td>1.07</td><td>-0.59</td><td>0.003</td><td class='sig'>**</td></tr><tr><td>Sample A</td><td>Sample B</td><td>0.49</td><td>0.88</td><td>-0.40</td><td>0.025</td><td class='sig'>*</td></tr><tr><td>Sample A</td><td>Sample D</td><td>0.49</td><td>1.12</td><td>-0.63</td><td>0.002</td><td class='sig'>**</td></tr><tr><td>Sample C</td><td>Sample B</td><td>1.07</td><td>0.88</td><td>+0.19</td><td>0.345</td><td class='ns'>ns</td></tr><tr><td>Sample C</td><td>Sample D</td><td>1.07</td><td>1.12</td><td>-0.04</td><td>0.978</td><td class='ns'>ns</td></tr><tr><td>Sample B</td><td>Sample D</td><td>0.88</td><td>1.12</td><td>-0.23</td><td>0.209</td><td class='ns'>ns</td></tr></tbody></table></div>
 
 <div class="card paste">
-  <b>Paste-ready sentence</b> (also written to <code>report.md</code>):
+  <b>Paste-ready sentence</b> (also written to <code>report_&lt;metric&gt;.md</code>):
   <p style="margin:6px 0 0">one-way ANOVA across 4 groups: p = 0.001 (statistical unit: replicate; pairwise adjusted with Holm/Tukey). Values are mean &plusmn; SD; the plate is the experimental unit.</p>
 </div>
-<p class="muted">Every run also writes: the figure in <b>PNG / SVG / PDF</b> (SVG &amp; PDF keep text
+<p class="muted">Every command-line run also writes: the figure in <b>PNG / SVG / PDF</b> (SVG &amp; PDF keep text
 editable for Inkscape/Illustrator), the two tables as slide-ready images, the summary CSVs, a
-plain-language <code>report.md</code>, and <code>run_config.json</code> (settings + versions, for
-reproducibility).</p>
+plain-language <code>report_&lt;metric&gt;.md</code>, and <code>run_config_&lt;metric&gt;.json</code> (settings + versions, for
+reproducibility). <code>&lt;metric&gt;</code> is the column analysed, for example <code>report_diameter_mm.md</code>.</p>
 
 <h2>4 · The statistics — and why it&rsquo;s the plate, not the plaque</h2>
 <p>The <b>plate is the experimental unit</b>, so by default every test runs on <b>per-plate means</b>,
@@ -146,7 +146,7 @@ unreliable and non-parametric tests are underpowered at n = 3). In this example:
      treating them as your sample size hugely inflates significance. Aggregate to plate means (this tool
      does, by default). See the demo below.</li>
   <li><b>Significance ≠ importance</b> — with enough plates a tiny difference becomes "significant."
-     Report the <b>effect size</b> (η² / Cohen's d, in <code>report.md</code>) and the actual magnitude,
+     Report the <b>effect size</b> (η² / Cohen's d, in <code>report_&lt;metric&gt;.md</code>) and the actual magnitude,
      not just p.</li>
   <li><b>Small n</b> — with &lt;8 plates/group the tool uses a parametric test on the plate means
      (Shapiro is unreliable and non-parametric is underpowered at n=3). Aim for ≥3 plates; more = more power.</li>

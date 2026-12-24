@@ -36,6 +36,7 @@ iPhone/HEIC support, overlap (watershed) segmentation, and quality control — a
 5d. [Batch](#5d-desktop-app--batch)
 5e. [Analyze](#5e-desktop-app--analyze)
 5f. [The browser apps](#5f-the-browser-apps)
+5g. [Legend key and legend text](#5g-legend-key-and-legend-text)
 6. [Command‑line reference](#6-command-line-reference)
 6b. [Exit codes](#6b-exit-codes)
 7. [Output files & data dictionary](#7-output-files--data-dictionary)
@@ -429,6 +430,51 @@ defaults…** puts everything back.
 
 ---
 
+## 5g. Legend key and legend text
+
+A **legend key** is a small image of its own that lists what a figure draws, with the same colours,
+line types and marks. The **legend text** is the same list in words, to paste into a figure legend and
+edit. **Place key on figure** draws the key on the figure itself. The defaults below are those of a
+first launch; the desktop app remembers your **Place key on figure** switches.
+
+**Desktop app**
+
+| Tab | Legend key | Legend text | **Place key on figure** |
+|---|---|---|---|
+| **Measure** | **More ▾ → Legend key…**. **Export all** and **Save results** also write it beside the figure | the **Legend text** box under the plate, with **Copy** | off |
+| **Batch** | **Legend key…**, for the plates selected in the table or for all. A run also writes `out_<name>_legend_key.*` beside each annotated image | the **Legend text** box with **Copy**; a run also writes `out_<name>_legend_text.txt` | off (set it before the run) |
+| **Compare turbidity** | **Legend key…** (PNG, SVG and PDF of every figure shown). The output folder has them too | a **Legend text starter** line with **Copy** under each figure | on (figures and plate overlays are re-drawn when you change it) |
+| **Analyze** | **Legend key…**. **Export everything (ZIP)…** includes it | the **Legend text starter** box with **Copy** | on |
+| **Fiji agreement** | **Legend key…** | the **Legend text starter** box with **Copy** | on |
+
+**Web apps and R app**
+
+| App | Legend key | Legend text | **Place key on figure** |
+|---|---|---|---|
+| **Photo web app** (`webapp/app.py`) | **Download key (JPG)** or **Download key (PNG)** | the **Legend text starter (copy and edit)** box | off |
+| **Statistics web app** (`plaque_stats/app_py.py`) | **Legend key (PNG + SVG + PDF)**, a ZIP with the text | under **Legend text starter** | on |
+| **Agreement web app** (`plaque_stats/agreement/app_py.py`) | **Legend key (PNG + SVG + PDF)** under each figure, a ZIP with the text | under **Legend text starter** | on |
+| **R app** (`plaque_stats/app.R`) | **Legend key (PNG + SVG + PDF)**, a ZIP with the text | under **Legend text starter** | on |
+
+**Command lines.** Files are written beside the figure; `<figure>` is the figure's file name without
+its ending.
+
+| Command | Files written | Key on the figure |
+|---|---|---|
+| `plaque_size_tool.py` | `out_<name>_legend_key.*`, `out_<name>_legend_text.txt` | off; `--key-on-figure` turns it on |
+| `plaque_turbidity.py` | `<figure>_legend_key.*`, `<figure>_legend_text.txt` for plots and plate overlays | on; there is no switch |
+| `python -m app.batch_measure` | `out_<name>_legend_key.*`, `out_<name>_legend_text.txt` | off; there is no switch |
+| `measure_samples.py` | `<picture>_legend_key.*`, `<picture>_legend_text.txt` for the normal, sensitive and dish-check pictures | off; `--key-on-figure` turns it on |
+| `plot_sensitive_violin.py` | `<figure>_legend_key.png`, `<figure>_legend_text.txt` | off; `--key-on-figure` turns it on |
+| `make_figure.py` | `<out>_legend_key.(png\|pdf\|svg)`, `<out>_legend_text.txt`, only with `--legend-key` | off; `--key-on-figure` turns it on |
+| `plaque_stats.py` | `<figure>_legend_key.*`, `<figure>_legend_text.txt` (`--no-legend-key` skips them) | on; `--no-legend` turns it off |
+| `agreement.py` | `<figure>_legend_key.*`, `<figure>_legend_text.txt` (`--no-legend-key` skips them) | on; `--no-key` turns it off |
+
+The click editor (`plaque_gui.py`) saves its annotated image without a legend key. Use the desktop
+app's **Measure** tab when you need one.
+
+---
+
 ## 6. Command‑line reference
 
 Run from the `Plaque Size Tool` folder. Prefix everything with `conda run -n plaque python`.
@@ -554,8 +600,10 @@ give `-o`. The desktop app writes to `out` next to the image: **Save results** w
 (`data_<stem>.csv`) and the Batch tab's `all_plaques.csv` — **not** in `data-green-*.csv`.
 
 **Names that start with `=`, `+`, `-` or `@`.** A spreadsheet would run such a cell as a formula, so
-`summary.csv`, the compiled Excel workbook and the statistics CSVs write the name with a leading
-apostrophe (`+phage` becomes `'+phage`). The apostrophe stays in the file. Numbers are not changed.
+`summary.csv`, `SUMMARY.csv` (from `measure_samples.py`) and the statistics CSVs write the name with
+a leading apostrophe (`+phage` becomes `'+phage`); that apostrophe is a character in the CSV file. In the
+compiled Excel workbook (`compile_excel.py`) the cell is stored as text instead: it shows `+phage`,
+with no apostrophe character in it. Numbers are not changed.
 
 A plate with **zero** plaques still writes this CSV, with the header row and no data rows —
 "0 plaques" is a real observation (negative control, empty dilution) and must not disappear from
