@@ -198,3 +198,15 @@ def test_screenshots_can_be_regenerated():
         assert width == {"editor.png": 1013, "results_table.png": 640,
                          "summary_card.png": 673}.get(name, 1750), name
     assert "settings=" not in script                 # nobody's remembered settings are read
+
+
+def test_first_day_path_names_real_files_and_buttons():
+    start, readme = _plain("docs/START_HERE.md"), _plain("README.md")
+    canvas = _read("app/plaque_canvas.py")
+    for words in ("Place key on figure", "Export all", "Open image"):
+        assert words in start and words in readme and words in canvas + _read("app/ui.py"), words
+    for rel in ("environment.yml", "Test_plates/large/Plate_10.tif", "Plaque Toolkit.command",
+                "Plaque Toolkit.bat", "Plaque Toolkit.sh"):
+        assert os.path.exists(os.path.join(ROOT, rel)), rel
+    assert "environment.yml" in start and "Plate_10.tif" in start and "legend key" in start
+    assert len(_read("docs/START_HERE.md").split()) <= 103       # no longer than before
