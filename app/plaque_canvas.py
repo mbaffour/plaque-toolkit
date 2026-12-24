@@ -231,6 +231,11 @@ _HELP = ("Wheel or + / − = zoom (when the page scrolls, the wheel scrolls it: 
          "deselect · right-click = erase · Ctrl+Z / Ctrl+Shift+Z = undo / redo · drag the scale "
          "bar (Select / pan tool) to move it.")
 
+# L12 legend-key rule: what the canvas draws and no saved or exported figure does, so the key (which
+# belongs to those figures) does not list it. The dish words are the web app's (webapp/app.py).
+_SCREEN_ONLY = ("On screen only, so not in the key: the dashed orange circle (dish outline used for "
+                "the mm scale) and the red of selected plaques.")
+
 _CANVAS_FAMILY = []
 
 
@@ -899,13 +904,14 @@ class PlaqueCanvas(QWidget):
         self.key_text = QLineEdit(); self.key_text.setReadOnly(True)
         self.key_text.setPlaceholderText("no plaques on this plate")
         self.key_text.setToolTip("Legend text starter: every outline colour on THIS plate in words. "
-                                 "Copy it into your figure legend and edit it.")
+                                 "Copy it into your figure legend and edit it.\n" + _SCREEN_ONLY)
         self.key_copy_btn = QPushButton("Copy")
         self.key_copy_btn.setToolTip("Copy the legend text to the clipboard.")
         self.key_copy_btn.clicked.connect(self._copy_key_text)
         self.key_cb = QCheckBox("Place key on figure")
-        self.key_cb.setToolTip("Draw the legend key on the plate itself (top-right corner), here "
-                               "and in every exported image. It is the same key as “Legend key…”.")
+        self.key_cb.setToolTip("Draw the legend key beside the plate, here "
+                               "and in every exported image. It is the same key as “Legend key…”.\n"
+                               + _SCREEN_ONLY)
         self.key_cb.toggled.connect(self._key_toggled)
         self.key_text.setMinimumWidth(40)
         # the key itself is saved from More ▾ > "Legend key…" (and by Export all); a second
@@ -1842,8 +1848,8 @@ class PlaqueCanvas(QWidget):
                          **self._figure_kwargs())
         key_note = ""
         try:                                        # the standing figure rule: the key ships too
-            from plaque_stats import legend_key
-            if legend_key.write_key_files(self.legend_key(), os.path.splitext(fig_path)[0], formats=("png",)):
+            pgui.drop_key_files(fig_path)           # none of an earlier export's (L12)
+            if pgui.write_key_files_for(self.legend_key(), fig_path):
                 key_note = " + legend key"
         except Exception:                           # noqa: BLE001
             pass
@@ -1895,10 +1901,10 @@ class PlaqueCanvas(QWidget):
         name = self._stem()
         if path is None:
             path = self._ask_path("Save legend key", f"figure_{name}_legend_key.png",
-                                  "PNG image (*.png);;SVG (*.svg);;PDF (*.pdf);;TIFF image (*.tif *.tiff)")
+                                  self._FIG_FILTER)       # the figure's own formats (L12)
             if not path:
                 return None
-        if os.path.splitext(path)[1].lower() not in (".png", ".svg", ".pdf", ".tif", ".tiff"):
+        if os.path.splitext(path)[1].lower() not in pgui.RASTER_EXTS + pgui.VECTOR_EXTS:
             path = path + ".png"
         try:
             from plaque_stats import legend_key

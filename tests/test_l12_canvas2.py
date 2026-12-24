@@ -1,0 +1,221 @@
+"""L12 canvas lane, batch 2: what every saved figure draws is what its legend key lists, the
+two-row toolbar, plain error messages, Detect area off the UI thread."""
+import os
+import shutil
+import sys
+import threading
+
+import cv2
+import numpy as np
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+from PySide6.QtCore import QPoint, QPointF, Qt                      # noqa: E402
+from PySide6.QtWidgets import (QApplication, QFileDialog, QGraphicsEllipseItem,   # noqa: E402
+                               QGraphicsPolygonItem, QMessageBox, QPushButton)
+
+import plaque_gui as pgui                                          # noqa: E402
+from app import engine_api, fiji_export, plaque_canvas, style     # noqa: E402
+from app import ui as appui                                        # noqa: E402
+
+PLATE_6 = os.path.join(ROOT, "Test_plates", "large", "Plate_6.tif")
+TIMEOUT = 120_000
+ORANGE, SELECTED = (255, 165, 0), (255, 45, 45)                    # on screen only
+
+
+@pytest.fixture(autouse=True)
+def _legend_key_as_package():
+    """As in test_l12_ui2.py: other test files put plaque_stats/ itself on sys.path, which hides
+    the package the app imports legend_key from. Undone for these tests."""
+    def ours(k):
+        return k == "plaque_stats" or k.startswith("plaque_stats.") or k == "legend_key"
+    path, mods = list(sys.path), {k: v for k, v in sys.modules.items() if ours(k)}
+    for k in mods:
+        del sys.modules[k]
+    sys.path[:] = [ROOT] + [p for p in sys.path if os.path.abspath(p) not in (
+        ROOT, os.path.join(ROOT, "plaque_stats"), os.path.join(ROOT, "plaque_stats", "agreement"))]
+    yield
+    for k in [k for k in sys.modules if ours(k)]:
+        del sys.modules[k]
+    sys.modules.update(mods)
+    sys.path[:] = path
+
+
+@pytest.fixture(autouse=True)
+def boxes(monkeypatch, tmp_path):
+    """Every modal box, recorded instead of shown."""
+    monkeypatch.setenv("PLAQUE_TRAINING_DIR", str(tmp_path / "train"))
+    seen = []
+    for name in ("warning", "information", "critical"):
+        monkeypatch.setattr(QMessageBox, name, staticmethod(
+            lambda *a, _n=name, **k: seen.append((_n, a[1], a[2])) or QMessageBox.Ok))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.Discard))
+    monkeypatch.setattr(QMessageBox, "open", lambda self: seen.append(
+        ("details", self.windowTitle(), self.text(), self.detailedText())))
+    return seen
+
+
+@pytest.fixture
+def window(qtbot, monkeypatch):
+    monkeypatch.setattr(appui.MeasureTab, "_start_small_check", lambda self: None)
+    win = appui.MainWindow()
+    qtbot.addWidget(win)
+    win.resize(1320, 880)
+    win.show()
+    qtbot.wait(50)
+    yield win
+    win.pool.waitForDone()
+
+
+@pytest.fixture
+def themed(qapp):
+    old = qapp.styleSheet()
+    qapp.setStyleSheet(style.get_stylesheet("light"))
+    yield
+    qapp.setStyleSheet(old)
+
+
+def _open(window, qtbot, monkeypatch, path):
+    tab = window.measure_tab
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (str(path), "")))
+    tab.open_btn.click()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    assert tab.image_path == str(path)
+    monkeypatch.setattr(tab.editor, "_open_folder", lambda p: None)
+    return tab
+
+
+@pytest.fixture
+def tab(window, qtbot, monkeypatch, neutral_plate_tif, tmp_path):
+    folder = tmp_path / "plates"
+    folder.mkdir()
+    return _open(window, qtbot, monkeypatch, shutil.copy(neutral_plate_tif, folder / "P.tif"))
+
+
+# =========================================================================== the legend-key rule
+def _every_class(ed):
+    """One plaque of every class on the plate (a CORE?-flagged one for "size not used")."""
+    W = ed.orig_bgr.shape[1]
+    r = 9.0
+    for i, src in enumerate(("manual", "region", "watershed", "manual", "manual")):
+        x = 30.0 + i * 60 if i < 4 else 30.0 + 3 * 60 + 12         # the last two overlap
+        assert x < W
+        ed._plaques.append({"source": src, "kind": "circle", "_uid": ed._next_uid(), "radius": r,
+                            "center": (x, 30.0), "area_pxl": float(np.pi * r * r)})
+    ed._changed("test plaques")
+
+
+def _exact(img, rgb):
+    return int(np.all(img == np.array(rgb[::-1], np.uint8), axis=2).sum())
+
+
+def _hex(rgb):
+    return "#%02X%02X%02X" % tuple(rgb)
+
+
+FIGURES = {
+    "save": lambda ed, d: ed.save()[1],
+    "export_all": lambda ed, d: os.path.join(ed.export_all(), "figure_P.png"),
+    "figure": lambda ed, d: ed.export_figure(str(d / "f.png")),
+    "side by side": lambda ed, d: ed.export_comparison(str(d / "c.png")),
+}
+
+
+@pytest.mark.parametrize("what", list(FIGURES))
+def test_key_a_saved_figure_draws_exactly_what_its_key_lists(tab, tmp_path, monkeypatch, what):
+    ed = tab.editor
+    _every_class(ed)
+    calls, real = [], pgui.draw_outline
+    monkeypatch.setattr(pgui, "draw_outline", lambda img, p, rgb, st, th: (
+        calls.append((_hex(rgb), pgui._KEY_LINESTYLE[st])), real(img, p, rgb, st, th))[1])
+    img = cv2.imread(FIGURES[what](ed, tmp_path))
+    drawn = set(calls)
+    listed = {(e["colour"], e["linestyle"]) for e in ed.legend_key()["entries"]}
+    assert drawn == listed and len(listed) >= 4
+    # and in the pixels of the file: every listed colour, no colour the key does not list
+    for _name, rgb, _style in pgui.PLAQUE_CLASSES.values():
+        assert (_exact(img, rgb) > 0) == (_hex(rgb) in {c for c, _l in listed}), rgb
+    # the dish circle and the selection red are on the canvas, in no file, and in no key
+    assert ed._plate_items[0].pen().color().getRgb()[:3] == ORANGE
+    assert _exact(img, ORANGE) == 0 and _hex(ORANGE) not in {c for c, _l in listed}
+    ed._select_all()
+    red = [i for i in ed._overlay if isinstance(i, (QGraphicsEllipseItem, QGraphicsPolygonItem))]
+    assert red and {i.pen().color().getRgb()[:3] for i in red} == {SELECTED}
+    np.testing.assert_array_equal(cv2.imread(FIGURES[what](ed, tmp_path)), img)
+
+
+def test_key_the_canvas_draws_the_classes_the_key_lists(tab):
+    ed = tab.editor
+    _every_class(ed)
+    words = {Qt.SolidLine: "-", Qt.DashLine: "--", Qt.DotLine: ":", Qt.DashDotLine: "-."}
+    on_screen = {(_hex(i.pen().color().getRgb()[:3]), words[i.pen().style()]) for i in ed._overlay
+                 if isinstance(i, (QGraphicsEllipseItem, QGraphicsPolygonItem))}
+    assert on_screen == {(e["colour"], e["linestyle"]) for e in ed.legend_key()["entries"]}
+    for w in (ed.key_text, ed.key_cb):                       # what is on screen only is said
+        assert "dashed orange circle (dish outline used for the mm scale)" in w.toolTip()
+        assert "red of selected plaques" in w.toolTip()
+
+
+def test_key_the_embedded_key_is_the_stand_alone_one_in_every_figure(tab, tmp_path):
+    ed = tab.editor
+    _every_class(ed)
+    ed.key_cb.setChecked(True)
+    H, W = ed.orig_bgr.shape[:2]
+    patch = pgui.key_image_for((H, W), ed.legend_key())
+    x, y = pgui.key_origin((H, W), patch.shape)
+    kh, kw = patch.shape[:2]
+    for name in ("save", "export_all", "figure"):
+        img = cv2.imread(FIGURES[name](ed, tmp_path))
+        np.testing.assert_array_equal(img[y:y + kh, x:x + kw], patch)
+    both = cv2.imread(FIGURES["side by side"](ed, tmp_path))
+    right = both[both.shape[0] - max(H, y + kh + pgui._key_pad((H, W))):, W + max(8, int(round(0.01 * W))):]
+    np.testing.assert_array_equal(right[y:y + kh, x:x + kw], patch)
+    q = ed._key_item.pixmap().toImage().convertToFormat(ed._key_item.pixmap().toImage().Format.Format_RGB888)
+    assert (q.width(), q.height()) == (kw, kh)
+    # the key files that ship beside the figures carry every colour of that key too
+    for f in ("out_P_legend_key.tif", "out_P_legend_key.png", "figure_P_legend_key.png"):
+        alone = cv2.imread(os.path.join(ed.out_dir, f))
+        for e in ed.legend_key()["entries"]:
+            rgb = tuple(int(e["colour"][i:i + 2], 16) for i in (1, 3, 5))
+            assert _exact(alone, rgb) > 0, (f, e["label"])
+
+
+def test_key_the_fiji_map_draws_only_the_dots_its_key_lists(tab, tmp_path):
+    ed = tab.editor
+    _every_class(ed)
+    d = ed.export_fiji_bundle(str(tmp_path / "fiji"))
+    img = cv2.imread(os.path.join(d, "P_map.png"))
+    (e,) = fiji_export.map_key(len(ed.plaques))["entries"]
+    assert (e["colour"], e["marker"]) == (_hex(fiji_export.MAP_DOT_RGB), "o")
+    assert _exact(img, fiji_export.MAP_DOT_RGB) > 0
+    for rgb in [v[1] for v in pgui.PLAQUE_CLASSES.values()] + [ORANGE, SELECTED]:
+        assert _exact(img, rgb) == 0
+
+
+@pytest.mark.parametrize("what,figure", [("_save_results", "out_P"), ("export_all", "figure_P")])
+def test_key_no_key_of_an_earlier_save_stays_beside_a_figure_without_plaques(tab, what, figure):
+    ed = tab.editor
+    getattr(tab, what)()
+    def keys():
+        return sorted(f for f in os.listdir(ed.out_dir) if f.startswith(figure + "_legend"))
+    first = keys()
+    assert first and figure + "_legend_text.txt" in first
+    ed._select_all(); ed._remove_selected()
+    getattr(tab, what)()
+    assert keys() == []                                      # it listed outlines that are gone
+    ed._undo_last()
+    getattr(tab, what)()
+    assert keys() == first
+
+
+@pytest.mark.parametrize("ext", [".png", ".tif", ".jpg", ".jpeg", ".pdf", ".svg"])
+def test_key_the_stand_alone_key_comes_in_every_format_of_the_figure(tab, tmp_path, monkeypatch, ext):
+    ed, asked = tab.editor, []
+    path = str(tmp_path / ("k" + ext))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: asked.append(a[3]) or (path, "")))
+    assert ed.export_legend_key() == path and os.path.getsize(path) > 500
+    assert asked == [ed._FIG_FILTER] and ext in ed._FIG_FILTER
