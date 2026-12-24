@@ -131,3 +131,18 @@ def test_refusal_happens_before_any_loader_runs(entry, tmp_path, monkeypatch):
             run_plaqseg.main()
         assert str(e.value).startswith("Not loading _plaqseg/models/small.pt")
     assert loaded == []
+
+
+# --------------------------------------------------------- SEC-S7 no local paths in records
+@pytest.mark.parametrize("rel,key,name", [
+    ("validation/figures/run_config_area.json", "data", "paired_toolkit_vs_fiji.csv"),
+    ("validation/figures/run_config_diameter.json", "data", "paired_toolkit_vs_fiji.csv"),
+    ("validation/ground_truth/labels_IMG_3907.json", "image_path", "IMG_3907.jpeg"),
+    ("validation/ground_truth/labels_IMG_3912.json", "image_path", "IMG_3912.jpeg")])
+def test_committed_records_name_the_file_only(rel, key, name):
+    import json
+    with open(os.path.join(ROOT, rel)) as fh:
+        text = fh.read()
+    d = json.loads(text)
+    assert (d[key] if key in d else d["meta"][key]) == name
+    assert "Users" not in text

@@ -5,11 +5,11 @@ drag-and-drop `.bat` launchers -- the README's "no app, no commands" onboarding
 path for non-programmers -- whose only fallback was a bare `python`, which on a
 typical Windows box is the Microsoft Store stub or a system Python without cv2.
 
-Two categories are deliberately exempt and are listed explicitly, so adding a new
-exemption is a visible decision:
+One file is deliberately exempt and listed explicitly, so adding a new exemption is
+a visible decision:
   * app/env_paths.py -- its docstring *documents* the old hard-coding.
-  * validation/ -- archived provenance records of where the ground-truth data was
-    measured. Editing them would falsify the record.
+The four validation/ records were exempt too until L12 SEC-S7: the repository is public and
+they carried a user name, so they now keep the file name only (the record of which file).
 """
 import os
 import re
@@ -20,10 +20,6 @@ PERSONAL = re.compile(r"[Cc]:[\\/]+Users[\\/]+mbaff\b")
 
 ALLOWED = {
     os.path.join("app", "env_paths.py"),
-    os.path.join("validation", "ground_truth", "labels_IMG_3907.json"),
-    os.path.join("validation", "ground_truth", "labels_IMG_3912.json"),
-    os.path.join("validation", "figures", "run_config_area.json"),
-    os.path.join("validation", "figures", "run_config_diameter.json"),
     os.path.join("tests", "test_no_hardcoded_paths.py"),
 }
 
