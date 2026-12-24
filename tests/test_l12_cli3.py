@@ -313,8 +313,6 @@ def test_s5_declared_size_is_checked_before_decoding(width, height, decoded, mes
 
     def no_decode(path):
         calls.append(path)
-        with Image.open(path) as im:            # Pillow lets an accepted size through
-            assert im.size == (width, height)
         raise RuntimeError("decode stubbed out")
 
     limit = Image.MAX_IMAGE_PIXELS
@@ -329,3 +327,30 @@ def test_s5_declared_size_is_checked_before_decoding(width, height, decoded, mes
     assert ("WARNING: large image" in out) == (decoded and message is not None)
     assert message is None or message in out
     assert Image.MAX_IMAGE_PIXELS == limit
+
+
+def test_s5_the_image_librarys_own_limit_is_kept_and_reported_plainly(tmp_path, monkeypatch, capsys):
+    """Supervisor's rule on S5: the size tool does not raise Pillow's decompression guard (JPEG,
+    HEIC and brightened images are read through it); above it the user gets one plain line."""
+    from PIL import Image
+    _png_header(tmp_path / "big.png", 15000, 14000)              # 210 megapixels: WARNING band
+    limit = Image.MAX_IMAGE_PIXELS
+    seen = []
+
+    def decode(path):
+        seen.append(Image.MAX_IMAGE_PIXELS)
+        with Image.open(path):                                   # Pillow refuses, as before
+            pass
+
+    monkeypatch.setattr(pst, "read_and_dim", decode)
+    monkeypatch.setattr(pst, "out_dir_path", pst.out_dir_path)
+    monkeypatch.setattr(sys, "argv", ["plaque_size_tool.py", "-i", str(tmp_path / "big.png"),
+                                      "-o", str(tmp_path / "out")])
+    with pytest.raises(SystemExit) as stop:
+        pst.main()
+    out = capsys.readouterr().out
+    assert stop.value.code == 1 and seen == [limit] and Image.MAX_IMAGE_PIXELS == limit
+    assert "WARNING: large image, 15000 x 14000 pixels (210 megapixels)" in out
+    assert ("could not be processed (it has more pixels than the image library accepts for this "
+            "kind of file (about 178 megapixels)); measure a smaller copy of the image") in out
+    assert "Traceback" not in out and "bomb" not in out.lower()

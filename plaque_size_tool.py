@@ -1,5 +1,4 @@
 import argparse
-import contextlib
 import imutils
 import cv2
 import numpy as np
@@ -262,19 +261,6 @@ def check_image_size(image_path):
     if mp >= LARGE_IMAGE_MP:
         print("  WARNING: large image, %d x %d pixels (%.0f megapixels); measuring it needs a lot "
               "of memory and time." % (width, height, mp))
-
-
-@contextlib.contextmanager
-def _pillow_up_to_the_limit():
-    """L12 S5: Pillow by itself refuses above about 179 megapixels (JPEG, HEIC and the TIFF
-    fallback read through it), inside the band check_image_size accepts with a WARNING. Raise
-    its limit for this one image's reads, after that check, and put it back."""
-    before = Image.MAX_IMAGE_PIXELS
-    Image.MAX_IMAGE_PIXELS = TOO_LARGE_IMAGE_MP * 10 ** 6
-    try:
-        yield
-    finally:
-        Image.MAX_IMAGE_PIXELS = before
 
 
 def debug_info(file_path, img):
@@ -1141,8 +1127,17 @@ def main():
         last_calibration['warned_no_dish'] = False
         try:
             check_image_size(image_path)
-            with _pillow_up_to_the_limit():
-                _process_one(image_path, plate_size, run_images, args)
+            _process_one(image_path, plate_size, run_images, args)
+        except Image.DecompressionBombError:
+            # The image library's own guard (about 179 megapixels; JPEG, HEIC and brightened
+            # images are read through it) is left as it is: it is a protection, not a bug.
+            failed.append(image_path)
+            why = ("it has more pixels than the image library accepts for this kind of file "
+                   "(about %d megapixels)" % (2 * (Image.MAX_IMAGE_PIXELS or 0) // 10 ** 6))
+            print("  ERROR: %s could not be processed (%s); measure a smaller copy of the image; "
+                  "skipping it" % (image_path, why))
+            run_images.append({"file": os.path.basename(image_path), "path": image_path,
+                               "error": "DecompressionBombError: " + why})
         except Exception as exc:
             # One unreadable or corrupt file used to abort the whole batch with a traceback
             # and no run_metadata.json at all (PT-25). Record it and carry on.
