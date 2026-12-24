@@ -76,7 +76,7 @@ def detect_single(path, plate_mm=None, small=False, watershed=False, published=F
          ppm, candidates, lawn_gray, plate) = pgui.run_detection(
              path, plate_size, scale == "small", bool(sensitive),
              scale=(None if legacy else scale), info=info)
-    embedded = False
+    embedded, scale_notes = False, []
     if not ppm:
         # No dish to calibrate from (e.g. an already-cropped plate). If the image carries
         # an embedded ImageJ/Fiji mm scale — like our own "Cropped plate for Fiji" export —
@@ -97,6 +97,9 @@ def detect_single(path, plate_mm=None, small=False, watershed=False, published=F
             dw = [EMBEDDED_SCALE_NOTE if w == plaque_qc.NO_DISH_WARNING else w for w in dw]
             if plate is None and EMBEDDED_SCALE_NOTE not in dw:
                 dw.append(EMBEDDED_SCALE_NOTE)
+        if embedded:
+            scale_notes = plate_crop.embedded_scale_notes(path, ppm, orig_bgr.shape[1])
+            dw = dw + scale_notes
         info["dish_warnings"] = dw
         if image_warnings and not plate:
             # the Measure flag line and the Batch Problem column build their no-dish sentence
@@ -113,7 +116,7 @@ def detect_single(path, plate_mm=None, small=False, watershed=False, published=F
                          if w == plaque_qc.dish_size_warning(2.0 * float(plate["radius"]))]
     except Exception:                         # no dish
         pass
-    info["plate_warnings"] = image_warnings + size_warnings + plate_warnings(plaques, ppm, orig_bgr=orig_bgr,
+    info["plate_warnings"] = image_warnings + size_warnings + scale_notes + plate_warnings(plaques, ppm, orig_bgr=orig_bgr,
                                                              plate=plate)
     return {
         "display_rgb": display_rgb,

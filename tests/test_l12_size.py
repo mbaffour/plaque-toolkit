@@ -183,3 +183,30 @@ def test_f6_no_bundled_plate_warns():
         for d in (dishes["ENCL_DIAMETER_PXL"].max(),
                   dishes[ad <= ad.min() + 0.05]["ENCL_DIAMETER_PXL"].max()):
             assert q.DISH_MIN_PX <= d <= q.DISH_MAX_PX, (f, d)
+
+
+# ------------------------------------------------------------------ ROB-F1 embedded scale
+def _tagged(path, x_res, y_res=None):
+    from PIL import Image
+    img = np.full((600, 800), 120, np.uint8)
+    img[::2] = 30                                   # no dish, but a usable grey range
+    Image.fromarray(img).save(path, tiffinfo={270: "ImageJ=1.54f\nunit=mm\n", 282: float(x_res),
+                                              283: float(y_res or x_res), 296: 1})
+    return str(path)
+
+
+@pytest.mark.parametrize("x_res,y_res,implausible,differ", [
+    (8.0, None, False, False), (2.0, None, True, False), (8.0, 10.0, False, True)])
+def test_f1_embedded_scale_is_said(tmp_path, x_res, y_res, implausible, differ):
+    from app import engine_api
+    d = engine_api.detect_single(_tagged(tmp_path / "c.tif", x_res, y_res), plate_mm=90,
+                                 scale="standard")
+    assert d["pxl_per_mm"] == pytest.approx(1.0 / x_res)
+    assert engine_api.EMBEDDED_SCALE_NOTE in d["dish_warnings"]
+    want = ("Scale read from the file: %.4g mm per pixel (%g pixels per mm), so the image is "
+            "%g mm wide." % (1.0 / x_res, x_res, 800 / x_res))
+    for key in ("dish_warnings", "plate_warnings"):
+        text = " ".join(d[key])
+        assert want in text
+        assert ("implausible for a plate photo" in text) is implausible
+        assert ("X and Y resolutions differ" in text) is differ
