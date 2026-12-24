@@ -172,3 +172,49 @@ def test_r_draws_what_python_draws(rscript, tmp_path_factory, tmp_path, name, un
     said = py_sentence(path, unit, center, error).replace("--unit plaque", "per plaque")
     assert r["sentence"] == said
     assert r["key_text"].endswith(said) or said in r["key_text"]
+
+
+# ---------------------------------------------------------------- V-analysis-5: the key's sections
+R_KEY = r'''
+a <- commandArgs(trailingOnly = TRUE)
+suppressMessages(suppressWarnings(source(a[1], chdir = TRUE)))
+out <- list()
+for (np in c(3, 8, 20)) for (ns in c(2, 4, 14)) {
+  e <- data.frame(label = c(paste0("s", seq_len(ns)), paste0("p", seq_len(np))),
+                  section = rep(c("sample", "plate"), c(ns, np)),
+                  kind = rep(c("patch", "marker"), c(ns, np)), colour = "#000000", edge = NA_character_,
+                  alpha = 1, shape = 21L, extra = FALSE, stringsAsFactors = FALSE)
+  for (w in list(NULL, 4, 7.8, 40)) {
+    r <- key_geometry(e, 14, max_width = w)$rows
+    out[[length(out) + 1]] <- list(ns = ns, np = np, width = if (is.null(w)) 0 else w,
+      label = r$label, section = r$section, kind = r$kind, col = r$col, pos = r$pos)
+  }
+}
+cat(jsonlite::toJSON(out, auto_unbox = TRUE), "\n")
+'''
+
+
+def test_r_key_plate_entries_stay_under_their_heading(rscript, tmp_path):
+    script = tmp_path / "key.R"
+    script.write_text(R_KEY)
+    r = subprocess.run([rscript, str(script), APP], capture_output=True, text=True, timeout=300,
+                       cwd=os.path.dirname(APP))
+    assert r.returncode == 0, r.stderr[-3000:]
+    for k in json.loads(r.stdout.strip().splitlines()[-1]):
+        what = (k["ns"], k["np"], k["width"])
+        # same entries, same order, same names, one heading per section
+        assert k["label"] == (["sample"] + ["s%d" % i for i in range(1, k["ns"] + 1)]
+                              + ["plate"] + ["p%d" % i for i in range(1, k["np"] + 1)]), what
+        cells = list(zip(k["col"], k["pos"]))
+        assert len(set(cells)) == len(cells), what
+        head = k["label"].index("plate")
+        first_col, first_row = cells[head]
+        sample_cols = [c for c, _ in cells[:head]]
+        for c, p in cells[head + 1:]:
+            assert c >= first_col, what
+            # an entry in the heading's column is below it; a further column holds plates only
+            assert (c == first_col and p > first_row) or c not in sample_cols, what
+        if k["width"] == 0:                       # the stand-alone key and the key beside the plot
+            assert max(p for _, p in cells) <= 12, what
+            if len(k["label"]) > 12 and k["np"] <= 11 and k["ns"] <= 11:
+                assert first_row == 1 and len({c for c, _ in cells[head:]}) == 1, what

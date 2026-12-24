@@ -1378,17 +1378,30 @@ key_geometry <- function(e, base_size = 14, max_width = NULL, family = "") {
   # CT-R3 F6: `max_width` (the figure's width, for a key placed below the plot) = as many columns as fit
   measured <- !is.null(max_width)
   lw <- if (measured) label_width_in(rows$label, base_size, family) else 0.105 * nchar(rows$label) * base_size / 14
+  # L12 V-analysis-5: a later section (the plates) never starts in a column it cannot finish: it takes
+  # a column of its own, and what it wraps into holds only that section, below the heading's row
+  size <- table(factor(rows$section, levels = unique(rows$section)))
   assign_cols <- function(ncols) {
     per <- ceiling(n / ncols)
+    if (!measured && length(size) > 1 && n > KEY_ROWS_PER_COL)   # room for a whole section, if 12 rows are
+      per <- max(per, min(KEY_ROWS_PER_COL, max(size)))
     col <- integer(n); pos <- integer(n); cc <- 1L; rr <- 0L
     for (i in seq_len(n)) {
-      # a section header never sits alone at the foot of a column
-      if (rr >= per || (rows$kind[i] == "header" && rr == per - 1L && rr > 0L)) { cc <- cc + 1L; rr <- 0L }
+      later <- rows$section[i] != rows$section[1]
+      new_section <- later && rows$kind[i] == "header" && rr > 0L && rr + size[[rows$section[i]]] > per
+      if (new_section) { cc <- cc + 1L; rr <- 0L }
+      else if (rr >= per) {
+        cc <- cc + 1L
+        rr <- if (later && rows$kind[i] != "header" && per >= 3L) 1L else 0L
+      }
       rr <- rr + 1L; col[i] <- cc; pos[i] <- rr
     }
     list(col = col, pos = pos)
   }
-  widths <- function(col) vapply(seq_len(max(col)), function(j) 0.6 + max(lw[col == j]), 0)
+  # L12 V-analysis-5: a later section's heading has no swatch before it, so "plate" over p1..p8 does not
+  # widen its column (the key stays beside the plot where it did)
+  need <- lw - ifelse(rows$kind == "header" & rows$section != rows$section[1], 0.35, 0)
+  widths <- function(col) vapply(seq_len(max(col)), function(j) 0.6 + max(need[col == j]), 0)
   ncols <- if (measured) n else ceiling(n / KEY_ROWS_PER_COL)
   as_ <- assign_cols(ncols)
   if (measured) {
