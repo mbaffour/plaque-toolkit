@@ -356,7 +356,8 @@ None of them changes a measured number.
   plaques, choose Small or Auto and detect again (on large haloed plaques the Small pass also outlines
   dark centres, so more is not always better)."* (with the Published engine it says **Small**). Look at
   the plate before you switch: on large haloed plaques a higher count can be dark centres, not new
-  plaques.
+  plaques. The count runs beside the app and is stopped as soon as you start other work, so it
+  never delays you; the packaged app does not make this check.
 - **Exposure.** *"The image is nearly black"*, *"nearly white"* or *"has very little contrast"* means
   plaques may be missed and the count cannot be trusted; the message says what to do. A nearly black
   16-bit file often holds 12- or 14-bit camera data: in Fiji use *Image > Adjust >
@@ -370,8 +371,9 @@ None of them changes a measured number.
 
 **Remembered settings.** The next launch starts with the dish size, engine, plaque size and **Place key
 on figure** switches you used last, the window size and the last folder. If a dish size, engine or
-plaque size differs from a first launch, the status line says *"Using your settings from last time"*
-and names them: check it, because a remembered dish size changes every mm value. **View > Reset to
+plaque size differs from a first launch, a line on that tab (Measure, Batch, Compare) says *"Using
+your settings from last time"* and names them: check it, because a remembered dish size changes every
+mm value. **View > Reset to
 defaults…** puts everything back.
 
 ## 5d. Desktop app — Batch
@@ -508,10 +510,13 @@ A script can rely on these (0 = the run did what was asked; a plate with zero pl
 |---|---|
 | Size tool: no `-i` / `-d`, both of them, or `-p` that is not a positive number | 2 |
 | Size tool: missing image or folder, empty folder, output folder that cannot be written (checked before measuring), any image failed | 1 |
-| `summarize_plates.py`: folder missing or holding no plaque CSVs | 1 |
+| Size tool: a file it would write is a symbolic link (checked before measuring) | 1 |
+| `summarize_plates.py`: folder missing or holding no plaque CSVs; with `-i`, an input image without a CSV (the table is still written) | 1 |
+| `summarize_plates.py --strict`: a Batch run did not finish, or plates in different folders share a name (nothing is written; without `--strict` the table is written with a NOTE, exit 0) | 3 |
 | `python -m app.batch_measure`: no images, output folder cannot be written, or any image failed | 1 |
 | `plaque_app.py` with an unknown option | 2 |
-| `make_figure.py` without a CSV to read | 1 |
+| `make_figure.py` without a CSV to read, or with nothing to plot (no figure is written) | 1 |
+| `make_figure.py`: the CSV lacks a column it needs (the message names them) | 2 |
 | `plaque_turbidity.py` without `-d` | 2 |
 | `plaque_turbidity.py`: no images found | 1 |
 | `plaque_turbidity.py`: some images failed | **0** — check for `errors.csv` |
@@ -555,7 +560,8 @@ a count or titer experiment. `summarize_plates.py` lists it with `N_PLAQUES = 0`
 `-i <input folder>` as well and any image that produced **no** CSV at all is listed with
 `CSV_FOUND = False`, so a processing failure is not mistaken for a genuine zero. With
 `-r/--recursive`, `summarize_plates.py` also reads the app's `data_<plate>.csv` (Export all) and the
-Batch tab's `out_batch/<plate>/` files, and its `MM_CALIBRATED` column says whether each plate's
+Batch tab's `out_batch/<plate>/` files (when two folders hold a plate of the same name, both are
+kept and named by their folder path, with a NOTE), and its `MM_CALIBRATED` column says whether each plate's
 mm values were calibrated (blank when the CSV had no rows). The analysis helpers
 `compile_excel.py`, `plot_sensitive_violin.py` and `make_figure.py` take `--order WT,2-4,DTR` to
 fix the sample order; `measure_samples.py` and `run_viralplaque.py` take `--no-small` (and

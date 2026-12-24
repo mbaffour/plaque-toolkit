@@ -93,6 +93,13 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   beside a figure with no outlines (also in Batch), and "Legend key..." could not write JPEG
   although the figure can. The dashed orange dish circle and the red selection are on-screen
   aids, in no saved file and in no key; the tooltips say so.
+* Found by the verification pass and fixed: Batch "Legend key..." gave two photos with the same
+  stem (`x.tif`, `x.png`) one file name, so one plate's key and text were overwritten (the keys
+  now carry the run's own names, `out_x_tif_legend_*` and `out_x_png_legend_*`, and the status
+  line counts the files really written); the `-debug` overlay's key listed the red "rejected:
+  small irregular outline" class although grey was painted over every red outline (red is now
+  drawn last; a class with no visible pixel is not listed); `make_figure.py`'s legend text said
+  "filled violin" for an entry its key draws as a rectangle (now "filled rectangles").
 
 ### Wrong answers that are now caught or explained
 
@@ -105,6 +112,19 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   photo or X and Y differ).
 * `--check-small` (size command line) says when the Small pass finds at least twice as many
   plaques as Standard and 10 or more extra.
+* **A plate with zero plaques crashed `summarize_plates.py`, `compile_excel.py` and
+  `make_figure.py`** on Batch output (a Batch of the 17 bundled plates was enough; present
+  since November). Fixed; such a plate is a row with `N_PLAQUES = 0`.
+* **`summarize_plates.py -r` kept one row when two run folders held a plate of the same name.**
+  Both are kept now, named by their folder path (`runA/pl/Plate_1`), with a NOTE. A summary
+  without such names is byte-identical to before. `--strict` (new) writes nothing and exits 3
+  when a Batch run did not finish or names are shared.
+* `make_figure.py` no longer "saves" a figure of 0 samples with exit 0 (exit 1, no file), and
+  names the columns it needs when the CSV lacks one (exit 2) instead of a traceback.
+* The size tool reads an image's declared size before decoding it: a warning from 100
+  megapixels, a refusal above 1000 (a 111 KB file can declare gigabytes of pixels). The image
+  library's own limit of about 179 megapixels for JPEG and HEIC is unchanged; above it the
+  user now gets one plain line.
 * A Batch that is stopped or fails no longer leaves combined tables that look finished.
 * macOS `._name` files on USB drives no longer fail a whole folder run; pictures that are not
   measured because of their name or format are listed.
@@ -145,9 +165,11 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   earlier run are cleared by a new run and marked as old when the folder or settings change.
 * **Measure:** after a Standard detection a background Small pass adds one information line when
   it finds at least twice as many plaques and 10 or more extra (on large haloed plaques the Small
-  pass also outlines dark centres, so more is not always better). It changes no number; a
-  Re-detect started while it runs waits for it; `PLAQUE_NO_SMALL_CHECK=1` in the environment
-  switches it off. A dark, bright or flat photo is
+  pass also outlines dark centres, so more is not always better). It changes no number. It runs
+  in a process of its own and is stopped when you start other work (the first version held up
+  the next image or Batch for 10-50 s; found by verification, measured delay now 0.02 s);
+  `PLAQUE_NO_SMALL_CHECK` set to any non-empty value switches it off; the packaged app does
+  not make this check. What it found has its own line. A dark, bright or flat photo is
   named as the cause on Measure, Batch and Compare instead of the "choose Small or Auto" hint.
   The toolbar takes two rows instead of three at the default window size (plate image
   21 % -> 29 % of the window); labels, scale bar and Select / Deselect all moved under More.
@@ -178,6 +200,12 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   has headings; table columns are not cut off.
 * Canvas: trackpad scrolling zooms smoothly and pinch zooms; each tool has its own cursor; Esc
   cancels the action in progress.
+* "Save results" and "Export all" that fail say what happened in one sentence (with "Show
+  Details...") and offer another folder; a photo folder that cannot be written is asked about
+  before anything is written, as in Batch. Measure, Batch and Compare each show their own
+  remembered settings on the tab (dismissible) instead of one status-bar line. Compare clears
+  the results of an earlier run when a new one starts and marks them when an input changes.
+  Help has "What changed for my results" (UPGRADING).
 * A rare crash inside Qt's event delivery is explained and closed off. Three test runs crashed
   this way on 2026-12-24. Cause: Python's cyclic garbage collector runs on whichever thread
   allocates, and on a measuring thread it could destroy Qt objects (a dropped table model, an
@@ -208,6 +236,10 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   and are pinned to commit SHAs. Four committed records no longer carry a local path.
   Precise does not go online or install packages by itself. The photo web app deletes photo
   copies after measuring.
+* The size tool refuses to write when a file it would write in the output folder is a symbolic
+  link (it wrote through the link before, changing the file it points to). The output folder
+  itself may be a link: it is the folder you chose. Not covered: `-debug` step pictures and
+  the `--upstream-exact` temporary file.
 * Windows launchers quote dropped file names. **Not verified on Windows.**
 * Source installs include SciPy (Analyze and Fiji agreement need it).
 
