@@ -13,8 +13,10 @@ would bias every mean count and titer upward. See AUDIT-2026-09.md (PT-3).
 """
 import argparse
 import glob
+import json
 import os
 import re
+import sys
 
 import pandas as pd
 
@@ -110,7 +112,33 @@ def _find_csvs(out_dir, recursive=False):
     return sorted(out.items())
 
 
-def summarize(out_dir, images_dir=None, recursive=False):
+# L12 SEC-S2: a spreadsheet runs a cell that starts with one of these as a formula
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _safe_cell(v):
+    """A text cell prefixed with ' when a spreadsheet would run it; numbers are untouched."""
+    return "'" + v if isinstance(v, str) and v.startswith(FORMULA_STARTS) else v
+
+
+def stale_csvs(out_dir):
+    """L12 ROB-F9: the data-green files in `out_dir` that the latest run there did not write,
+    by its run_metadata.json ([] when that file does not list any CSV)."""
+    try:
+        with open(os.path.join(out_dir, "run_metadata.json"), encoding="utf-8") as fh:
+            images = json.load(fh)["images"]
+        written = {i["csv"] for i in images if i.get("csv")}
+    except Exception:
+        return []
+    if not written:
+        return []
+    return sorted(n for n in os.listdir(out_dir)
+                  if n.startswith(PREFIX) and n.endswith(SUFFIX) and n not in written)
+
+
+def summarize(out_dir, images_dir=None, recursive=False, status=None):
+    """Write summary.csv; returns its path, or None when there is nothing to summarise.
+    ``status`` (a dict) receives "no_csv": the input images that produced no CSV."""
     rows = []
     seen = set()
     for plate, csv in _find_csvs(out_dir, recursive):
@@ -126,6 +154,8 @@ def summarize(out_dir, images_dir=None, recursive=False):
                 seen.add(stem)
                 missing.append(stem)
                 rows.append(_stats_row(stem, None, csv_found=False))
+    if status is not None:
+        status["no_csv"] = list(missing)
 
     if not rows:
         print("No %s*%s files found in %s" % (PREFIX, SUFFIX, out_dir))
@@ -141,6 +171,7 @@ def summarize(out_dir, images_dir=None, recursive=False):
     df = df.iloc[sorted(range(len(df)), key=lambda i: _natural_key(df["PLATE"].iloc[i]))]
     df = df.reset_index(drop=True)
     out = os.path.join(out_dir, "summary.csv")
+    df["PLATE"] = df["PLATE"].map(_safe_cell)
     df.to_csv(out, index=False)
     print(df.to_string(index=False))
     if "N_SIZED" in df.columns:
@@ -148,7 +179,8 @@ def summarize(out_dir, images_dir=None, recursive=False):
             if r["N_SIZED"] != r["N_PLAQUES"]:
                 print("%s: %s (the size columns use only plaques whose size is reliable; "
                       "see QC_FLAG)" % (r["PLATE"], plaque_qc.sizes_from_phrase(r["N_SIZED"], r["N_PLAQUES"])))
-    n_zero = int((df["N_PLAQUES"] == 0).sum())
+    # a plate with no CSV failed or was never measured: not an observation of 0 (L12)
+    n_zero = int(((df["N_PLAQUES"] == 0) & df["CSV_FOUND"]).sum())
     if n_zero:
         print(f"\nNote: {n_zero} plate(s) have N_PLAQUES = 0. That is a real observation "
               f"and is included in this table on purpose.")
@@ -161,6 +193,12 @@ def summarize(out_dir, images_dir=None, recursive=False):
               f"({', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}). They are listed "
               f"with CSV_FOUND = False and N_PLAQUES = 0 -- check whether they failed to process, "
               f"because that is NOT the same as a genuine zero count.")
+    stale = stale_csvs(out_dir)
+    if stale:
+        print(f"NOTE: {len(stale)} file(s) in {out_dir} were not written by the latest run there "
+              f"(run_metadata.json) and are in this table: {', '.join(stale[:5])}"
+              f"{'...' if len(stale) > 5 else ''}. If they are left over from an earlier run, "
+              f"move them out and summarise again.")
     print(f"\nWrote {out}  ({len(df)} plates)")
     return out
 
@@ -175,4 +213,13 @@ if __name__ == "__main__":
     ap.add_argument("-r", "--recursive", action="store_true",
                     help="also look in sub-folders (the app's Batch tab writes out_batch/<plate>/)")
     a = ap.parse_args()
-    summarize(a.out, a.images, a.recursive)
+    # L12 ROB-F15: a missing folder or a plate without a CSV is a failure, not exit 0
+    for flag, folder in (("-o", a.out), ("-i", a.images)):
+        if folder is not None and not os.path.isdir(folder):
+            sys.exit("ERROR: %s folder not found: %s" % (flag, folder))
+    status = {}
+    if summarize(a.out, a.images, a.recursive, status) is None:
+        sys.exit(1)
+    if status.get("no_csv"):
+        sys.exit("ERROR: %d input image(s) have no CSV (see above); summary.csv was written "
+                 "with them marked CSV_FOUND = False." % len(status["no_csv"]))

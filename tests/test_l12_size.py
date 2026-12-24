@@ -308,3 +308,52 @@ def test_f7_unusual_plate_size_warns_once(tmp_path):
     assert r.stdout.count("WARNING: -p 9 mm is outside the usual 30-200 mm") == 1
     r = _cli(["-i", SAMPLE, "-p", "90", "-o", "q"], tmp_path)
     assert "outside the usual" not in r.stdout
+
+
+# ------------------------------------------------------------------ summarize_plates
+def _sum(tmp_path, *args):
+    return _cli(list(args), tmp_path, script="summarize_plates.py")
+
+
+def _green(folder, name):
+    (folder / ("data-green-%s.csv" % name)).write_text(
+        "INDEX_COL,DIAMETER_MM,AREA_MM2\n1,-2.5,4.0\n2,3.0,7.0\n")
+
+
+def test_f15_summarize_exit_codes(tmp_path):
+    assert _sum(tmp_path, "-o", "nope").returncode == 1
+    (tmp_path / "o").mkdir()
+    assert _sum(tmp_path, "-o", "o").returncode == 1
+    _green(tmp_path / "o", "a")
+    assert _sum(tmp_path, "-o", "o").returncode == 0
+    (tmp_path / "in").mkdir()
+    shutil.copy(SAMPLE, tmp_path / "in" / "a.tif")
+    shutil.copy(SAMPLE, tmp_path / "in" / "failed.tif")
+    r = _sum(tmp_path, "-o", "o", "-i", "in")
+    assert r.returncode == 1 and "1 input image(s) have no CSV" in r.stderr
+    assert "real observation" not in r.stdout and "failed" in (tmp_path / "o" / "summary.csv").read_text()
+
+
+def test_f9_leftover_csv_is_named(tmp_path):
+    (tmp_path / "in").mkdir()
+    shutil.copy(SAMPLE, tmp_path / "in" / "a.tif")
+    assert _cli(["-d", "in", "-o", "o"], tmp_path).returncode == 0
+    assert "not written by the latest run" not in _sum(tmp_path, "-o", "o").stdout
+    _green(tmp_path / "o", "old")
+    out = _sum(tmp_path, "-o", "o").stdout
+    assert "NOTE: 1 file(s) in o were not written by the latest run" in out
+    assert "data-green-old.csv" in out
+
+
+def test_s2_formula_names_are_text_and_numbers_untouched(tmp_path):
+    import pandas as pd
+    o = tmp_path / "o"
+    o.mkdir()
+    for name in ("=1+1", "@SUM(1)", "plate"):
+        _green(o, name)
+    assert _sum(tmp_path, "-o", "o").returncode == 0
+    df = pd.read_csv(o / "summary.csv")
+    assert sorted(df["PLATE"]) == ["'=1+1", "'@SUM(1)", "plate"]
+    assert df["DIAM_MM_MAX"].tolist() == [3.0, 3.0, 3.0]
+    import summarize_plates as sp
+    assert sp._safe_cell(-2.5) == -2.5 and sp._safe_cell("-x") == "'-x"
