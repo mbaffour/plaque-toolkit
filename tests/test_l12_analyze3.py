@@ -5,10 +5,13 @@ Synthetic inputs with a fixed seed and the shipped example only."""
 import contextlib
 import functools
 import io
+import json
 import os
+import re
 import subprocess
 import sys
 import threading
+import zipfile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -19,9 +22,12 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, ROOT)
+sys.path[:0] = [os.path.join(ROOT, "plaque_stats"), ROOT, HERE]
 
-from plaque_stats import plaque_stats as ps  # noqa: E402
+# the engine as the Shiny app and its tests import it (by file); the desktop tab accepts either
+import plaque_stats as ps  # noqa: E402
+if not hasattr(ps, "run"):                                  # the folder was imported first
+    from plaque_stats import plaque_stats as ps  # noqa: E402
 
 EXAMPLE = os.path.join(ROOT, "plaque_stats", "example_data_long.csv")
 
@@ -163,3 +169,91 @@ def test_the_desktop_zip_swaps_no_engine_attribute():
         assert not hasattr(study_jobs, gone), gone
     src = open(os.path.join(ROOT, "app", "study_tab.py"), encoding="utf-8").read()
     assert "setattr(ps" not in src and "study_jobs.replaced" not in src
+
+
+# --------------------------------------------------------------------------- 3: one preset table
+def _svg_size_and_smallest(data):
+    """(width mm, height mm, smallest text pt) of an SVG with editable text."""
+    svg = data.decode("utf-8")
+    sizes = [float(x) for x in re.findall(r'font(?:-size)?:[^;"]*?([\d.]+)px', svg)]
+    assert len(sizes) == svg.count("<text") > 3
+    w, h = re.search(r'<svg[^>]*?width="([\d.]+)pt" height="([\d.]+)pt"', svg).groups()
+    return float(w) / 72 * 25.4, float(h) / 72 * 25.4, min(sizes)
+
+
+@pytest.fixture
+def tab(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    import app.ui as appui
+    for name in ("information", "warning", "critical", "question"):
+        monkeypatch.setattr(QMessageBox, name, staticmethod(lambda *a, **k: QMessageBox.Ok))
+    win = appui.MainWindow()
+    qtbot.addWidget(win)
+    t = win.study_tab
+    t._load_frame(pd.read_csv(EXAMPLE))
+    t.analyse_btn.click()
+    assert t.err.text() == ""
+    return t
+
+
+def _save_as(monkeypatch, path):
+    from PySide6.QtWidgets import QFileDialog
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(path), "")))
+
+
+@pytest.mark.parametrize("preset", ["single", "double"])
+def test_a_preset_gives_the_same_size_and_text_in_the_desktop_web_and_run(tab, monkeypatch, tmp_path,
+                                                                          preset):
+    import app_py as web
+    import test_l12_stats2 as web_case
+    tab.size_sel.setCurrentIndex(tab.size_sel.findData(preset))
+    p = ps.SIZE_PRESETS[preset]
+    opts = tab._opts("diam")
+    assert (opts["width"], opts["height"], opts["size_scale"]) == (p["width"], p["height"], p["size_scale"])
+    _save_as(monkeypatch, tmp_path / "desk.svg")
+    tab.savefig_btn.click()
+    desk = _svg_size_and_smallest((tmp_path / "desk.svg").read_bytes())
+    said = re.search(r"will be (\d+) × (\d+) mm", tab.size_lbl.text()).groups()
+    assert [int(x) for x in said] == pytest.approx(desk[:2], abs=1) and p["label"] in tab.size_lbl.text()
+    df = web.read_upload(EXAMPLE)[0]
+    a = web.compute(df, web_case._sel(df, size_preset=preset))
+    webbed = _svg_size_and_smallest(web.fig_bytes(web.make_figure(a), "svg"))
+    with contextlib.redirect_stdout(io.StringIO()):
+        ps.run(dict({k: p[k] for k in ("width", "height", "size_scale")}, data=_wide(), value="diameter_mm",
+                    out=str(tmp_path / "cli"), formats=["svg"], dpi=80))
+    cli = _svg_size_and_smallest((tmp_path / "cli" / "violin_diameter_mm.svg").read_bytes())
+    print(preset, "desktop/web/run (mm, mm, smallest pt):", desk, webbed, cli)
+    for other in (webbed, cli):
+        assert other == pytest.approx(desk, abs=0.3), (desk, webbed, cli)
+    assert desk[0] <= p["column_mm"] + 0.2 and desk[2] >= 6.0
+    # the ZIP holds the same figure, and says which size it is
+    _save_as(monkeypatch, tmp_path / "all.zip")
+    tab.zip_btn.click()
+    z = zipfile.ZipFile(tmp_path / "all.zip")
+    assert _svg_size_and_smallest(z.read("violin_diameter_mm.svg")) == pytest.approx(desk, abs=0.01)
+    cfg = json.loads(z.read("run_config_diameter_mm.json"))
+    assert cfg["size_scale"] == p["size_scale"]
+    assert [x * 25.4 for x in cfg["figure_size_in"]] == pytest.approx(desk[:2], abs=0.3)
+    # the key is in the figure's font at the figure's sizes
+    _save_as(monkeypatch, tmp_path / "key.svg")
+    tab._save_key()
+    key_svg = (tmp_path / "key.svg").read_text()
+    from plaque_stats import legend_key
+    key = legend_key.from_figure(tab._build_fig(tab._opts("diam")))
+    assert 6.0 <= key["fontsize"] < 9.0 and "DejaVu Sans" in key_svg
+    assert min(float(x) for x in re.findall(r'font(?:-size)?:[^;"]*?([\d.]+)px', key_svg)) >= 6.0
+
+
+def test_custom_gives_the_users_own_size_back(tab):
+    tab.width_in.setValue(6.5)
+    tab.height_in.setValue(4.2)
+    tab.point_size.setValue(11)
+    before = tab._opts("diam")
+    for name in ("single", "double"):
+        tab.size_sel.setCurrentIndex(tab.size_sel.findData(name))
+        assert tab._opts("diam")["width"] == ps.SIZE_PRESETS[name]["width"]
+        assert tab._opts("diam")["point_size"] == 11                  # scaled by the preset, as on the web
+    tab.size_sel.setCurrentIndex(0)
+    assert (tab.width_in.value(), tab.height_in.value(), tab.point_size.value()) == (6.5, 4.2, 11)
+    assert tab._opts("diam") == before and "size_scale" not in before
+    assert not hasattr(type(tab), "SIZE_PRESETS")                     # no numbers of its own

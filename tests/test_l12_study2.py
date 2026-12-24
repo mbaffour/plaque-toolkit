@@ -261,7 +261,10 @@ def _svg_text_pt(path):
     return min(sizes), width_pt / 72 * 25.4
 
 
-@pytest.mark.parametrize("preset,mm,height,point", [("single", 85, 3.0, 8.0), ("double", 174, 4.5, 14.0)])
+# L12 analyze3: the engine's presets (83 x 80 mm and 174 x 115 mm, saved with its margin); the
+# point size is no longer changed by a preset
+@pytest.mark.parametrize("preset,mm,height,point", [("single", 85, 80 / 25.4, 16.0),
+                                                    ("double", 174, 115 / 25.4, 16.0)])
 def test_uxa2_a_size_preset_exports_at_the_column_width_with_readable_text(
         st, monkeypatch, tmp_path, preset, mm, height, point):
     st.analyse_btn.click()
@@ -270,12 +273,12 @@ def test_uxa2_a_size_preset_exports_at_the_column_width_with_readable_text(
     monkeypatch.setattr(st, "_redraw", lambda: (redraws.append(1), real()))
     st.size_sel.setCurrentIndex(st.size_sel.findData(preset))
     assert len(redraws) == 1
-    assert st.width_in.value() == pytest.approx(mm / 25.4, abs=0.01)
-    assert (st.height_in.value(), st.point_size.value()) == (height, point)
+    assert st.width_in.value() == pytest.approx(ST._engine().SIZE_PRESETS[preset]["width"], abs=0.01)
+    assert st.height_in.value() == pytest.approx(height, abs=0.05) and st.point_size.value() == point
     save_as(monkeypatch, tmp_path / "f.svg")
     st.savefig_btn.click()
     smallest, width_mm = _svg_text_pt(tmp_path / "f.svg")
-    assert mm - 0.5 < width_mm <= mm and smallest >= 6.0
+    assert 0.94 * mm < width_mm <= mm + 0.2 and smallest >= 6.0
     save_as(monkeypatch, tmp_path / "k.svg")
     st._save_key()
     assert _svg_text_pt(tmp_path / "k.svg")[0] >= 6.0
@@ -290,7 +293,7 @@ def test_uxa2_custom_is_the_default_and_a_typed_size_returns_to_it(st):
     st.size_sel.setCurrentIndex(1)
     st.width_in.setValue(5.0)
     assert st.size_sel.currentData() is None and st.width_in.value() == 5.0
-    assert st.height_in.value() == 3.0
+    assert st.height_in.value() == pytest.approx(80 / 25.4, abs=0.05)
 
 
 # --------------------------------------------------------------------------- UXA-16

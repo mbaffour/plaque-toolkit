@@ -1028,15 +1028,19 @@ class StudyTab(QWidget):
         self.jitter = QDoubleSpinBox(); self.jitter.setRange(0, 0.30); self.jitter.setValue(0.08); self.jitter.setSingleStep(0.01); self.jitter.setDecimals(2)
         self.alpha = QDoubleSpinBox(); self.alpha.setRange(0.05, 1.0); self.alpha.setValue(0.55); self.alpha.setSingleStep(0.05); self.alpha.setDecimals(2)
         self.alpha.setToolTip("Violin opacity: higher = more solid (0.55 is the default look).")
-        # L12 UXA-2: down to a journal's single column (3.34 in = 85 mm); the engine has no minimum
-        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.34, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
+        # L12 UXA-2: down to a journal's single column (the preset is 83 mm = 3.27 in); the engine has no minimum
+        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.2, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
         self.height_in = QDoubleSpinBox(); self.height_in.setRange(3, 12); self.height_in.setValue(5.2); self.height_in.setSingleStep(0.2); self.height_in.setDecimals(1)
         self.size_sel = QComboBox()
-        for lab, key in [("Custom", None), ("Single column (85 mm)", "single"),
-                         ("Double column (174 mm)", "double")]:
-            self.size_sel.addItem(lab, key)
-        self.size_sel.setToolTip("A journal's column width: sets width, height and point size. The figure "
-                                 "is drawn at its final size, so place it at 100 % (do not rescale it).")
+        # L12 analyze3: the engine's own presets (labels and numbers), as the web app and run()
+        self.size_sel.addItem("Custom", None)
+        presets = _engine().SIZE_PRESETS if self._stats_ok else {}   # Light build: Custom only
+        for key, preset in presets.items():
+            self.size_sel.addItem(preset["label"], key)
+        self.size_sel.setToolTip("A journal's column width: sets width, height and the text and line "
+                                 "sizes. The figure is drawn at its final size, so place it at 100 % "
+                                 "(do not rescale it).")
+        self._own_size = None                # the user's width and height while a preset is chosen
         self.dpi_in = QSpinBox(); self.dpi_in.setRange(72, 600); self.dpi_in.setValue(300); self.dpi_in.setSingleStep(50)
         self.dpi_in.setToolTip("Resolution of every raster export (Save figure, legend key, ZIP), TIFF included.")
         self.seed_in = QSpinBox(); self.seed_in.setRange(0, 9999); self.seed_in.setValue(7)
@@ -1073,7 +1077,7 @@ class StudyTab(QWidget):
                            self.frame_cb], hspace=12))
 
         self.size_sel.currentIndexChanged.connect(self._on_size_preset)
-        for sp in (self.width_in, self.height_in, self.point_size):
+        for sp in (self.width_in, self.height_in):
             sp.valueChanged.connect(self._on_size_edited)
         # wire every cosmetic control to a live redraw
         self.center_sel.currentIndexChanged.connect(self._sync_controls)
@@ -1092,23 +1096,34 @@ class StudyTab(QWidget):
         self._sync_controls()
         return box
 
-    # L12 UXA-2: (width in, height in, point size). Rounded down to the column (84.8 and 174.0 mm).
-    # The engine's text sizes are fixed points, so drawing AT the column width is what keeps them
-    # readable; the point size shrinks with the plot.
-    SIZE_PRESETS = {"single": (3.34, 3.0, 8.0), "double": (6.85, 4.5, 14.0)}
+    def _size_preset(self):
+        """The engine's preset chosen under "Figure size", or None for Custom."""
+        key = self.size_sel.currentData()
+        return _engine().SIZE_PRESETS.get(key) if key else None
 
     def _on_size_preset(self, *_):
-        preset = self.SIZE_PRESETS.get(self.size_sel.currentData())
-        if preset is None:                      # Custom: the numbers stay as they are
-            return
-        for sp, value in zip((self.width_in, self.height_in, self.point_size), preset):
+        """L12 analyze3: the boxes SHOW the preset's width and height (_opts takes the engine's
+        exact numbers); Custom gives the user's own back. The point size stays the user's: the
+        preset scales it with the rest, as in the web app."""
+        preset = self._size_preset()
+        boxes = (self.width_in, self.height_in)
+        if preset is None:
+            if self._own_size is None:
+                return
+            values, self._own_size = self._own_size, None
+        else:
+            if self._own_size is None:
+                self._own_size = tuple(sp.value() for sp in boxes)
+            values = (preset["width"], preset["height"])
+        for sp, value in zip(boxes, values):
             sp.blockSignals(True)
             sp.setValue(value)
             sp.blockSignals(False)
         self._on_cosmetic()                     # one redraw
 
     def _on_size_edited(self, *_):
-        """A width, height or point size typed by hand is no longer the preset."""
+        """A width or height typed by hand is no longer the preset."""
+        self._own_size = None
         self.size_sel.blockSignals(True)
         self.size_sel.setCurrentIndex(0)
         self.size_sel.blockSignals(False)
@@ -1970,6 +1985,9 @@ class StudyTab(QWidget):
         o["violin_alpha"] = float(self.alpha.value())
         o["width"] = float(self.width_in.value())
         o["height"] = float(self.height_in.value())
+        preset = self._size_preset()                 # L12 analyze3: exactly as the web app does
+        if preset:
+            o.update(width=preset["width"], height=preset["height"], size_scale=preset["size_scale"])
         o["dpi"] = int(self.dpi_in.value())
         o["seed"] = int(self.seed_in.value())
         default_y = "Diameter (mm)" if metric_key == "diam" else "Area (mm²)"
@@ -2620,7 +2638,8 @@ class StudyTab(QWidget):
             # CT-R2 F4/F19: the size the figure really has (a key below makes it taller), taken
             # BEFORE a canvas is attached (a Qt canvas resizes its figure)
             self._fig_size = tuple(float(x) for x in fig.get_size_inches())
-            self.size_lbl.setText(self._size_note(self._fig_size, opts, "Saved figures will be"))
+            self.size_lbl.setText(self._size_note(self._file_size(fig, opts), opts,
+                                                  "Saved figures will be"))
         except (Exception, SystemExit) as e:                      # noqa: BLE001 -- CT-R1 F1/F19
             # the old figure no longer matches the controls: take it off screen, keep the results
             self._clear_fig_area(restore_placeholder=True)
@@ -2640,11 +2659,29 @@ class StudyTab(QWidget):
                 b.setEnabled(True)
 
     @staticmethod
-    def _size_note(size, opts, lead="Saved at"):
+    def _file_size(fig, opts):
+        """(width, height) in inches of the figure as _save_figure_file writes it."""
+        if opts.get("size_scale"):
+            return tuple(_engine().saved_size_in(fig, int(opts["dpi"])))
+        return tuple(float(x) for x in fig.get_size_inches())
+
+    def _size_note(self, size, opts, lead="Saved at"):
         """'Saved at 6.0 × 7.5 in: the key was placed below, so the figure is taller than the 5.4 in
         asked for.' (CT-R2 F4: the status and the ZIP used to report the size asked for)."""
         w, h = size
         txt = "%s %.1f × %.1f in" % (lead, w, h)
+        preset = self._size_preset()
+        if preset and opts.get("size_scale"):              # L12 analyze3: what matters is mm
+            mm = _engine().MM_PER_IN
+            txt = "%s %.0f × %.0f mm (%.1f × %.1f in), %s" % (lead, w * mm, h * mm, w, h, preset["label"])
+            if w * mm > preset["column_mm"] + 0.2:
+                return txt + (": wider than the column (long labels need room), so it would be scaled "
+                              "down and the text made smaller; shorten the sample names or use the wider "
+                              "preset.")
+            if h > preset["height"] + 0.15:
+                return txt + (": taller than the preset (%s)." % ("the key is below the plot" if opts.get("legend")
+                                                                  else "long labels or notes need room"))
+            return txt + "."
         aw, ah = float(opts["width"]), float(opts["height"])
         if abs(h - ah) > 0.05 and abs(w - aw) <= 0.05:
             return txt + (": the key was placed below, so the figure is %s than the %.1f in asked for."
@@ -2861,12 +2898,17 @@ class StudyTab(QWidget):
         want = next((e for k, e in self._EXT_FOR.items() if (sel or "").startswith(k)), ".png")
         return path + want
 
-    def _save_figure_file(self, fig, path, dpi):
-        """One rule for every figure file (Save figure and the ZIP): the chosen size in inches
-        exactly (no tight crop) at the Export DPI (CT-R1 F20)."""
+    def _save_figure_file(self, fig, path, opts):
+        """One rule for every figure file (Save figure and the ZIP), at the Export DPI: Custom
+        is the chosen size in inches exactly, no tight crop (CT-R1 F20); a journal preset is
+        saved by the engine's rule, so the file is the web app's and run()'s size (L12 analyze3)."""
         import matplotlib
+        dpi = int(opts["dpi"])
+        if opts.get("size_scale"):
+            _engine().save_figure_file(fig, path, dpi)
+            return
         ext = os.path.splitext(path)[1].lower()
-        kw = {"dpi": int(dpi), "facecolor": "white"}
+        kw = {"dpi": dpi, "facecolor": "white"}
         if ext in (".tif", ".tiff"):
             kw["pil_kwargs"] = {"compression": "tiff_lzw"}
         with matplotlib.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42, "ps.fonttype": 42}):
@@ -2885,8 +2927,8 @@ class StudyTab(QWidget):
         dpi = int(opts["dpi"])
         try:
             fig = self._build_fig(opts)    # a FRESH figure at exactly the configured size
-            size = tuple(float(x) for x in fig.get_size_inches())
-            self._save_figure_file(fig, path, dpi)
+            size = self._file_size(fig, opts)
+            self._save_figure_file(fig, path, opts)
         except (Exception, SystemExit) as e:                      # noqa: BLE001
             self._warn("Could not save figure: %s" % _stats_message(e)); return
         # CT-R2 F4: the size the file really has, and why it differs from the one asked for
@@ -3033,9 +3075,9 @@ class StudyTab(QWidget):
                 shown = {}
 
                 def save(fig, base, _args):
-                    shown["size"] = [round(float(x), 3) for x in fig.get_size_inches()]
+                    shown["size"] = [round(float(x), 3) for x in self._file_size(fig, opts)]
                     for fmt in formats:
-                        self._save_figure_file(fig, "%s.%s" % (base, fmt), opts["dpi"])
+                        self._save_figure_file(fig, "%s.%s" % (base, fmt), opts)
                     shown["text"] = self._figure_text(fig)
                 ps.run(args, computed=pl["computed"], save_figure=save,
                        draw=lambda: self._build_fig(opts, (kind, pl)))

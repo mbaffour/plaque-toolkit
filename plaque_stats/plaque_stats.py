@@ -3804,13 +3804,25 @@ def _prov(args):
     return prov
 
 
+def save_figure_file(fig, path, dpi):
+    """The engine's rule for one figure file (format from the extension): tight box with a small
+    margin. The journal SIZE_PRESETS are made for it, so every front-end saves a preset figure
+    with this (L12 analyze3)."""
+    kw = {"dpi": dpi, "bbox_inches": "tight", "facecolor": "white"}
+    if os.path.splitext(path)[1].lower() in (".tif", ".tiff"):
+        kw["pil_kwargs"] = {"compression": "tiff_lzw"}
+    with matplotlib.rc_context(_FIG_RC):
+        fig.savefig(path, **kw)
+
+
+def saved_size_in(fig, dpi):
+    """(width, height) in inches of the file save_figure_file() writes for `fig` at `dpi`."""
+    return _final_size(fig, dpi=dpi)
+
+
 def _save_fig(fig, base, args):
     for fmt in args["formats"]:
-        kw = {"dpi": args["dpi"], "bbox_inches": "tight", "facecolor": "white"}
-        if fmt in ("tif", "tiff"):
-            kw["pil_kwargs"] = {"compression": "tiff_lzw"}
-        with matplotlib.rc_context(_FIG_RC):
-            fig.savefig("%s.%s" % (base, fmt), **kw)
+        save_figure_file(fig, "%s.%s" % (base, fmt), args["dpi"])
 
 
 def grouped_ignored_notes(args):
