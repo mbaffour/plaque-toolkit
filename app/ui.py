@@ -286,6 +286,15 @@ def _clear_status_on_hide(widget):
         pass
 
 
+def _exposure_of(texts):
+    """The plaque_qc.EXPOSURE_CAUSES entry (nearly black / nearly white / no contrast) that the
+    warnings `texts` name, or None. Such a plate is not told to try another Plaque size: the
+    picture is the problem (L12 ROB-F16)."""
+    import plaque_qc
+    joined = " ".join(str(t) for t in texts or () if not _is_blank(t)).lower()
+    return next((c for c in plaque_qc.EXPOSURE_CAUSES if c in joined), None)
+
+
 def _ask_other_folder(parent, sentence):
     """One question for a results folder that cannot be written: True = choose another one."""
     box = QMessageBox(QMessageBox.Warning, "Results cannot be saved there", "", QMessageBox.Cancel,
@@ -1334,8 +1343,9 @@ class MeasureTab(QWidget):
         import plaque_qc
         # (the no-dish sentence is said once, below, from the CURRENT calibration: a plate set
         # by hand or a Ruler scale must not keep "pixels only" from detection time)
+        exposed = _exposure_of(det.get("dish_warnings"))
         for w in det.get("dish_warnings") or []:
-            if w != plaque_qc.NO_DISH_WARNING:
+            if w != plaque_qc.NO_DISH_WARNING and not _exposure_of([w]):
                 note(self._SCALE_DOUBT, w)
         # CT-R3 F8: the reason ("no round contour ...") is said once, inside the no-dish
         # sentence below (it was a second "No dish found" sentence here)
@@ -1368,7 +1378,7 @@ class MeasureTab(QWidget):
         n_excl = n - len(stats_df)
         # Standard (the default) can find no plaque at all on a plate of small plaques: say what
         # to do (the same sentence as the Batch and Compare tabs; no detection logic)
-        if not len(df) and not det.get("n_plaques") and not det.get("plaques"):
+        if not len(df) and not det.get("n_plaques") and not det.get("plaques") and not exposed:
             zero_msg = plaque_qc.zero_plaque_sentence(det.get("scale"),
                                                       published=bool(det.get("published")))
             if zero_msg:
@@ -1415,6 +1425,8 @@ class MeasureTab(QWidget):
             notes.insert(0, (self._NO_SCALE, why, None))
         elif self._dish_msg:
             note(self._SCALE_DOUBT, self._dish_msg)
+        if exposed:                        # the picture is the cause of whatever else is said
+            notes[:0] = [(self._NO_SCALE, w, None) for w in det["dish_warnings"] if _exposure_of([w])]
         dm =pd.to_numeric(stats_df["DIAMETER_MM" if cal else "DIAMETER_PXL"], errors="coerce").dropna()
         self._set_summary(
             n=n,
@@ -1841,7 +1853,30 @@ BATCH_COLUMNS = {
 }
 
 
-def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
+def _compare_job(directory, **kw):
+    """engine_api.run_compare plus the warnings about the photos themselves (nearly black, nearly
+    white, no contrast), {plate: [warning]} under "image_warnings": the engine's record is built
+    from the plaque table, which cannot hold them (L12 ROB-F16). Runs in the worker."""
+    res = engine_api.run_compare(directory, **kw)
+    out = {}
+    try:
+        import plaque_qc
+        import plaque_turbidity
+        for path, plate in plaque_turbidity.plate_labels(
+                engine_api.compare_images(directory), directory).items():
+            try:
+                found = plaque_qc.exposure_warning(engine_api.read_image(path))
+            except Exception:                    # an unreadable photo is in errors.csv already
+                continue
+            if found:
+                out[plate] = found
+        res["image_warnings"] = out
+    except Exception:                            # a warning must never lose a finished run
+        pass
+    return res
+
+
+def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None, image_warnings=None):
     """The Compare tab's QC sentence(s), from qc.csv rows `q` (CT-R1 F5). Polarity is a
     pass/fail only for plates measured against a blank (ABSOLUTE_OD): without one the engine
     does not assess it, and the tab must not call it a failure. Plates with no plaques are
@@ -1850,7 +1885,8 @@ def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
     CT-R2 N1: ``scale`` is the run's Plaque size; a plate with 0 plaques is a warning that says
     which Plaque size to try, and the run is then never called "QC passed". ``flags`` (the
     plaques' QC_FLAG values) adds "sizes and turbidity from N of M plaques" when some count
-    but are left out of the summaries (plaque_qc.size_ok)."""
+    but are left out of the summaries (plaque_qc.size_ok). ``image_warnings`` = {plate:
+    [warning]} about the photos: such a plate is told that, not to try another Plaque size."""
     failed = [str(f) for f in failed]
     n = len(q)
     parts = ["%d plate%s analysed." % (n, "" if n == 1 else "s")]
@@ -1870,18 +1906,27 @@ def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
     bad = [p for p, a, ok in zip(plates, absolute, pol_ok) if a and not ok]
     rel = [p for p, a in zip(plates, absolute) if not a]
     uneven = [p for p, v in zip(plates, cv) if v == v and v > 0.15]
+    causes = {p: _exposure_of(ws) for p, ws in (image_warnings or {}).items() if p in plates}
+    exposed = [p for p in plates if causes.get(p)]
     if nod:
         # CT-R3 F8: the same no-dish sentence as the Measure flag line and the Batch Problem
         # column (plaque_qc.no_dish_sentence), naming the plates
         import plaque_qc
-        parts.append("⚠ %s: %s" % (", ".join(nod), plaque_qc.no_dish_sentence()))
+        for cause in sorted({causes.get(p) or "" for p in nod}):
+            parts.append("⚠ %s: %s" % (", ".join(p for p in nod if (causes.get(p) or "") == cause),
+                                       plaque_qc.no_dish_sentence(cause)))
     if zero:
         import plaque_qc
         hint = plaque_qc.zero_plaque_sentence(scale)           # the one sentence, every tab
-        if hint:
-            parts.append("⚠ 0 plaques: %s. %s Also check the Dish size." % (", ".join(zero), hint))
-        else:
-            parts.append("⚠ 0 plaques: %s." % ", ".join(zero))
+        plain = [p for p in zero if p not in exposed]
+        if plain and hint:
+            parts.append("⚠ 0 plaques: %s. %s Also check the Dish size." % (", ".join(plain), hint))
+        elif plain:
+            parts.append("⚠ 0 plaques: %s." % ", ".join(plain))
+        if len(plain) < len(zero):
+            parts.append("⚠ 0 plaques: %s." % ", ".join(p for p in zero if p in exposed))
+    for p in exposed:
+        parts += ["⚠ %s: %s" % (p, w) for w in image_warnings[p]]
     if flags is not None and len(flags):
         import plaque_qc
         out = plaque_qc.size_left_out_counts(list(flags))
@@ -1901,7 +1946,7 @@ def compare_qc_note(q, failed=(), titer=False, scale=None, flags=None):
     elif rel:
         parts.append("Lawn-relative only (the blank could not be applied): polarity not assessed "
                      "for %s." % ", ".join(rel))
-    if not (nod or bad or uneven or failed or zero):
+    if not (nod or bad or uneven or failed or zero or exposed):
         # L12 UX-U14: say what was checked. "QC passed" stood beside a PFU/mL from plates with
         # a handful of plaques, as if the counts had been judged too.
         did = ["dish found", "plaques found"]
@@ -1945,6 +1990,7 @@ class CompareTab(QWidget):
         self.pool = pool
         self.busy = False
         self.last_out = None       # output folder of the last finished run
+        self._image_warnings = {}  # {plate: [warning about the photo itself]} of that run
         self._last_df = None       # its plaque table (re-drawn when the key switch changes)
         self._figures = []         # records of the figures the last run wrote (and nothing else)
         self._overlays = []        # records of its QC overlays (re-drawn by the key switch, N8)
@@ -2168,7 +2214,7 @@ class CompareTab(QWidget):
         self._run_dir = directory
         self._set_busy(True)
         self.window().statusBar().showMessage("Running turbidity comparison…")
-        w = Worker(engine_api.run_compare, directory, **kw)
+        w = Worker(_compare_job, directory, **kw)
         w.signals.finished.connect(self.on_done)
         w.signals.error.connect(self.on_error)
         self.pool.start(w)
@@ -2185,6 +2231,7 @@ class CompareTab(QWidget):
         out_dir = res["out_dir"]
         self.last_out = out_dir
         self._last_df = res.get("df")
+        self._image_warnings = res.get("image_warnings") or {}
         self._figures = list(res.get("figures") or [])
         self._overlays = list(res.get("overlays") or [])
         self._set_busy(False)
@@ -2235,7 +2282,8 @@ class CompareTab(QWidget):
         scale = None
         if "PLAQUE_SIZE" in q.columns and len(q):
             scale = str(q["PLAQUE_SIZE"].iloc[0])
-        note = compare_qc_note(q, failed=failed, titer=titer, scale=scale, flags=flags)
+        note = compare_qc_note(q, failed=failed, titer=titer, scale=scale, flags=flags,
+                               image_warnings=self._image_warnings)
         # CT-R2: the plates' size warnings (engine_api.plate_warnings, the one call)
         for plate, ws in plate_warn.items():
             note += "".join("  ⚠ %s: %s" % (plate, w) for w in ws)
@@ -3019,8 +3067,14 @@ class BatchTab(QWidget):
             # a plate with no plaques at all: the one sentence every tab says (Plaque size run)
             import plaque_qc
             errs = df["error"] if "error" in df.columns else [""] * len(df)
-            zero = [str(i) for i, k, e in zip(df["image"], df["n_plaques"], errs)
-                    if not pd.isna(k) and k == 0 and (pd.isna(e) or not str(e).strip())]
+            notes = df["notes"] if "notes" in df.columns else [""] * len(df)
+            zero = [str(i) for i, k, e, w in zip(df["image"], df["n_plaques"], errs, notes)
+                    if not pd.isna(k) and k == 0 and (pd.isna(e) or not str(e).strip())
+                    and not _exposure_of([w])]
+            dark = [str(i) for i, w in zip(df["image"], notes) if _exposure_of([w])]
+            if dark:
+                msg += ("   ⚠ too dark, too bright or too little contrast to trust the count: %s "
+                        "(see the Notes column)" % ", ".join(dark))
             zero_msg = plaque_qc.zero_plaque_sentence(
                 res.get("plaque_size"), zero,
                 published=MODES[self.mode.currentIndex()][1] == "published") if zero else ""

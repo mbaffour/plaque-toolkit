@@ -240,3 +240,56 @@ def test_u8_closing_during_a_comparison_asks_first(window, dialogs):
     assert dialogs.of("question")[0][2].startswith("A comparison is still running and cannot be stopped")
     tab._set_busy(False)
     assert window.close() is True and len(dialogs.of("question")) == 1
+
+
+# =========================================================================== ROB-F16
+HINT = "choose Small or Auto"
+
+
+@pytest.fixture
+def dark_folder(tmp_path):
+    """dark = nearly black with a dish, flat = one grey level and no dish, empty = a good photo of
+    a plate without plaques."""
+    import cv2
+    import numpy as np
+    folder = tmp_path / "exposure"
+    folder.mkdir()
+    for name, lawn in (("dark", 20), ("empty", 150)):
+        img = np.zeros((900, 900, 3), np.uint8)
+        cv2.circle(img, (450, 450), 380, (lawn,) * 3, -1)
+        cv2.imwrite(str(folder / (name + ".png")), img)
+    cv2.imwrite(str(folder / "flat.png"), np.full((900, 900, 3), 120, np.uint8))
+    return folder
+
+
+@pytest.mark.parametrize("name,head,hint", [
+    ("dark", "⚠ The image is nearly black: plaques may be missed and counts cannot be trusted.", False),
+    ("flat", "⚠ The image has very little contrast: plaques may be missed and counts cannot be trusted.", False),
+    ("empty", "⚠ No plaques found with Plaque size: Standard.", True)])
+def test_f16_measure_names_the_exposure_not_the_plaque_size(window, qtbot, dialogs, dark_folder, name, head, hint):
+    tab = _open(window, qtbot, dialogs, dark_folder / (name + ".png"))
+    assert tab.flag_head.text().startswith(head)
+    assert (HINT in tab.flag_label.text()) is hint
+    assert tab.flag_label.text().count("nearly black") == (name == "dark")      # said once
+
+
+def test_f16_batch_names_the_exposure_not_the_plaque_size(window, qtbot, dark_folder):
+    tab = _tab(window, appui.BatchTab)
+    _run_batch(tab, qtbot, dark_folder)
+    msg = tab.status.text()
+    assert "No plaques found on empty.png with Plaque size: Standard" in msg
+    assert "too little contrast to trust the count: dark.png, flat.png (see the Notes column)" in msg
+
+
+def test_f16_compare_shows_the_warnings_about_the_photos(window, qtbot, dark_folder):
+    tab = _tab(window, appui.CompareTab)
+    tab.folder["edit"].setText(str(dark_folder))
+    tab.run()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
+    note = tab.qc.text()
+    assert "⚠ dark: The image is nearly black (grey levels" in note
+    assert "⚠ flat: The image has very little contrast (grey levels" in note
+    assert "⚠ flat: No dish found (the image has very little contrast)" in note
+    assert "⚠ 0 plaques: dark, flat.  " in note
+    assert "⚠ 0 plaques: empty. No plaques found with Plaque size: Standard." in note
+    assert note.count(HINT) == 1 and "QC passed" not in note
