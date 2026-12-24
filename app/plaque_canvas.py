@@ -21,6 +21,7 @@ What is drawn here is drawn from plaque_gui's figure style (PLAQUE_CLASSES, labe
 layout_labels, scalebar.bar_geometry, plate_key): the same functions draw every exported
 plate image, so the canvas and the files agree (click-through round 1, F9/F12/F19).
 """
+import functools
 import os
 import math
 import json
@@ -29,7 +30,8 @@ import numpy as np
 import cv2
 import pandas as pd
 
-from PySide6.QtCore import Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent
+from PySide6.QtCore import (Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent, QThreadPool,
+                            QTimer)
 from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPolygonF, QFont,
                            QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor, QActionGroup)
 from PySide6.QtWidgets import (
@@ -166,6 +168,7 @@ class _Toolbar(QWidget):
 import plaque_gui as pgui
 import scalebar as sbmod
 from app import engine_api, messages
+from app.workers import Worker
 
 TOOL_SELECT = "select"
 TOOL_ADD = "add"
@@ -180,6 +183,23 @@ TOOL_SCALE = "scale"
 # whatever the exports and the legend key are told to draw
 _PEN_STYLES = {"solid": Qt.SolidLine, "dashed": Qt.DashLine, "dotted": Qt.DotLine,
                "dashdot": Qt.DashDotLine}
+
+
+_AREA_POOL = []
+
+
+def _area_pool():
+    """The one worker thread of the Detect-area tool. Not the window's: a box drawn during a Batch
+    run would wait for the whole batch there. Not an editor's own either: replacing the editor would
+    wait for the thread. engine_api's lock keeps it apart from every other detection."""
+    if not _AREA_POOL:
+        from app.ui import WORKER_STACK_BYTES          # not at import time: app.ui imports this file
+        pool = QThreadPool()
+        pool.setMaxThreadCount(1)
+        pool.setStackSize(WORKER_STACK_BYTES)
+        QApplication.instance().aboutToQuit.connect(lambda: pool.waitForDone())
+        _AREA_POOL.append(pool)
+    return _AREA_POOL[0]
 
 
 def _set_line_type(pen, style):
@@ -438,7 +458,9 @@ class _View(QGraphicsView):
                 self._fitting = False
 
     def show_tool_cursor(self):
-        self.viewport().setCursor(_tool_cursor(self.owner.tool))
+        o = self.owner
+        self.viewport().setCursor(QCursor(Qt.WaitCursor) if (o.tool == TOOL_REGION and o._area_job)
+                                  else _tool_cursor(o.tool))
 
     def cancel_in_progress(self):
         """L12 UX-U15: drop whatever the tool has half done. True when there was something."""
@@ -533,6 +555,8 @@ class _View(QGraphicsView):
             self._free_item = QGraphicsPolygonItem(); self._free_item.setPen(self._dash())
             self.scene().addItem(self._free_item); return
         if tool == TOOL_REGION:
+            if self.owner._area_job:
+                return                              # one box at a time
             self._temp = QGraphicsRectItem(); self._temp.setPen(self._dash())
             self.scene().addItem(self._temp)
             self._temp.setRect(QRectF(self._press_scene, self._press_scene)); return
@@ -690,6 +714,7 @@ class PlaqueCanvas(QWidget):
         self._reorder()          # number 1..N top-to-bottom from the very first render
         self._retag()
         self.tool = TOOL_SELECT
+        self._area_job = None           # (Worker, engine label) of the running Detect area
         self.selected = set()
         self._undo = []
         self._redo = []
@@ -1796,6 +1821,10 @@ class PlaqueCanvas(QWidget):
         return "Published" if st["published"] else ("Sensitive" if st["sensitive"] else "Current")
 
     def _detect_region(self, roi):
+        """Scan the box in the background (L12: it froze the window, for as long as another
+        detection held the engine); _area_found adds what it finds."""
+        if self._area_job:
+            return
         # CT-R1 F20: the tool always ran the Sensitive + small gates, so a Published result
         # gained plaques Published would never accept while still being called Published.
         # It now re-scans with the gates of the engine that produced the result on screen
@@ -1808,10 +1837,40 @@ class PlaqueCanvas(QWidget):
             kw = dict(sensitive=st["sensitive"], small=st["small"] or st.get("scale") == "auto",
                       published=st["published"])
         eng = self._engine_label()
-        try:
-            found = engine_api.detect_region(self.orig_bgr, roi, **kw)
-        except Exception as e:
-            self._update_hint("area detect failed: %s" % e); return
+        w = Worker(engine_api.detect_region, self.orig_bgr, roi, **kw)
+        w.signals.finished.connect(self._area_found)
+        w.signals.error.connect(self._area_failed)
+        self._area_job = (w, eng)
+        self._btns[TOOL_REGION].setEnabled(False)
+        self.view.show_tool_cursor()
+        self._update_hint("looking for plaques in that area (%s gates)…" % eng)
+        _area_pool().start(w)
+
+    def _area_done(self):
+        """The engine label of the finished job, with the tool ready again."""
+        eng = self._area_job[1]
+        self._area_job = None
+        self._btns[TOOL_REGION].setEnabled(True)
+        self.view.show_tool_cursor()
+        return eng
+
+    def _being_saved(self):
+        w = self.parentWidget()
+        while w is not None:
+            if getattr(w, "saving", False) is True:
+                return True
+            w = w.parentWidget()
+        return False
+
+    def _area_found(self, found):
+        if self._area_job is None:
+            return                          # the image was replaced meanwhile (see event())
+        if self._being_saved():
+            # the files being written do not have these plaques, and the save marks the plate as
+            # saved when it ends: they are added after it, as unsaved edits
+            QTimer.singleShot(50, functools.partial(self._area_found, found))
+            return
+        eng = self._area_done()
         fresh = [p for p in found if not self._inside_existing(*p["center"])]
         if not fresh:
             self._update_hint("no new plaques in that area with the %s engine's gates — use Add or "
@@ -1820,6 +1879,13 @@ class PlaqueCanvas(QWidget):
         for p in fresh:
             p["_uid"] = self._next_uid(); self._plaques.append(p)
         self._changed("added %d detect-area plaque(s) (%s gates)" % (len(fresh), eng))
+
+    def _area_failed(self, msg):
+        if self._area_job is None:
+            return
+        self._area_done()
+        self._update_hint("Detect area could not finish, so nothing was added")
+        messages.show_error(self, "Detect area", *messages.job_error(msg, "Detect area"))
 
     def _undo_last(self):
         if not self._undo:
@@ -1855,9 +1921,11 @@ class PlaqueCanvas(QWidget):
         self._fit_to_scene()
 
     def event(self, e):
-        if (e.type() == QEvent.ParentChange and self.parentWidget() is not None
-                and hasattr(self, "more_menu")):
-            self._fill_more_menu()
+        if e.type() == QEvent.ParentChange and hasattr(self, "more_menu"):
+            if self.parentWidget() is not None:
+                self._fill_more_menu()
+            else:                               # another image took its place in the tab: what a
+                self._area_job = None           # running Detect area finds is no longer wanted
         return super().event(e)
 
     def showEvent(self, e):

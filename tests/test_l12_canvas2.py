@@ -353,7 +353,7 @@ def fiji(qtbot, monkeypatch):
 GOOD = b" ,Area,X,Y\n1,0.785,1,1\n2,1.13,5,6\n3,0.636,9,2\n"
 
 
-@pytest.mark.parametrize("content", [b"", bytes(range(256)) * 20])
+@pytest.mark.parametrize("content", [b"", bytes(range(256)) * 20], ids=["empty", "binary"])
 def test_a_file_that_is_no_fiji_table_is_said_in_plain_words(fiji, boxes, tmp_path, content):
     fiji.choose(tmp_path / "<b>x.csv", content)
     text = ("Could not use <b>x.csv: it is not a readable Results table. In Fiji, choose File › Save As "
@@ -384,3 +384,140 @@ def test_fiji_a_failed_match_and_a_failed_save_are_plain(fiji, boxes, tmp_path, 
     kind, said, details = boxes.pop()
     assert kind == "details" and "Traceback" in details
     assert said.startswith("Could not save the paired table as p.csv: ") and not boxes
+
+
+# =========================================================================== Detect area
+NEW = {"source": "region", "kind": "circle", "center": (60.0, 60.0), "radius": 12.0, "area_pxl": 452.4}
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """engine_api.detect_region that waits for `gate.open.set()` and finds one plaque."""
+    class Gate:
+        open, threads, result = threading.Event(), [], [NEW]
+
+    def fake(orig, roi, **kw):
+        Gate.threads.append(threading.current_thread())
+        assert Gate.open.wait(30)
+        if isinstance(Gate.result, BaseException):
+            raise Gate.result
+        return [dict(p) for p in Gate.result]
+    Gate.open.clear(); Gate.threads.clear(); Gate.result = [NEW]
+    monkeypatch.setattr(engine_api, "detect_region", fake)
+    yield Gate
+    Gate.open.set()
+    plaque_canvas._area_pool().waitForDone()
+    QApplication.processEvents()
+
+
+def _drag(ed, qtbot, a, b):
+    vp = ed.view.viewport()
+    p, q = (ed.view.mapFromScene(QPointF(*xy)) for xy in (a, b))
+    qtbot.mousePress(vp, Qt.LeftButton, pos=p)
+    qtbot.mouseMove(vp, q)
+    qtbot.mouseRelease(vp, Qt.LeftButton, pos=q)
+
+
+def _look(ed):
+    """The plaques as the editor holds them, without their private ids."""
+    return [(p["source"], p["center"], p["area_pxl"]) for p in ed.plaques]
+
+
+def test_detect_area_runs_off_the_ui_thread_and_undo_works_as_before(tab, qtbot, gate):
+    ed = tab.editor
+    ed._btns["region"].click()
+    before = _look(ed)
+    _drag(ed, qtbot, (30, 30), (100, 100))
+    # the window is not blocked: the box was accepted, the tool waits, everything else works
+    assert ed._area_job and not ed._btns["region"].isEnabled() and _look(ed) == before
+    assert ed.view.viewport().cursor().shape() == Qt.WaitCursor
+    assert ed.hint.text().startswith("looking for plaques in that area (Current gates)…") and not ed.dirty
+    n_items = len(ed.scene.items())
+    _drag(ed, qtbot, (30, 30), (100, 100))                         # one box at a time
+    assert len(ed.scene.items()) == n_items
+    ed._select_all(); ed._clear_selection()
+    gate.open.set()
+    qtbot.waitUntil(lambda: ed._area_job is None, timeout=5000)
+    assert len(gate.threads) == 1 and gate.threads[0] is not threading.main_thread()
+    assert ed._btns["region"].isEnabled() and ed.view.viewport().cursor().shape() != Qt.WaitCursor
+    after = _look(ed)
+    assert len(after) == len(before) + 1 and ("region", (60.0, 60.0), 452.4) in after and ed.dirty
+    assert tab.model.rowCount() == len(after)
+    assert ed.hint.text().startswith("added 1 detect-area plaque(s) (Current gates)")
+    ed._undo_last()
+    assert _look(ed) == before and "undid the 1 Detect-area plaque(s)" in ed.hint.text()
+    ed._redo_last()
+    assert _look(ed) == after
+
+
+def test_detect_area_keeps_what_was_edited_while_it_ran(tab, qtbot, gate):
+    ed = tab.editor
+    ed._detect_region((30, 30, 70, 70))
+    gone = ed.plaques[0]["center"]
+    ed._erase_at(QPointF(*gone))
+    ed._add_circle(QPointF(60, 60), 14)                            # the same plaque, by hand
+    mine = _look(ed)
+    gate.open.set()
+    qtbot.waitUntil(lambda: ed._area_job is None, timeout=5000)
+    assert _look(ed) == mine and "no new plaques in that area" in ed.hint.text()
+
+
+def test_detect_area_is_ignored_when_the_image_has_changed(tab, window, qtbot, monkeypatch, gate, tmp_path):
+    old = tab.editor
+    old._detect_region((30, 30, 70, 70))
+    n = len(old.plaques)
+    other = tmp_path / "plates" / "Q.tif"
+    shutil.copy(tab.image_path, other)
+    _open(window, qtbot, monkeypatch, other)
+    new, rows = tab.editor, tab.model.rowCount()
+    calls = []
+    monkeypatch.setattr(tab, "refresh_table", lambda *a: calls.append(1))
+    gate.open.set()
+    plaque_canvas._area_pool().waitForDone()
+    qtbot.wait(100)
+    assert new is not old and len(new.plaques) == n == rows and not new.dirty
+    assert len(old.plaques) == n and calls == []
+    assert new._btns["region"].isEnabled()
+
+
+def test_detect_area_that_ends_during_a_save_is_an_unsaved_edit_after_it(tab, qtbot, monkeypatch, gate):
+    ed, real = tab.editor, pgui.save_results
+    n = len(ed.plaques)
+    ed._detect_region((30, 30, 70, 70))
+
+    def slow(*a, **k):
+        gate.open.set()
+        plaque_canvas._area_pool().waitForDone()                   # it ends while files are written
+        threading.Event().wait(0.3)
+        return real(*a, **k)
+    monkeypatch.setattr(pgui, "save_results", slow)
+    assert tab._save_results()
+    assert ed._area_job and len(ed.plaques) == n and not ed.dirty
+    qtbot.waitUntil(lambda: ed._area_job is None, timeout=5000)
+    assert len(ed.plaques) == n + 1 and ed.dirty
+
+
+def test_detect_area_failing_is_said_in_plain_words(tab, qtbot, boxes, gate):
+    ed = tab.editor
+    gate.result = ZeroDivisionError("float division by zero")
+    before = _look(ed)
+    ed._detect_region((30, 30, 70, 70))
+    gate.open.set()
+    qtbot.waitUntil(lambda: ed._area_job is None, timeout=5000)
+    (kind, text, details), = boxes
+    assert text == ("Detect area could not finish because of an unexpected error. Try again; if it "
+                    "happens again, report it with the details below.") and "division" in details
+    assert ed.hint.text().startswith("Detect area could not finish, so nothing was added")
+    assert _look(ed) == before and not ed.dirty and ed._btns["region"].isEnabled()
+
+
+def test_detect_area_finds_what_the_engine_finds(tab, qtbot):
+    ed = tab.editor
+    x, y = ed.plaques[0]["center"]
+    want = [p for p in engine_api.detect_region(ed.orig_bgr, (x - 60, y - 60, 120, 120), sensitive=False,
+                                                small=False, published=False)]
+    ed._erase_at(QPointF(x, y))
+    ed._detect_region((x - 60, y - 60, 120, 120))
+    qtbot.waitUntil(lambda: ed._area_job is None, timeout=TIMEOUT)
+    got = [p for p in ed.plaques if p["source"] == "region"]
+    assert want and [(p["center"], p["area_pxl"]) for p in got] == [(p["center"], p["area_pxl"]) for p in want]
