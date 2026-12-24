@@ -175,3 +175,12 @@ def test_weights_advice_matches_the_check():
     for rel in ("docs/USER_GUIDE.md", "docs/TRAINING_AND_MODELS.md"):
         assert "PLAQSEG_WEIGHTS" in _read(rel), rel
     assert "MANIFEST" in _read("docs/TRAINING_AND_MODELS.md")
+
+
+def test_upgrading_page_is_linked_and_matches_the_changelog():
+    for rel in ("README.md", "docs/START_HERE.md", "docs/README.md"):
+        assert "UPGRADING.md)" in _read(rel), rel
+    page = _plain("docs/UPGRADING.md")
+    assert "No measured value changes" in page and "No measured value changes" in _read("CHANGELOG.md")
+    assert "Re-run it" in page and not re.search(r"\b(SEC|UX|UXA|ROB|SCI|ACC|DOC|SP)-", page)
+    assert "N_PLATES_SIZED_" in _read("compile_excel.py")

@@ -10,6 +10,7 @@
 6. **Which engine can be cited:** only Published ([ENGINES.md](ENGINES.md)).
 7. **Before publishing:** [PUBLISHING_CHECKLIST.md](PUBLISHING_CHECKLIST.md) and
    [METHODS_TEMPLATE.md](METHODS_TEMPLATE.md).
-8. **What changed:** [CHANGELOG](https://github.com/mbaffour/plaque-toolkit/blob/main/CHANGELOG.md).
+8. **Used it before?** [What changed for my existing results](UPGRADING.md) ·
+   [CHANGELOG](https://github.com/mbaffour/plaque-toolkit/blob/main/CHANGELOG.md).
    **How to cite:** [CITATION.cff](https://github.com/mbaffour/plaque-toolkit/blob/main/CITATION.cff)
    and [USER_GUIDE.md](USER_GUIDE.md#15-citation).

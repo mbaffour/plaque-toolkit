@@ -91,6 +91,8 @@ do not mix the two in one dataset. See [docs/ENGINES.md](docs/ENGINES.md).
 
 ## Documentation map
 
+Used an earlier version? Read [what changed for my existing results](docs/UPGRADING.md).
+
 **→ [docs/README.md](docs/README.md) is the full, categorized documentation index — start there.** The
 highlights:
 
