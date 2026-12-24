@@ -164,3 +164,23 @@ def test_d4_plaque_size_choices_and_default_are_documented():
         assert "Do not mix Small and Standard sizes in one dataset" in _plain(rel), rel
     for rel in ("docs/PAPER_METHODS.md", "docs/METHODS_TEMPLATE.md", "docs/MANUSCRIPT_METHODS_AND_AI.md"):
         assert "Plaque size" in _read(rel) and "Small or Auto" in _plain(rel), rel
+
+
+def test_d5_every_qc_flag_is_documented():
+    flags = sorted(set(re.findall(r'flags\.append\("([A-Z_?]+)"\)', _read("plaque_qc.py"))))
+    assert len(flags) == 11, flags
+    guide = _read("docs/USER_GUIDE.md")
+    for f in flags:
+        assert "| `%s` |" % f in guide, f
+        assert "`%s`" % f in _read("docs/PLAQUE_SIZE_TOOL.md"), f
+    for opt in ("--qc", "--multiscale"):
+        assert "| `%s` |" % opt in _read("docs/PLAQUE_SIZE_TOOL.md"), opt
+
+
+def test_d5_turbidity_limits_match_the_code():
+    lo, hi = re.search(r'"clear" if turb < ([\d.]+) else \("turbid" if turb > ([\d.]+)',
+                       _read("plaque_turbidity.py")).groups()
+    guide = _plain("docs/USER_GUIDE.md")
+    assert "clear below %s, intermediate %s to %s, turbid above %s" % (lo, lo, hi, hi) in guide
+    assert "I/I_lawn" in guide and "`--flat` without `--dark` does not remove a dark offset" in guide
+    assert "convex hull" in guide and "real outline area" not in guide

@@ -49,6 +49,8 @@ python plaque_size_tool.py (-i IMAGE | -d FOLDER) [-p MM] [-small] [--watershed]
 | `--published` | the published Plaque Size Tool **measurement** behaviour (disables the two corrections; also forces `--watershed` off). The image is still read the modern way — EXIF-aware, HEIC-capable, in-memory dimming |
 | `--upstream-exact` | as `--published`, **plus** the original upstream *read* path: red-channel `ImageStat` brightness gate, lossy temp-file re-encode when dimming, no EXIF transpose. Use it to reproduce a number the original program produced. Cannot read HEIC. See [UPSTREAM_EXACT.md](UPSTREAM_EXACT.md) |
 | `--sensitive` | lower the size gates to catch sub-0.4 mm plaques (more detections, more false positives; ignored in `--published`) |
+| `--multiscale` | the app's **Auto** plaque size: both passes merged; always writes `SOURCE`, `QC_FLAG`, `QC_REASON` (ignored in `--published`) |
+| `--qc` | add the `QC_FLAG` / `QC_REASON` columns; no measurement changes |
 | `--version` | print the toolkit version and exit |
 | `-debug` | write intermediate processing images |
 
@@ -137,7 +139,9 @@ validated tool; the default detection/sizing algorithm is unchanged.
 ## QC flags (`--qc`)
 
 `python plaque_size_tool.py -i plate.tif -p 90 --qc` appends two columns to `data-green-*.csv`:
-`QC_FLAG` (`OK`, or any of `EDGE`, `MERGED?`, `TINY`, `OVERLAP` joined with `|`) and `QC_REASON`
-(the measurement behind the flag, e.g. "area 3.1x the plate median"). They change no measurement
-and are absent unless you ask, so the default output stays byte-identical. Sort a plate by
-`QC_FLAG` to review only the plaques that need a look; see `plaque_qc.py` for the thresholds.
+`QC_FLAG` (`OK`, or any of `EDGE`, `LARGE?`, `MERGED?`, `NESTED`, `TINY`, `BRIGHT`, `OVERLAP` joined
+with `|`; with `--multiscale` also `SPLIT`, `CORE?`, `NO_SIZE`) and `QC_REASON` (the measurement behind
+the flag, e.g. "area 3.1x the plate median"). `LOW_CONF` comes only from the Precise classifier. They
+change no measurement and are absent unless you ask (or use `--multiscale`), so the default output
+stays byte-identical. Plaques flagged `CORE?` or `NO_SIZE` are counted but left out of size summaries.
+The meaning of each flag is in [USER_GUIDE.md](USER_GUIDE.md#7-output-files--data-dictionary).

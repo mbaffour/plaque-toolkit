@@ -297,9 +297,10 @@ Once an image is detected, the **Measure** tab's editor lets you correct and mea
 - **Set plate** — click 3 points on the agar rim, type its mm diameter → sets the scale.
 - **Erase** — click a detection to remove it (or right‑click anything, any tool).
 
-**Measuring irregular shapes.** Size is always contour‑based: a plaque's `AREA_MM2` is its real
-outline area and `DIAMETER_MM` is the area‑equivalent `2·√(A/π)`, so odd shapes are measured
-faithfully. The **`CIRCULARITY`** column (1 = round, lower = irregular) flags comet/elongated
+**Measuring irregular shapes.** `DIAMETER_MM` is the area‑equivalent `2·√(A/π)`. For plaques found
+by the Published / Current / Sensitive detectors or traced with a click, `A` is the area of the
+outline's **convex hull**, so notches and concave edges are filled in (a slight upper bound). For a
+**Draw shape** outline, `A` is the area inside the line you drew. The **`CIRCULARITY`** column (1 = round, lower = irregular) flags comet/elongated
 plaques. For shapes the auto‑trace can't follow, use **Draw shape**.
 
 **Overlapping plaques.** Confluent/touching plaques can't be sized reliably. The app flags them:
@@ -415,7 +416,8 @@ heic_to_tiff.py  -d FOLDER  [-o OUTFOLDER]
 | `TURBIDITY_REL` | 0–1 | **within‑plate** clarity index (0 = clearest plaque here, 1 = lawn). *Not* cross‑plate comparable — see [§8](#8-understanding-turbidity-important). |
 | `CIRCULARITY` *(app)* | 0–1 | shape roundness `4·π·area/perimeter²`; 1 = perfect circle, lower = irregular / comet / elongated |
 | `OVERLAP` *(app)* | yes/no | `yes` = touches/overlaps another plaque, so its size is unreliable (see the Exclude‑overlaps toggle) |
-| `SOURCE` *(GUI / app / `--watershed` only)* | – | `auto` / `manual` / `freehand` / `region` (added by the app's **Detect area** box) / `watershed` |
+| `SOURCE` *(GUI / app / `--watershed` / `--multiscale`)* | – | `auto` / `manual` / `freehand` / `region` (app's **Detect area** box) / `watershed` / `small`, `split`, `standard-relaxed` (Auto) |
+| `QC_FLAG`, `QC_REASON` *(app, `--qc`, `--multiscale`)* | – | see **QC flags** below |
 
 `CIRCULARITY` and `OVERLAP` exist only in the app's measurement table, its **Export all** CSV
 (`data_<stem>.csv`) and the Batch tab's `all_plaques.csv` — **not** in `data-green-*.csv`.
@@ -433,6 +435,29 @@ fix the sample order; `measure_samples.py` and `run_viralplaque.py` take `--no-s
 `run_viralplaque.py --plate <mm>`).
 
 - **`out_<name>.<ext>`** — annotated image (plaques circled + numbered; watershed‑recovered in cyan).
+
+### QC flags: which plaques to look at again
+`QC_FLAG` is `OK` or one or more flags joined with `|`; `QC_REASON` says what triggered them. Flags
+never change a measurement. The app's table and its exports carry `QC_FLAG`; on the command line add
+`--qc` (`--multiscale` always writes both columns).
+
+| Flag | Meaning | What to do |
+|---|---|---|
+| `EDGE` | touches the image border or reaches 0.93 of the dish radius (lawn edge) | check the outline is complete |
+| `LARGE?` | area over 2.5× the plate's median sized plaque, normal shape | check it is one plaque |
+| `MERGED?` | not one convex shape (solidity < 0.9, outlines ≥ 25 px) or elongated (> 1.5 : 1) | split or redraw if it is two |
+| `NESTED` | its centre lies inside a larger plaque | check it is not counted twice |
+| `TINY` | under 12 px across | do not rely on the single size |
+| `BRIGHT` | brighter inside than around it | check for a bubble or glare |
+| `OVERLAP` | its disk overlaps another plaque's | sizes of both are less reliable |
+| `LOW_CONF` | Precise classifier score under 0.6 | check it is a plaque |
+| `SPLIT` | Auto only: separated from a touching neighbour | size is less certain |
+| `CORE?` | Auto only: only the dark centre is outlined | counted; **left out of size summaries** |
+| `NO_SIZE` | Auto only: split piece too cut to size | counted; **left out of size summaries** |
+
+Batch `per_plate.csv` adds, per image: `n_plaques`, `n_sized` (plaques in the size summary),
+`tilt_flag` (dish axis ratio > 1.03), `n_edge`, `n_overlap`, `n_merged`, `n_split`, `n_core`,
+`n_no_size`, and `notes` (plate warnings; only when there are any).
 
 ### Turbidity batch tool → `out_turbidity\`
 - **`plaques_all.csv`** — every plaque, every plate: `PHAGE, PLATE, PLATE_INDEX, AREA_PXL,
@@ -484,6 +509,20 @@ For the cross‑phage comparison you actually want, run **`Compare Turbidity.bat
 `plaque_turbidity.py`, ideally with a `--blank` reference. Without `--blank` it reports only a
 relative `TRANSMITTANCE` (qualitative).
 
+Read the columns with these limits:
+
+- **`TRANSMITTANCE` is two different quantities.** With `--blank` it is I/I₀ (plaque against clear
+  agar). Without `--blank` it is I/I_lawn (plaque against the lawn; above 1 means clearer than the
+  lawn), and `OD`, `TURBIDITY` and `CLARITY` are empty. `ABSOLUTE_OD` in `qc.csv` says which. Do not
+  combine the two.
+- **`OD` is an apparent optical density and depends on exposure.** Keep exposure the same for the
+  blank and every plate. In a reviewer's synthetic test with the blank held fixed, a ±10 % exposure
+  change in the plate image changed `OD` by about ±40 %.
+- **`--flat` without `--dark` does not remove a dark offset** (the camera's signal with no light).
+  Give `--dark` as well.
+- **`CLARITY` cuts are this tool's defaults,** not a published standard: clear below 0.33,
+  intermediate 0.33 to 0.66, turbid above 0.66 (`TURBIDITY`).
+
 ---
 
 ## 9. Imaging protocol for publishable turbidity
@@ -531,7 +570,7 @@ can keep a slightly different surviving contour) — below imaging resolution. I
 
 - **Report `OD` as the primary turbidity metric** (a relative optical density — call it *absorbance*
   only with linear/RAW input, see §8); `TURBIDITY` (0–1) is an interpretable secondary scale;
-  `CLARITY` gives categorical clear/turbid.
+  `CLARITY` gives categorical clear/turbid (cuts at 0.33 / 0.66 are tool defaults; state them).
 - **Statistics — avoid pseudoreplication.** The **plate is the biological replicate, not the
   plaque.** Use the `*_PLATE_MEAN` / `*_PLATE_SD` columns in `per_phage.csv`, with ≥3 plates per
   phage; compare phages on the per‑plate means with the bundled `plaque_stats`. Its default (`auto`)
