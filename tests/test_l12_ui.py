@@ -363,3 +363,54 @@ def test_u7_a_clean_plate_has_no_flag_line(window, qtbot, dialogs, tmp_path, neu
     tab._set_flags([(tab._INFO, "1 detection outside the dish was left out.", None)])
     assert tab.flag_head.text() == "1 detection outside the dish was left out."
     assert not tab.flag_more.isVisible()                    # nothing more to show
+
+
+# =========================================================================== UX-U10, ROB-F16, SEC-S14
+def _box(parent):
+    boxes = [b for b in parent.findChildren(QMessageBox) if b.isVisible()]
+    assert len(boxes) == 1
+    return boxes[0]
+
+
+def test_u10_a_damaged_image_is_one_sentence_with_the_traceback_behind_details(window, qtbot, dialogs, tmp_path):
+    name = '<img src="x.png">bad.tif'
+    (tmp_path / name).write_bytes(b"not an image")
+    tab = _open(window, qtbot, dialogs, tmp_path / name)
+    want = (name + " could not be opened: it is not a readable image (the file may be empty or damaged). "
+            "Open the original photo, or export it again as TIFF, PNG or JPEG.")
+    box = _box(tab)
+    assert box.text() == want and box.textFormat() == Qt.PlainText
+    assert "Traceback" in box.detailedText() and "Traceback" not in box.text()
+    box.close()
+    # the drop area says it too and keeps its instructions
+    assert tab.placeholder.text().startswith(want) and tab._DROP_TEXT in tab.placeholder.text()
+    assert tab.placeholder.textFormat() == Qt.PlainText
+    assert dialogs.of("critical") == []
+
+
+def test_f16_causes_we_know_are_explained_and_others_do_not_show_exception_text():
+    from app import messages
+    tb = "\n\nTraceback (most recent call last):\n  File x\n"
+    text, det = messages.image_error("[Errno 2] No such file or directory: '/a/b.tif'" + tb, "/a/b.tif")
+    assert text.startswith("b.tif could not be opened: the file is no longer there.") and "Traceback" in det
+    text, det = messages.image_error("index 3 is out of bounds" + tb, "/a/b.tif")
+    assert "index 3" not in text and text.startswith("b.tif could not be measured") and "index 3" in det
+    # a reason the engine wrote for the user is shown as it is, with nothing hidden
+    assert messages.image_error("The dish size must be positive.", "/a/b.tif") == ("The dish size must be positive.", "")
+    text, det = messages.job_error("[Errno 13] Permission denied: '/v/out_batch'" + tb, "The batch")
+    assert text.startswith("The batch could not finish: the app may not read or write in that folder.")
+
+
+def test_s14_file_names_are_never_rich_text(window, qtbot, dialogs, tmp_path, neutral_plate_tif):
+    from app import messages
+    assert messages.plain("Plate_6.tif\nline 2") == "Plate_6.tif\nline 2"
+    assert "&lt;img" in messages.plain("<img src=x>") and "<img" not in messages.plain("<img src=x>")
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a", "<b>x<b>.tif"))
+    assert "<b>x<b>.tif" in tab.img_info.text() and tab.img_info.textFormat() == Qt.PlainText
+    assert "<b>" not in tab.img_info.toolTip() and "<b>" not in tab.params_summary.toolTip()
+    tab.editor.dirty = True
+    dialogs.question = QMessageBox.Cancel
+    assert tab._confirm_discard("Re-detect") is False
+    assert "&lt;b&gt;x&lt;b&gt;.tif has unsaved edits" in dialogs.of("question")[0][2]
+    for lab in (_tab(window, appui.BatchTab).status, _tab(window, appui.CompareTab).qc):
+        assert lab.textFormat() == Qt.PlainText

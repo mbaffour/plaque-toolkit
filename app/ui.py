@@ -296,6 +296,11 @@ def _flag_head(text):
 class MeasureTab(QWidget):
     _SEL_HINT = ("Tip: click a plaque on the image to highlight its row here (and vice-versa). "
                  "Select rows and press Ctrl+C to copy them for Excel.")
+    _DROP_TEXT = ("🧫\n\n"
+                  "Drag a plaque photo here\n"
+                  "— or click  “Open image…”  above —\n\n"
+                  "TIFF · JPEG · PNG · iPhone HEIC\n\n"
+                  "Then set your dish size and pick an engine. Numbering runs 1→N from the top.")
 
     def __init__(self, pool):
         super().__init__()
@@ -475,12 +480,7 @@ class MeasureTab(QWidget):
         self.img_info.setStyleSheet("font-family:Consolas,monospace;font-size:12px;color:#33413c;"
                                     "background:#eef4f1;border:1px solid #d7e2dc;border-radius:7px;padding:4px 9px;")
         self.canvas_layout.addWidget(self.img_info)
-        self.placeholder = QLabel(
-            "🧫\n\n"
-            "Drag a plaque photo here\n"
-            "— or click  “Open image…”  above —\n\n"
-            "TIFF · JPEG · PNG · iPhone HEIC\n\n"
-            "Then set your dish size and pick an engine. Numbering runs 1→N from the top.")
+        self.placeholder = QLabel(self._DROP_TEXT)
         self.placeholder.setObjectName("Placeholder")
         self.placeholder.setAlignment(Qt.AlignCenter)
         self.placeholder.setWordWrap(True)   # don't force the canvas panel wide on a small screen
@@ -558,6 +558,10 @@ class MeasureTab(QWidget):
         self._split = split
         split.splitterMoved.connect(lambda *_a: self._sync_min_height())
 
+        # L12 SEC-S14: labels that show a file name never treat it as rich text
+        for lab in (self.img_info, self.placeholder, self.params_summary, self.busy_label,
+                    self.sel_readout):
+            lab.setTextFormat(Qt.PlainText)
         self._apply_a11y()
         for sig in (self.mode.currentIndexChanged, self.scale_box.currentIndexChanged,
                     self.plate.valueChanged, self.watershed.stateChanged):
@@ -970,9 +974,9 @@ class MeasureTab(QWidget):
         name = os.path.basename(self.image_path) if self.image_path else "this plate"
         ans = QMessageBox.question(
             self, "Unsaved edits",
-            "%s has unsaved edits (plaques added or removed, a hand calibration, a Dish size "
+            messages.plain("%s has unsaved edits (plaques added or removed, a hand calibration, a Dish size "
             "change or a scale-bar change).\n\n%s\n\nSave writes the results to the 'out' folder "
-            "next to the image first (replacing an earlier save of this plate)." % (name, consequence),
+            "next to the image first (replacing an earlier save of this plate)." % (name, consequence)),
             QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
         if ans == QMessageBox.Save:
             return self._save_results()
@@ -1046,7 +1050,7 @@ class MeasureTab(QWidget):
             tmp = os.path.join(out_dir, stem + "_oriented.png")
             engine_api.write_image(tmp, cur)
         except Exception as e:
-            QMessageBox.warning(self, "Orientation failed", str(e))
+            QMessageBox.warning(self, "Orientation failed", messages.plain(e))
             return
         self._detect({"image_path": self.image_path, "detect_src": tmp, "cur_img": cur,
                       "orient_ops": list(self._orient_ops) + [op]})
@@ -1268,7 +1272,7 @@ class MeasureTab(QWidget):
         except Exception:
             pass
         self.img_info.setText("📷  " + "   ·   ".join(parts))
-        self.img_info.setToolTip(os.path.abspath(self.image_path))
+        self.img_info.setToolTip(messages.plain(os.path.abspath(self.image_path)))
         self.img_info.setVisible(not self._params_collapsed)
         self._update_params_summary()
 
@@ -1497,7 +1501,8 @@ class MeasureTab(QWidget):
 
     def save(self):
         if self._save_results():
-            QMessageBox.information(self, "Saved", f"Results written to:\n{self.editor.out_dir}")
+            QMessageBox.information(self, "Saved", messages.plain(
+                f"Results written to:\n{self.editor.out_dir}"))
 
     def _save_results(self):
         """Write the results; True when they are on disk. A failure is always reported (and the
@@ -1513,7 +1518,7 @@ class MeasureTab(QWidget):
             self.window().statusBar().showMessage(f"Saved to {out_dir}")
             return True
         except Exception as e:
-            QMessageBox.critical(self, "Save failed", str(e))
+            QMessageBox.critical(self, "Save failed", messages.plain(e))
             return False
 
     def _set_placeholder(self, text):
@@ -1526,17 +1531,22 @@ class MeasureTab(QWidget):
     def on_error(self, msg):
         req, self._pending = self._pending, None     # nothing was opened: the tab is unchanged
         self._set_busy(False)
-        self._set_placeholder("Detection failed. Try another image or mode.")
+        text, details = messages.image_error(msg, (req or {}).get("image_path") or self.image_path)
+        # the drop area keeps its instructions (L12 UX-U10)
+        self._set_placeholder(text + "\n\n" + self._DROP_TEXT)
         self.window().statusBar().showMessage(self._not_opened_message(req, "Detection failed"))
-        QMessageBox.critical(self, "Detection failed", msg[:1000])
+        messages.show_error(self, "Detection failed", text, details)
 
     def on_precise_error(self, msg):
         req, self._pending = self._pending, None
         self._set_busy(False)
-        self._set_placeholder("Precise detection unavailable.")
+        self._set_placeholder(self._DROP_TEXT)
         self.window().statusBar().showMessage(self._not_opened_message(
             req, "Precise unavailable — pick another engine"))
-        QMessageBox.information(self, "Precise engine unavailable", msg[:1200])
+        text, details = messages.image_error(msg, (req or {}).get("image_path") or self.image_path)
+        if "PreciseUnavailable" in details:          # its text is already written for the user
+            text = messages.split_error(msg)[0]
+        messages.show_error(self, "Precise engine unavailable", text, details)
 
 
 # --------------------------------------------------------------------------- #
@@ -1603,7 +1613,7 @@ class SummaryTableModel(PandasTableModel):
             return val
         if role == Qt.ToolTipRole:
             if isinstance(val, str) and len(val) > 30:
-                return val                       # long text (an error) is readable on hover
+                return messages.plain(val)       # long text (an error) is readable on hover
             return self._meta.get(col, (col, None, None))[1]
         if role == Qt.TextAlignmentRole:
             numeric = not isinstance(val, (str, bool)) and type(val).__name__ != "bool_"
@@ -1937,7 +1947,7 @@ class CompareTab(QWidget):
         runrow = QHBoxLayout(); runrow.addWidget(self.run_btn); runrow.addWidget(self.open_btn)
         runrow.addStretch(); runrow.addWidget(self.progress)
 
-        self.qc = QLabel("—"); self.qc.setWordWrap(True); self.qc.setObjectName("ModeHelp")
+        self.qc = QLabel("—"); self.qc.setTextFormat(Qt.PlainText); self.qc.setWordWrap(True); self.qc.setObjectName("ModeHelp")
         # per-phage summary (per_phage.csv) and per-plate counts + titer (qc.csv)
         self.table, self.model, self.proxy = _summary_table(PHAGE_COLUMNS)
         self.plate_table, self.plate_model, self.plate_proxy = _summary_table(PLATE_COLUMNS)
@@ -2042,7 +2052,7 @@ class CompareTab(QWidget):
         message that says what is wrong and what to do (CT-R1 F2, F3). Returns the keyword
         arguments for engine_api.run_compare, or None after showing a warning."""
         def stop(title, text):
-            QMessageBox.warning(self, title, text)
+            QMessageBox.warning(self, title, messages.plain(text))
             return None
 
         directory = self.folder["edit"].text().strip()
@@ -2124,8 +2134,10 @@ class CompareTab(QWidget):
     def on_error(self, msg):
         self._set_busy(False)
         self.window().statusBar().showMessage("Comparison failed.")
-        QMessageBox.critical(self, "Comparison failed",
-                             "The comparison could not run:\n\n" + str(msg)[:1000])
+        text, details = messages.job_error(msg, "The comparison")
+        if not details:
+            text = "The comparison could not run:\n\n" + text
+        messages.show_error(self, "Comparison failed", text, details)
 
     # -- tables ------------------------------------------------------------- #
     def _load_tables(self, out_dir):
@@ -2297,7 +2309,7 @@ class CompareTab(QWidget):
             paths = engine_api.save_compare_keys(self._figures, dest)
         except Exception as e:                       # noqa: BLE001 -- report, never crash
             QMessageBox.warning(self, "Legend key",
-                                "Could not save the legend keys to %s:\n%s" % (dest, e))
+                                messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
             return
         n = len([f for f in self._figures if f.get("key")])
         self.window().statusBar().showMessage(
@@ -2721,6 +2733,7 @@ class BatchTab(QWidget):
         self.progress.setMaximumWidth(220)
         self.status = QLabel("Pick a folder of plate photos (one plate per image). Writes a per-plate "
                              "CSV, an all-plaques CSV and an annotated image for each.")
+        self.status.setTextFormat(Qt.PlainText)
         self.status.setObjectName("ModeHelp"); self.status.setWordWrap(True)
 
         # whole counts, blanks instead of "nan", 4 significant digits, full header labels,
@@ -2829,10 +2842,10 @@ class BatchTab(QWidget):
             self.status.setText(msg + " — nothing was measured.")
             self.window().statusBar().showMessage(msg)
             QMessageBox.warning(self, "No images found",
-                                msg + ".\n\nThe folder must hold the plate photos themselves "
+                                messages.plain(msg + ".\n\nThe folder must hold the plate photos themselves "
                                 "(.tif, .jpg, .png or .heic), one plate per file; sub-folders "
                                 "are not searched." + (("\n\n" + batch_measure.subfolder_note(folder))
-                                                       if batch_measure.unsearched_subfolders(folder) else ""))
+                                                       if batch_measure.unsearched_subfolders(folder) else "")))
             return
         key = self._mode_key()
         watershed, scale = self._applied_options()
@@ -2941,13 +2954,13 @@ class BatchTab(QWidget):
             paths = batch_key.save_keys(self._all_df, images, dest, self._run_precise)
         except Exception as e:                       # noqa: BLE001 -- report, never crash
             QMessageBox.warning(self, "Legend key",
-                                "Could not save the legend keys to %s:\n%s" % (dest, e))
+                                messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
             return
         self.window().statusBar().showMessage("Legend keys saved (%d files) → %s" % (len(paths), dest), 8000)
 
     def _err(self, m):
         self._set_busy(False)
-        QMessageBox.critical(self, "Batch failed", m[:1200])
+        messages.show_error(self, "Batch failed", *messages.job_error(m, "The batch"))
         self.window().statusBar().showMessage("Batch failed.")
 
     def _open_out(self):
@@ -2990,6 +3003,7 @@ class ValidateTab(QWidget):
         self.progress.setMaximumWidth(220)
         self.status = QLabel("First build ground truth: in Measure, correct a few plates by hand, then "
                              "Export → Ground-truth labels. Point here at that folder and score the engines.")
+        self.status.setTextFormat(Qt.PlainText)
         self.status.setObjectName("ModeHelp"); self.status.setWordWrap(True)
         self._res = None
         self.save_btn = QPushButton("Save results (CSV)…"); self.save_btn.clicked.connect(self._save)
@@ -3116,14 +3130,14 @@ class ValidateTab(QWidget):
             self._res["per_mode_df"].to_csv(out[0], index=False, float_format="%.6g")
             self._res["per_plate_df"].to_csv(out[1], index=False, float_format="%.6g")
         except OSError as e:
-            QMessageBox.warning(self, "Could not save", "Saving the results failed:\n%s" % e)
+            QMessageBox.warning(self, "Could not save", messages.plain("Saving the results failed:\n%s" % e))
             return None
         self.window().statusBar().showMessage("Saved %s and %s" % out, 6000)
         return out
 
     def _err(self, m):
         self._set_busy(False)
-        QMessageBox.critical(self, "Validation failed", m[:1500])
+        messages.show_error(self, "Validation failed", *messages.job_error(m, "The validation"))
         self.window().statusBar().showMessage("Validation failed.")
 
 
@@ -3470,7 +3484,7 @@ class AgreementTab(QWidget):
         try:
             agreement.save_figure(self._make_fig(), path, dpi=dpi)
         except Exception as e:
-            QMessageBox.warning(self, "Could not save figure", "Saving %s failed:\n%s" % (ext, e))
+            QMessageBox.warning(self, "Could not save figure", messages.plain("Saving %s failed:\n%s" % (ext, e)))
             return None
         self._fig_ext = ".tiff" if ext == ".tif" else ext
         vec = ext in (".svg", ".pdf", ".eps")
@@ -3492,7 +3506,7 @@ class AgreementTab(QWidget):
             key = legend_key.from_figure(self._make_fig())
             legend_key.save_key(key, path, dpi=self._dpi_for(ext))
         except Exception as e:
-            QMessageBox.warning(self, "Could not save the legend key", "Saving %s failed:\n%s" % (ext, e))
+            QMessageBox.warning(self, "Could not save the legend key", messages.plain("Saving %s failed:\n%s" % (ext, e)))
             return None
         self.window().statusBar().showMessage("Legend key saved: %s" % path, 6000)
         return path

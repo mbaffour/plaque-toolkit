@@ -567,7 +567,10 @@ def test_f15_failed_open_keeps_the_image_on_screen(window, qtbot, dialogs, tmp_p
     tab.open_btn.click()
     qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
     assert tab.image_path == a and tab.editor is ed
-    assert [d[0] for d in dialogs.seen if d[0] == "critical"]
+    # L12 UX-U10: one plain sentence, the traceback behind "Show Details..."
+    box = [b for b in tab.findChildren(QMessageBox) if b.isVisible()]
+    assert len(box) == 1 and box[0].text().startswith("bad.tif could not be opened")
+    box[0].close()
     # Save writes A's results into A's folder
     tab.save()
     assert os.path.exists(os.path.join(os.path.dirname(a), "out", "data-green-neutral_plate.csv"))
