@@ -380,7 +380,7 @@ def test_v3_desktop_tab_drops_and_counts(tab):
 
 
 # =========================================================================== 4. V-security-2
-def _serve(tmp_path):
+def _serve(tmp_path, app=os.path.join(AG_DIR, "app_py.py")):
     """The web app on one of this lane's ports; (port, stop)."""
     import socket
     import subprocess
@@ -394,11 +394,15 @@ def _serve(tmp_path):
         pytest.skip("no free port in 9420-9439")
     log = open(str(tmp_path / "server.log"), "w")
     proc = subprocess.Popen([sys.executable, "-B", "-m", "shiny", "run", "--port", str(port),
-                             os.path.join(AG_DIR, "app_py.py")], stdout=log, stderr=log, cwd=str(tmp_path))
+                             app], stdout=log, stderr=log, cwd=str(tmp_path))
 
     def stop():
         proc.terminate()
-        proc.wait(timeout=20)
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=20)
         log.close()
     for _ in range(300):
         try:
@@ -421,26 +425,24 @@ def _status(port, path):
 
 
 def test_sec2_only_the_guide_is_served(tmp_path):
-    results = os.path.join(AG_DIR, "results")
-    made = not os.path.isdir(results)
-    os.makedirs(results, exist_ok=True)
-    mine = os.path.join(results, "_l12_agree3_probe.csv")
-    open(mine, "w").write("private\n")
+    import shutil
+    copy = tmp_path / "agreement"                  # a copy of the app, so results/ is a test file
+    (copy / "results").mkdir(parents=True)
+    for name in ("app_py.py", "agreement.py", "GUIDE.html", "example_output.png", "example_agreement.csv",
+                 "README.md"):
+        shutil.copy(os.path.join(AG_DIR, name), str(copy / name))
+    shutil.copy(os.path.join(ROOT, "plaque_stats", "legend_key.py"), str(tmp_path / "legend_key.py"))
+    (copy / "results" / "probe.csv").write_text("private\n")
+    port, stop = _serve(tmp_path, str(copy / "app_py.py"))
     try:
-        port, stop = _serve(tmp_path)
-        try:
-            status, body = _status(port, "/guide/GUIDE.html")
-            assert status == 200 and b'src="data:image/png;base64,' in body
-            assert b'src="example_output.png"' not in body          # the picture travels inside it
-            for path in ("/guide/app_py.py", "/guide/agreement.py", "/guide/results/_l12_agree3_probe.csv",
-                         "/guide/example_agreement.csv", "/guide/README.md", "/guide/"):
-                assert _status(port, path)[0] == 404, path
-        finally:
-            stop()
+        status, body = _status(port, "/guide/GUIDE.html")
+        assert status == 200 and b'src="data:image/png;base64,' in body
+        assert b'src="example_output.png"' not in body          # the picture travels inside it
+        for path in ("/guide/app_py.py", "/guide/agreement.py", "/guide/results/probe.csv",
+                     "/guide/example_agreement.csv", "/guide/README.md", "/guide/"):
+            assert _status(port, path)[0] == 404, path
     finally:
-        os.remove(mine)
-        if made:
-            os.rmdir(results)
+        stop()
     assert B._guide_static() != AG_DIR and os.listdir(B._guide_static()) == ["GUIDE.html"]
 
 
@@ -498,3 +500,35 @@ def test_v7_the_example_picture_and_guide_are_the_validation_data_as_drawn_now(t
     for value in (s["r"], s["icc"], s["ccc"], s["slope"]):
         assert "%.3f" % value in guide
     assert "−%.3f to +%.3f mm" % (-s["loa_lo"], s["loa_hi"]) in guide
+
+
+# =========================================================================== items 1 + 3 in a browser
+def test_web_paste_box_offset_key_missing_values_and_a_word(tmp_path):
+    pytest.importorskip("playwright")
+    from playwright.sync_api import sync_playwright
+    port, stop = _serve(tmp_path)
+    try:
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+            except Exception as e:                            # noqa: BLE001
+                pytest.skip("no Chrome: %s" % e)
+            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            page.goto("http://127.0.0.1:%d/" % port)
+            page.wait_for_function("() => window.Shiny && Shiny.shinyapp && Shiny.shinyapp.isConnected()")
+
+            def paste(rows, expect):
+                page.fill("#paste", "tool\treference\n" + "".join("%s\t%s\n" % r for r in rows))
+                page.wait_for_timeout(800)
+                page.click("#load_paste")
+                page.wait_for_function("(s) => document.body.innerText.includes(s)", arg=expect, timeout=60000)
+
+            paste(list(zip(OFF_T, OFF_M)), "10 pairs used")
+            page.wait_for_function("() => (document.getElementById('key_text_both') || {}).innerText"
+                                   ".includes('mean bias = both')", timeout=60000)
+            assert "outside" not in page.inner_text("#key_text_both")
+            paste([("NA", 1.2)] + list(zip(GOOD_T, GOOD_F)) + [(1.3, "-")], "2 of 7 rows dropped")
+            paste([(1.1, 1.0), ("abc", 1.6), (2.2, 2.0), (2.6, 2.4)], 'line 3 ("abc") is not a number')
+            browser.close()
+    finally:
+        stop()
