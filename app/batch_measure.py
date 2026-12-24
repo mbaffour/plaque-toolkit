@@ -232,11 +232,66 @@ class OutputFolderError(OSError):
     """The results cannot be written to the output folder; str() is the message for the user."""
 
 
-def check_output_folder(out_dir):
+# ---- links (L12 V-security-1) ---------------------------------------------------------- #
+# A symbolic link in the output folder sends a write, rename or delete somewhere else, so a run
+# that would meet one is refused before anything is written. Every path Batch writes is either
+# in this list, inside a folder that is checked, or a temporary one made new by tempfile.
+def _is_outside(path, root):
+    real, root = os.path.realpath(path), os.path.realpath(root)
+    return real != root and not real.startswith(os.path.join(root, ""))
+
+
+def _refuse_link(path, out_dir):
+    if os.path.islink(path) or (os.path.lexists(path) and _is_outside(path, out_dir)):
+        raise OutputFolderError(
+            "Results cannot be saved: %s is a link that leads somewhere else, so nothing was "
+            "written; remove the link or choose another output folder." % path)
+
+
+def _own_names(name, path):
+    """Lower-case names of the files Batch (or its engine) writes for one image."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    ours = ["data-green-%s.csv" % name, "out_%s_legend_text.txt" % name,
+            "%s_plate.tif" % name, "%s_plate.fiji.txt" % name,
+            "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem]
+    ours += [pattern % (name, ext) for ext in IMAGE_EXTS
+             for pattern in ("out_%s%s", "out_%s_legend_key%s")]
+    return {f.lower() for f in ours}
+
+
+def check_links(out_dir, plates=()):
+    """Raise OutputFolderError when ``out_dir``, a file Batch writes in it, one of the per-plate
+    folders of ``plates`` [(name, image file)] or a file Batch writes there is a link."""
+    top = out_dir
+    while os.path.basename(top) in ("", ".") and os.path.dirname(top) != top:
+        top = os.path.dirname(top)              # "out/" must not hide that "out" is a link
+    _refuse_link(top, top if not os.path.islink(top) else os.path.dirname(top))
+    for f in COMBINED_FILES + ("run_metadata.json",):
+        for n in (f, "stale_" + f):
+            _refuse_link(os.path.join(out_dir, n), out_dir)
+    for name, path in plates:
+        perimg = os.path.join(out_dir, name)
+        _refuse_link(perimg, out_dir)
+        ours = _own_names(name, path)
+        try:
+            there = os.listdir(perimg)
+        except OSError:                          # not there (yet): nothing to follow
+            there = list(ours)
+        for f in there:
+            low = f.lower()
+            if (low[6:] if low.startswith("stale_") else low) in ours:
+                _refuse_link(os.path.join(perimg, f), out_dir)
+
+
+def check_output_folder(out_dir, folder=None):
     """Create ``out_dir`` if needed and prove a file can be written in it, BEFORE anything is
-    measured (L12 ROB-F13). Raises OutputFolderError with one plain sentence."""
+    measured (L12 ROB-F13). No link may lead out of it (check_links); with ``folder``, the
+    per-plate folders of that folder's images are looked at too. Raises OutputFolderError with
+    one plain sentence."""
     import errno
     import tempfile
+    images = find_images(folder) if folder else []
+    check_links(out_dir, [(n, p) for p, n in output_names(images).items()])
     try:
         os.makedirs(out_dir, exist_ok=True)
         with tempfile.NamedTemporaryFile(prefix=".tmp_write_", dir=out_dir):
@@ -253,14 +308,15 @@ def check_output_folder(out_dir):
 
 
 def _write_csv_atomic(df, path):
-    """df.to_csv(path) through a temporary file, so ``path`` is either whole or absent."""
-    tmp = os.path.join(os.path.dirname(path), ".tmp_" + os.path.basename(path))
-    try:
+    """df.to_csv(path) through a temporary file, so ``path`` is either whole or absent. The file
+    is made inside a new folder with a random name (L12 V-security-1: a fixed name could be a
+    link somebody left there), and keeps the usual file permissions."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix=".tmp_%s." % os.path.basename(path),
+                                     dir=os.path.dirname(path)) as staging:
+        tmp = os.path.join(staging, os.path.basename(path))
         df.to_csv(tmp, index=False)
         os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
 
 
 def _write_run_record(out_dir, engine, settings, images, extra):
@@ -311,13 +367,7 @@ def _own_files(perimg, name, path):
     now; anything else in the folder is not ours to touch."""
     if not os.path.isdir(perimg):
         return []
-    stem = os.path.splitext(os.path.basename(path))[0]
-    ours = ["data-green-%s.csv" % name, "out_%s_legend_text.txt" % name,
-            "%s_plate.tif" % name, "%s_plate.fiji.txt" % name,
-            "precise_%s.csv" % stem, "precise_overlay_%s.jpg" % stem, "summary_%s.json" % stem]
-    ours += [pattern % (name, ext) for ext in IMAGE_EXTS
-             for pattern in ("out_%s%s", "out_%s_legend_key%s")]
-    ours = {f.lower() for f in ours}
+    ours = _own_names(name, path)
     return [f for f in os.listdir(perimg) if f.lower() in ours]
 
 
@@ -683,7 +733,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     if out_dir is None:
         out_dir = os.path.join(folder, "out_batch")
-    check_output_folder(out_dir)
+    check_output_folder(out_dir, folder)        # before anything is written
 
     # detect_single kwargs for the non-precise modes. Honour the caller's
     # ``watershed`` flag, and let an explicit small=True still apply in published
