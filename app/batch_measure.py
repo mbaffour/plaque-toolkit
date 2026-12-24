@@ -228,6 +228,30 @@ def run_status(out_dir):
     return done if isinstance(done, bool) else None
 
 
+class OutputFolderError(OSError):
+    """The results cannot be written to the output folder; str() is the message for the user."""
+
+
+def check_output_folder(out_dir):
+    """Create ``out_dir`` if needed and prove a file can be written in it, BEFORE anything is
+    measured (L12 ROB-F13). Raises OutputFolderError with one plain sentence."""
+    import errno
+    import tempfile
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix=".tmp_write_", dir=out_dir):
+            pass
+    except OSError as exc:
+        why = {errno.EACCES: "you do not have permission to write there",
+               errno.EPERM: "you do not have permission to write there",
+               errno.EROFS: "it is on a read-only disk",
+               errno.ENOSPC: "the disk is full",
+               errno.EEXIST: "a file with that name is in the way",
+               errno.ENOTDIR: "a file with that name is in the way"}.get(exc.errno, exc.strerror)
+        raise OutputFolderError("Results cannot be saved in %s: %s. Choose another output folder."
+                                % (out_dir, why)) from None
+
+
 def _write_csv_atomic(df, path):
     """df.to_csv(path) through a temporary file, so ``path`` is either whole or absent."""
     tmp = os.path.join(os.path.dirname(path), ".tmp_" + os.path.basename(path))
@@ -282,7 +306,8 @@ def output_names(images):
 
 
 def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=False,
-                  out_dir=None, progress=None, crops=False, scale=None, key_on_figure=False):
+                  out_dir=None, progress=None, crops=False, scale=None, key_on_figure=False,
+                  should_cancel=None):
     """Measure every image in ``folder`` and write combined CSVs.
 
     Parameters
@@ -303,7 +328,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         engine_api.DEFAULT_PLAQUE_SIZE for Current and Sensitive, Standard for Published (Small when ``small`` is True). Published never
         runs Auto (it falls back to Standard); Precise ignores it.
     out_dir : str or None
-        Output directory. Defaults to ``<folder>/out_batch`` and is created.
+        Output directory. Defaults to ``<folder>/out_batch`` and is created. Checked for writing
+        before anything is measured (OutputFolderError).
     progress : callable(str) or None
         Optional status callback, invoked once per image.
     crops : bool
@@ -314,10 +340,14 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         Draw the legend key on every annotated image (the Batch tab's "Place key on figure").
         The stand-alone key (in the overlay's format, + PNG) and the legend text are written
         beside every annotated image either way (CT-R2 N8).
+    should_cancel : callable() -> bool or None
+        Asked before each image. True stops the run: ``cancelled`` is True, the returned tables
+        hold the plates measured so far, no per_plate.csv / all_plaques.csv is written and the
+        run stays marked incomplete.
 
     Returns
     -------
-    dict with keys: summary_df, all_df, out_dir, n_images, errors, output_names, skipped, skipped_note, plaque_size (the plaque size
+    dict with keys: summary_df, all_df, out_dir, n_images, errors, output_names, skipped, skipped_note, cancelled, plaque_size (the plaque size
     that ran; None for Precise).
     """
     # Imported here (not at module top) so importing this module stays cheap and
@@ -334,7 +364,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     if out_dir is None:
         out_dir = os.path.join(folder, "out_batch")
-    os.makedirs(out_dir, exist_ok=True)
+    check_output_folder(out_dir)
 
     # detect_single kwargs for the non-precise modes. Honour the caller's
     # ``watershed`` flag, and let an explicit small=True still apply in published
@@ -395,7 +425,11 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         if os.path.exists(old):
             os.replace(old, os.path.join(out_dir, "stale_run_metadata.json"))
 
+    cancelled = False
     for i, path in enumerate(images, start=1):
+        if should_cancel is not None and should_cancel():
+            cancelled = True
+            break
         name = names[path]
         perimg = os.path.join(out_dir, name)
         try:
@@ -561,8 +595,9 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
             "IMAGE", "INDEX", "AREA_PXL", "DIAMETER_PXL", "AREA_MM2",
             "DIAMETER_MM", "MEAN_GRAY", "TURBIDITY_REL", "CIRCULARITY", "OVERLAP", "SOURCE", "QC_FLAG"])
 
-    _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
-    _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
+    if not cancelled:               # part of a folder must not look like the folder's result
+        _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
+        _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
 
     by_file = {os.path.basename(p): n for p, n in names.items()}
     # Provenance sibling: which engine, settings and toolkit version made these
@@ -576,8 +611,9 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
                "tilt_flag": r.get("tilt_flag"), "error": r.get("error")},
               **det_info.get(r.get("image"), {}))
          for r in plate_rows],
-        {"run_id": run_id, "complete": True, "n_failed": len(errors), "skipped_files": skipped})
-    for leftover in COMBINED_FILES + ("run_metadata.json",):
+        {"run_id": run_id, "complete": not cancelled, "cancelled": cancelled,
+         "n_failed": len(errors), "skipped_files": skipped})
+    for leftover in () if cancelled else COMBINED_FILES + ("run_metadata.json",):
         stale = os.path.join(out_dir, "stale_" + leftover)
         if os.path.exists(stale):
             os.remove(stale)
@@ -591,6 +627,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         "skipped_note": skipped_note(skipped),
         "output_names": by_file,        # image file name -> its result folder / file name
         "errors": errors,
+        "cancelled": cancelled,         # stopped by should_cancel: the tables are partial
         "plaque_size": scale_used,      # what ran (None for Precise): the tab's no-plaque hint
     }
 
@@ -633,8 +670,12 @@ def main(argv=None):
             print(note)
         return 1
 
-    res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
-                        out_dir=args.out, crops=args.crops, progress=lambda s: print(s))
+    try:
+        res = batch_measure(args.folder, plate_mm=args.plate_mm, mode=args.mode,
+                            out_dir=args.out, crops=args.crops, progress=lambda s: print(s))
+    except OutputFolderError as exc:
+        print(exc, file=sys.stderr)
+        return 1
 
     # Print the per-plate summary as plain text.
     summary = res["summary_df"]

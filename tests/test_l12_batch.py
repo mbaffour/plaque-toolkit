@@ -176,3 +176,41 @@ def test_f10_files_skipped_for_their_name_or_type_are_listed(tmp_path, capsys):
     assert meta["skipped_files"] == res["skipped"]
     assert batch_measure.main([folder, "--out", str(tmp_path / "o2")]) == 0
     assert res["skipped_note"] in capsys.readouterr().out
+
+
+# =========================================================================== ROB-F13: folder, cancel
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="needs a folder this user cannot write")
+def test_f13_an_unwritable_output_folder_is_refused_before_measuring(tmp_path, monkeypatch, capsys):
+    folder = _folder(tmp_path, "a.tif")
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    calls = []
+    monkeypatch.setattr(engine_api, "detect_single", lambda *a, **k: calls.append(1))
+    out = str(ro / "results")
+    want = ("Results cannot be saved in %s: you do not have permission to write there. "
+            "Choose another output folder." % out)
+    os.chmod(ro, 0o555)
+    try:
+        with pytest.raises(batch_measure.OutputFolderError) as err:
+            batch_measure.batch_measure(folder, out_dir=out)
+        assert str(err.value) == want
+        with pytest.raises(batch_measure.OutputFolderError):
+            batch_measure.check_output_folder(str(ro))          # exists, but read-only
+        assert batch_measure.main([folder, "--out", out]) == 1
+    finally:
+        os.chmod(ro, 0o755)
+    assert calls == [] and want in capsys.readouterr().err and os.listdir(ro) == []
+
+
+def test_f13_cancel_stops_between_images_and_marks_the_run_incomplete(tmp_path):
+    folder, out = _folder(tmp_path, "p1.tif", "p2.tif", "p3.tif"), str(tmp_path / "o")
+    done = []
+    res = batch_measure.batch_measure(folder, out_dir=out, progress=done.append,
+                                      should_cancel=lambda: len(done) >= 1)
+    assert res["cancelled"] is True and res["n_images"] == 3
+    assert list(res["summary_df"]["image"]) == ["p1.tif"]
+    assert batch_measure.run_status(out) is False
+    assert not os.path.exists(os.path.join(out, "per_plate.csv"))
+    assert json.load(open(os.path.join(out, "run_metadata.json")))["cancelled"] is True
+    assert batch_measure.batch_measure(folder, out_dir=out)["cancelled"] is False
