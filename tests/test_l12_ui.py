@@ -162,9 +162,10 @@ def test_u1_close_discard_closes_without_writing(window, qtbot, dialogs, tmp_pat
 def test_u1_a_failed_save_keeps_the_window_open(window, qtbot, dialogs, tmp_path, neutral_plate_tif, monkeypatch):
     tab = _edited(window, qtbot, dialogs, tmp_path, neutral_plate_tif)
 
-    def boom():
+    def boom(*a, **k):
         raise OSError("disk full")
-    monkeypatch.setattr(tab.editor, "save", boom)
+    # the write itself: L12 SP-3 runs the editor's save on a copy, in a worker
+    monkeypatch.setattr("plaque_gui.save_results", boom)
     dialogs.question = QMessageBox.Save
     assert window.close() is False and window.isVisible() and tab.editor.dirty
     assert dialogs.of("critical") == [("critical", "Save failed", "disk full")]
