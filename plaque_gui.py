@@ -540,6 +540,31 @@ def _plaque_mask(shape, p):
     return mask
 
 
+def plaque_mean_gray(gray, p):
+    """pst.mean_gray_in_mask(gray, _plaque_mask(gray.shape, p)) computed on the plaque's
+    bounding box, clipped to the image, instead of a full-image mask: the same pixels and the
+    same value (L12 SP-8)."""
+    height, width = gray.shape[:2]
+    if p["kind"] == "circle":
+        cx, cy = int(round(p["center"][0])), int(round(p["center"][1]))
+        r = max(int(round(p["radius"])), 1)
+        x0, y0, x1, y1 = cx - r, cy - r, cx + r + 1, cy + r + 1
+    else:
+        contour = np.asarray(p["contour"], dtype=np.int32)
+        x, y, w, h = cv2.boundingRect(contour)
+        x0, y0, x1, y1 = x, y, x + w, y + h
+    x0, y0 = max(0, x0 - 2), max(0, y0 - 2)          # 2 px of margin round the outline
+    x1, y1 = min(width, x1 + 2), min(height, y1 + 2)
+    if x1 <= x0 or y1 <= y0:                         # wholly off the image: an empty mask
+        return 0.0
+    mask = np.zeros((y1 - y0, x1 - x0), dtype="uint8")
+    if p["kind"] == "circle":
+        cv2.circle(mask, (cx - x0, cy - y0), r, 255, -1)
+    else:
+        cv2.drawContours(mask, [contour], -1, 255, -1, offset=(-x0, -y0))
+    return pst.mean_gray_in_mask(gray[y0:y1, x0:x1], mask)
+
+
 # --------------------------------------------------------------------------- #
 #  The plate figure: ONE style for the on-screen canvas and every exported image
 # --------------------------------------------------------------------------- #
@@ -1343,7 +1368,7 @@ def save_results(plaques, orig_bgr, image_path, out_dir, pxl_per_mm, lawn_gray=N
     gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY)
 
     # turbidity: mean grey inside each plaque (original image) + normalised index
-    means = [pst.mean_gray_in_mask(gray, _plaque_mask(gray.shape, p)) for p in plaques]
+    means = [plaque_mean_gray(gray, p) for p in plaques]
     if lawn_gray is None:
         lawn_gray = pst.estimate_lawn_gray(gray)
     turb = pst.turbidity_indices(means, lawn_gray)
