@@ -1448,6 +1448,11 @@ class MeasureTab(QWidget):
         if (det is None or self._small_msg or det.get("precise") or det.get("scale") != "standard"
                 or _exposure_of(det.get("dish_warnings"))):
             return
+        # PLAQUE_NO_SMALL_CHECK=1 turns the background check off (a slow machine; and the test
+        # suite, where a check still running after its window is gone would change the engine's
+        # process-wide settings under the next test)
+        if os.environ.get("PLAQUE_NO_SMALL_CHECK"):
+            return
         self._small_stop = threading.Event()
         w = Worker(_small_count_job, self._small_stop, self._detect_src or self.image_path,
                    bool(det.get("published")))

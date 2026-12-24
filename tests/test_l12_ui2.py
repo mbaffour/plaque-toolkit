@@ -317,6 +317,7 @@ def small_pass(monkeypatch):
             assert self.gate.wait(60)
             return self.n
     p = Pass()
+    monkeypatch.delenv("PLAQUE_NO_SMALL_CHECK", raising=False)     # the suite runs with it off
     monkeypatch.setattr(engine_api, "small_pass_count", p)
     yield p
     p.gate.set()
@@ -374,11 +375,13 @@ def test_acc3_only_after_standard(window, qtbot, dialogs, neutral_plate_tif, sma
     assert ("choose Small and detect again" in tab.flag_label.text()) is called
 
 
-def test_acc3_on_the_bundled_sample(window, qtbot, dialogs):
+def test_acc3_on_the_bundled_sample(window, qtbot, dialogs, monkeypatch):
+    monkeypatch.delenv("PLAQUE_NO_SMALL_CHECK", raising=False)     # the real check, real detector
     sample = os.path.join(ROOT, "app", "resources", "sample.tif")
     tab = _open(window, qtbot, dialogs, sample, scale="standard")
     qtbot.waitUntil(lambda: "Standard found 16; the Small pass finds 42." in tab.flag_label.text(), timeout=TIMEOUT)
     assert tab._metrics["count"].text() == "16"
+    window.pool.waitForDone()                                      # nothing left running behind
 
 
 # =========================================================================== UX-U18
@@ -672,3 +675,13 @@ def test_u18_remembered_measuring_choices_are_named_at_launch(qtbot, ini):
     note = again._remembered_note()
     assert "Measure: dish 60 mm" in note and "Batch: dish 55 mm" in note and "Reset to defaults" in note
     assert again.statusBar().currentMessage() == note
+
+
+def test_acc3_the_background_check_can_be_switched_off(window, qtbot, dialogs, neutral_plate_tif,
+                                                       small_pass, monkeypatch):
+    """Supervisor follow-up (full run of 2026-12-24): PLAQUE_NO_SMALL_CHECK=1 starts no check."""
+    monkeypatch.setenv("PLAQUE_NO_SMALL_CHECK", "1")
+    tab = _open(window, qtbot, dialogs, neutral_plate_tif, scale="standard")
+    assert tab.model.rowCount() == 5
+    window.pool.waitForDone()
+    assert small_pass.calls == [] and tab._small_stop is None

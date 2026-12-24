@@ -18,6 +18,12 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
+# The Measure tab counts each Standard result again with the Small pass in a background thread.
+# Left running after a test's window is gone, it changes plaque_size_tool's process-wide settings
+# under the next test (the full run of 2026-12-24 failed four tests that way). Off for the suite;
+# the tests of the check itself switch it back on with a stand-in for the detector.
+os.environ.setdefault("PLAQUE_NO_SMALL_CHECK", "1")
+
 TEST_PLATES = os.path.join(REPO_ROOT, "Test_plates")
 SAMPLE_TIF = os.path.join(REPO_ROOT, "app", "resources", "sample.tif")
 
@@ -30,6 +36,10 @@ def engine_reset():
              "sensitive", "upstream_exact", "out_dir_path")
     saved = {n: getattr(pst, n) for n in names}
     yield
+    api = sys.modules.get("app.engine_api")
+    if api is not None:                 # let a detection still running in a worker thread finish
+        with api._LOCK:
+            pass
     for n, v in saved.items():
         setattr(pst, n, v)
 
