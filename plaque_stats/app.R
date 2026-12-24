@@ -271,10 +271,12 @@ summary_fun <- function(center, error) {
 # median it is the median of ALL the sample's plaques, its whisker their IQR (type-7 quantiles, as
 # numpy's percentile). `d` is what is DRAWN (values a log axis cannot show already taken out), so the
 # marks are computed from the values that are on the figure (CT-R3 F3). n_units: plates, or plaques.
-center_table <- function(d, rm = NULL, center = "mean", error = "auto") {
+# L12 V-analysis-1: `unit` is the CHOSEN statistical unit, as center_table() in plaque_stats.py takes
+# it: with "plaque" the bar and whisker describe the plaques the test used, never the plate means.
+center_table <- function(d, rm = NULL, center = "mean", error = "auto", unit = "auto") {
   center <- if (identical(center, "median")) "median" else "mean"
   error <- effective_error(center, error)
-  has_rep <- !is.null(rm) && !all(is.na(d$replicate))
+  has_rep <- !is.null(rm) && !all(is.na(d$replicate)) && !identical(unit, "plaque")
   one <- function(g) {
     v <- d$value[d$group == g]
     if (center == "median") {
@@ -303,12 +305,21 @@ center_table <- function(d, rm = NULL, center = "mean", error = "auto") {
 }
 # what the bar and whisker ARE, in the Python engine's words (figure_sentence())
 err_words <- c(sd = "SD", sem = "SEM", ci95 = "95 % CI", iqr = "IQR (25th to 75th percentile)")
-figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n = TRUE, n_units = NULL) {
+figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n = TRUE, n_units = NULL,
+                            unit = "auto") {
   error <- effective_error(center, error)
   bits <- character(0)
   if (superplot) {
     bits <- c("Violins: all plaques.", if (show_points) "Small points: single plaques.", "Large points: plate means.")
-    if (identical(center, "median")) {
+    if (identical(unit, "plaque")) {
+      # L12 V-analysis-1: the words of figure_sentence() in plaque_stats.py (its CLI option replaced
+      # by this app's menu)
+      bar <- paste(if (identical(center, "median")) "median" else "mean",
+                   "of all plaques (the statistical unit chosen: per plaque)")
+      wh <- if (error %in% names(err_words))
+        paste(err_words[[error]], "of the plaques (plaques on one plate are not independent, so it is too narrow)")
+      else NULL
+    } else if (identical(center, "median")) {
       bar <- "median of all plaques"
       wh <- if (error == "iqr") "IQR of the plaques (25th to 75th percentile)" else NULL
     } else {
@@ -2063,25 +2074,26 @@ server <- function(input, output, session) {
     as.data.frame(dd %>% filter(!is.na(replicate)) %>% group_by(group, replicate) %>%
                     summarise(value = mean(value), n_plaques = n(), .groups = "drop"))
   })
+  unit_input <- reactive(input$unit %||% "auto")   # L12 V-analysis-1: the bar follows the chosen unit
   centre_input <- reactive(if (identical(input$center, "median")) "median" else "mean")
   error_used <- reactive(effective_error(centre_input(), input$error %||% "auto"))
   # CT-R3 F5: one bar + whisker per sample, from the values that are drawn (the figure, the brackets'
   # headroom and the value labels all read this)
   cen_tab <- reactive({
     if (!isTRUE(superplot())) return(NULL)
-    center_table(drawn(), drawn_rm(), centre_input(), error_used())
+    center_table(drawn(), drawn_rm(), centre_input(), error_used(), unit_input())
   })
   # the same numbers computed over EVERY value, for the paste-ready sentence (the statistics and the
   # sentence use every value, as the Python engine's report does)
   cen_tab_all <- reactive({
     sp <- isTRUE(superplot())
     if (!sp && !identical(centre_input(), "median")) return(NULL)
-    center_table(dat(), if (sp) stats()$rm else NULL, centre_input(), error_used())
+    center_table(dat(), if (sp) stats()$rm else NULL, centre_input(), error_used(), unit_input())
   })
   figure_sentence_text <- reactive({
     ct <- cen_tab()
     figure_sentence(centre_input(), error_used(), isTRUE(superplot()), !identical(input$show_points, FALSE),
-                    !identical(input$show_n, FALSE), if (is.null(ct)) NULL else ct$n_units)
+                    !identical(input$show_n, FALSE), if (is.null(ct)) NULL else ct$n_units, unit_input())
   })
 
   # CT-R3 F7: the n label of every sample (wording and size picked from the room one sample gets)
@@ -2178,7 +2190,7 @@ server <- function(input, output, session) {
       rm$.shape <- unname(sm$rshape[rm$replicate])
       center <- centre_input(); logy <- isTRUE(input$log_y)
       ct <- cen_tab()
-      if (identical(center, "mean") && !logy) {
+      if (identical(center, "mean") && !logy && !identical(unit_input(), "plaque")) {
         # the mean of the plate means: stat_summary, as it has always been drawn
         fdata <- summary_fun(center, error_used())
         g <- g +
@@ -2192,6 +2204,7 @@ server <- function(input, output, session) {
                        fun = base::mean, geom = "segment", linewidth = 0.7 * lk$msc, color = "#12211d",
                        inherit.aes = FALSE)
       } else {
+        # L12 V-analysis-1: with the unit "per plaque", the bar and whisker of all the plaques; and
         # CT-R3 F5: the median of ALL the sample's plaques with its IQR (as center_table() in
         # plaque_stats.py), and on a log axis the mean of the plate means computed on the VALUES, not
         # on their logarithms; a bar or whisker end <= 0 cannot be drawn (F3)
