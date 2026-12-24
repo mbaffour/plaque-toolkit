@@ -329,7 +329,8 @@ def test_uxa2_a_preset_figure_fits_the_column_with_6_pt_text_and_its_key(case, p
         legend = fig.axes[0].get_legend()                       # the placed key: same font and names
         assert {t.get_fontsize() for t in legend.get_texts()} == {key["fontsize"]}
         alone = A.legend_key.key_figure(key).legends[0]
-        assert [t.get_text() for t in alone.get_texts()] == [t.get_text() for t in legend.get_texts()]
+        # (the stand-alone key may hold empty rows that keep a section under its heading)
+        assert [t.get_text() for t in alone.get_texts() if t.get_text()] == [t.get_text() for t in legend.get_texts()]
         assert {t.get_fontsize() for t in alone.get_texts()} == {key["fontsize"]}
     finally:
         plt.close(fig)

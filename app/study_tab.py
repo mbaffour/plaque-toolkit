@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 from app import study_jobs, style
 from app.messages import plain
 from app.widgets import PandasTableModel
-from label_store import csv_cell, csv_name
+from label_store import csv_cell, csv_name, csv_names
 
 
 def _stats_available():
@@ -385,10 +385,18 @@ def _read_text_table(path):
                          quoting=csv.QUOTE_MINIMAL, skip_blank_lines=True)
     except Exception as e:                                        # noqa: BLE001
         raise ValueError("could not read %s as a table: %s" % (name, e))
-    df.columns = [csv_name(str(c).strip()) for c in df.columns]
-    for c in df.columns:
-        # L12 V-security-3: the apostrophe _write_csv / Batch put before a formula-like name
-        df[c] = df[c].astype(str).str.strip().map(csv_name)
+    # L12 V-security-3: the apostrophe _write_csv / Batch put before a formula-like name is taken
+    # off; V-analysis-2: not where the same column also holds that name bare (a hand-made file),
+    # so "'=a" and "=a" stay two samples
+    heads = [str(c).strip() for c in df.columns]
+    read = csv_names(heads)
+    names = [read.get(c, c) for c in heads]
+    df.columns = range(df.shape[1])                    # by position: two columns may share a name
+    for i in df.columns:                               # (pandas >= 1.3: no isetitem)
+        col = df[i].astype(str).str.strip()
+        read = csv_names(col.unique().tolist())
+        df[i] = col.map(lambda v, read=read: read.get(v, v)) if read else col
+    df.columns = names
     # one physical line per row unless a quoted cell spans lines; then fall back to row numbers
     df.attrs["line_numbers"] = line_no[1:] if len(line_no) - 1 == len(df) else None
     return df

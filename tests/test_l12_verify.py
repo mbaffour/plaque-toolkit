@@ -139,3 +139,52 @@ def test_v_security_7_the_agreement_reader_refuses_an_oversize_workbook(tmp_path
     pd.DataFrame({"toolkit_mm": [1.0, 2.0, 3.0], "fiji_mm": [1.1, 2.1, 2.9]}).to_excel(ok, index=False)
     df, _note = ag.read_paired(ok)[:2]
     assert len(df) == 3
+
+
+@pytest.mark.parametrize("n_samples,n_plates", [(4, 8), (3, 24), (11, 2), (1, 12), (6, 30), (13, 13), (2, 3)])
+def test_v_analysis_5_python_key_keeps_every_section_under_its_heading(n_samples, n_plates, tmp_path):
+    """verify-analysis V-analysis-5, Python side: 4 samples and 8 plates were drawn as "sample, 4
+    samples, plate, p1" in one column and p2..p8 in a second column under no heading."""
+    try:
+        from plaque_stats import legend_key as lk
+    except ImportError:
+        import legend_key as lk
+    entries = [lk.entry("s%d" % i, "#4C6E9C", kind="patch", section="sample") for i in range(n_samples)]
+    entries += [lk.entry("p%d" % i, "#E0A458", section="plate") for i in range(n_plates)]
+    key = lk.make_key(entries, fontsize=8)
+    plain = lk.rows(key)[0]
+    rws, _title, ncol = lk.arranged(key)
+    # the same entries in the same order; only empty rows were added
+    assert [r for r in rws if r["kind"] != "blank"] == plain
+    if len(plain) <= lk.KEY_ROWS_PER_COLUMN:
+        assert rws == plain and ncol == 1
+        return
+    assert len(rws) % ncol == 0
+    height = len(rws) // ncol
+    cols = [rws[i:i + height] for i in range(0, len(rws), height)]
+    for c in cols:
+        kinds = [r["kind"] for r in c]
+        # a column starts with a heading or, for a section going on, an empty row under its line
+        assert kinds[0] in ("header", "blank") or c is cols[0]
+        for at, k in enumerate(kinds):
+            if k == "header":                       # a heading never sits last in a column
+                assert at + 1 < len(kinds) and kinds[at + 1] not in ("header", "blank"), c
+    assert height <= lk.KEY_ROWS_PER_COLUMN + 1
+    # an explicit column count is the caller's: plain rows
+    assert lk.arranged(lk.make_key(entries, fontsize=8, ncol=2))[0] == plain
+    lk.save_key(key, str(tmp_path / "k.png"), dpi=80)
+    assert (tmp_path / "k.png").stat().st_size > 500
+
+
+def test_v_analysis_2_analyze_reader_keeps_a_marked_and_a_bare_name_apart(tmp_path):
+    """The Analyze tab's reader: a file written by the toolkit comes back exactly ('+a.tif is the
+    plate +a.tif); a hand-made file with both '=a and =a keeps them as two samples."""
+    from app import study_tab
+    from label_store import csv_cell
+    names = ["+a.tif", "'+a.tif", "''=a", "-5", "WT", "'WT"]
+    p = tmp_path / "toolkit.csv"
+    p.write_text("sample,diameter_mm\n" + "".join("%s,1.0\n" % csv_cell(n) for n in names), encoding="utf-8")
+    assert list(study_tab._read_text_table(str(p))["sample"]) == names
+    p = tmp_path / "by_hand.csv"
+    p.write_text("sample,diameter_mm\n'=a,1.0\n=a,2.0\n'+b,3.0\n", encoding="utf-8")
+    assert list(study_tab._read_text_table(str(p))["sample"]) == ["'=a", "=a", "+b"]

@@ -33,7 +33,8 @@ fixing lanes' own before / after measurements on one Mac.
 
 ### Numbers that change
 
-No measured value changes (no diameter, area, count, turbidity, titer or statistic).
+No measured value changes (no diameter, area, count, turbidity, titer, test result or table).
+One drawn value does: the R app's bar and whisker under "per plaque" (next section).
 
 ### Results, texts and files that change (read this before re-running old work)
 
@@ -43,6 +44,15 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   and lambda). The file is now split into one sample per name, as "Load study..." always did.
   **Any analysis built by adding a combined CSV that way was a comparison of mixtures and should
   be re-run.**
+* **R app figures made with Statistical unit "per plaque" change** (found by verification).
+  The test, the stars and the sentence used the plaques, but the bar, whisker and value label
+  on the figure were still the plate means, so the figure contradicted its own sentence and
+  the Python figure (verifier's data, one sample: bar 2.40, SEM 0.23 drawn; 2.52, SEM 0.05 in
+  the sentence and in Python). R now draws what Python draws: on the shipped example T4
+  2.59 -> 2.61, T7 1.78 -> 1.77, lambda unchanged at 3.16; the whiskers change too (SEM of
+  T4 0.055 -> 0.038, lambda 0.012 -> 0.037). This was so
+  in R at v1.1.0 and in November. No test result, p-value, table or CSV changes; "per plate"
+  and "auto" figures are unchanged. **Redraw R figures made with "per plaque".**
 * **Paste-ready sentences and axis labels.** Figures and sentences say "Diameter (mm)" /
   "Diameter in T4 was 2.00 ± 0.05 mm" instead of the raw column name (`diameter_mm`), in the
   statistics engine, the Python web app and R. The agreement sentence gives the regression slope
@@ -83,6 +93,12 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   store's catalog; the desktop readers (Load study, Add CSV(s), Import & assign, the label
   store) remove the mark again, so the name you see in the app is the name you typed. Other
   programs (R, pandas, a spreadsheet opening the CSV) show the apostrophe.
+  After verification: a name that itself starts with an apostrophe and then one of those
+  characters (`'+a.tif`) gets one more, so it is no longer merged with `+a.tif` when read back
+  (Batch tables, `summary.csv`); a name that is only a signed number (`-5`) is no longer
+  marked, in every writer alike. In a hand-made file `'=a` is read as the sample `=a`, unless
+  the same column also holds a bare `=a`: then both are kept as typed and stay two samples
+  (statistics readers, R, the Analyze tab).
 * **Label files.** Exported labels store the photo's file name, not its full path. A label file
   can no longer make the app open or copy a file elsewhere on the computer: the photo is looked
   for beside the label file, in the folder chosen on Validate, and (for labels in the toolkit's
@@ -128,6 +144,11 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   small irregular outline" class although grey was painted over every red outline (red is now
   drawn last; a class with no visible pixel is not listed); `make_figure.py`'s legend text said
   "filled violin" for an entry its key draws as a rectangle (now "filled rectangles").
+* Found by verification, R and Python: a key with sample and plate sections that needs two
+  columns put the "plate" heading and the first plate at the foot of the first column and the
+  other plates in a second column under no heading. Each section now stays under its heading
+  (a section longer than a column goes on in the next one, one row down); entries, order and
+  look are unchanged, and a one-column key is as before.
 * Found by the documentation verifier: `measure_samples.py` (its normal, sensitive and
   dish-check pictures) and `plot_sensitive_violin.py` had no key. Each picture now gets
   `<picture>_legend_key.<its format>` (+ `.png`) and `<picture>_legend_text.txt`, and
@@ -393,6 +414,11 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   at 40): the footnote is printed over the violins, "n = plaques, N = plates" over the key in
   grouped figures, a single-column figure becomes 400-700 mm tall, and the standalone key of
   a preset figure is not wrapped to the column. Use short display names.
+* A key the statistics figure places below the plot in several columns (the figure chooses
+  that column count) still flows from column to column without keeping a section together.
+* With coloured violins the R app draws plates as grey circles and squares where Python draws
+  coloured circles; without a plate column R draws a box where Python draws a bar (R's own
+  sentence says so).
 * Three pictures still come without a legend key unless asked: a save from the `plaque_gui.py`
   click editor, the Precise engine's own `precise_overlay_*.jpg`, and `make_figure.py`
   without `--legend-key` (being added).

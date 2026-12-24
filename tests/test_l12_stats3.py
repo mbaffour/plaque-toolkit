@@ -76,7 +76,8 @@ def _check(df, kw, preset, tmp_path, dpi=300):
     if legend is not None:
         alone = ps._lk.key_figure(key).legends[0]
         squash = [re.sub(r"\s", "", t.get_text()) for t in legend.get_texts()]
-        assert squash == [re.sub(r"\s", "", t.get_text()) for t in alone.get_texts()]
+        # (the stand-alone key may hold empty rows that keep a section under its heading)
+        assert squash == [re.sub(r"\s", "", t.get_text()) for t in alone.get_texts() if t.get_text()]
     return fig
 
 

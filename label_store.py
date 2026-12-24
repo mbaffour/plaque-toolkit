@@ -119,6 +119,24 @@ def csv_name(v):
     return v[1:] if _would_be_read_as_marked(v) else v
 
 
+def csv_names(values):
+    """{cell as written: name as read} for the names of one column (or one header row). As csv_name,
+    except in a hand-made file that holds both "'=a" and a bare "=a" (this toolkit never writes the
+    bare one): there "'=a" is kept as typed, so the two stay two names (L12 V-analysis-2; the same
+    rule as the statistics reader)."""
+    values = [v for v in values if isinstance(v, str)]
+    taken = {v for v in values if csv_name(v) == v}
+    read = {}
+    marked = {v for v in values if csv_name(v) != v}
+    for v in sorted(marked, key=lambda x: (len(x) - len(x.lstrip("'")), x)):   # "'=a" before "''=a"
+        out = csv_name(v)
+        if out in taken:
+            out = v
+        read[v] = out
+        taken.add(out)
+    return read
+
+
 class LabelStoreError(ValueError):
     """The store cannot be used as it is; the message is meant for the user."""
 

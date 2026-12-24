@@ -267,7 +267,7 @@ def _marker_handle(m, colour, edge, alpha, size, filled):
 def _handle(e):
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
-    if e["kind"] == "header":
+    if e["kind"] in ("header", "blank"):
         return Line2D([], [], linestyle="none", marker=None)
     if e["kind"] == "line":
         return Line2D([0, 1], [0, 0], color=e["colour"], linestyle=e["linestyle"] or "-",
@@ -308,10 +308,58 @@ def rows(key):
     return out, key.get("title")
 
 
-def legend_handles(key):
-    """(handles, labels, header_flags, title) for a key -- the ONE place both the embedded and
-    the stand-alone key are drawn from."""
+def _pack(blocks, height):
+    """Sections into columns of `height` rows: a section starts a new column when it does not fit
+    under the one before; a section taller than a column goes on in the next, one row down (under
+    its heading's line)."""
+    cols = [[]]
+    for b in blocks:
+        if len(b) > height:
+            if cols[-1]:
+                cols.append([])
+            cols[-1].extend(b[:height])
+            rest = b[height:]
+            while rest:
+                cols.append([{"label": "", "kind": "blank"}] + rest[:height - 1])
+                rest = rest[height - 1:]
+        else:
+            if len(cols[-1]) + len(b) > height:
+                cols.append([])
+            cols[-1].extend(b)
+    return cols
+
+
+def arranged(key):
+    """(rows, title, columns) of a key that chooses its own columns (the stand-alone key, and an
+    embedded one placed without ``ncol``). L12 V-analysis-5: with section headings and more than
+    one column, matplotlib's plain fill put "plate" and p1 at the foot of the first column and
+    p2..p8 in a second column under no heading. Each section now stays under its heading: empty
+    rows fill a column up so that the next section starts at the top of the next one. The
+    entries, their order and their look are unchanged; a one-column or one-section key is too."""
     rws, title = rows(key)
+    ncol = key_columns(key)
+    if ncol <= 1 or key.get("ncol") or not any(r["kind"] == "header" for r in rws):
+        return rws, title, ncol
+    blocks = []
+    for r in rws:
+        if r["kind"] == "header" or not blocks:
+            blocks.append([])
+        blocks[-1].append(r)
+    tallest = KEY_ROWS_PER_COLUMN + 1          # twelve entries and their heading
+    # the fewest columns, then the shortest ones
+    height = min(range(max(2, -(-len(rws) // ncol)), tallest + 1),
+                 key=lambda h: (len(_pack(blocks, h)), h))
+    cols = _pack(blocks, height)
+    out = []
+    for c in cols:
+        out.extend(c + [{"label": "", "kind": "blank"} for _ in range(height - len(c))])
+    return out, title, len(cols)
+
+
+def legend_handles(key, own_columns=False):
+    """(handles, labels, header_flags, title) for a key -- the ONE place both the embedded and
+    the stand-alone key are drawn from. ``own_columns``: the rows as arranged() lays them out."""
+    rws, title = arranged(key)[:2] if own_columns else rows(key)
     return ([_handle(r) for r in rws], [safe_text(r["label"]) for r in rws],
             [r["kind"] == "header" for r in rws], title)
 
@@ -322,7 +370,7 @@ def _legend_kwargs(key):
     fams = key.get("font_families") or [key["font_family"]]
     return {"prop": FontProperties(family=fams, size=key["fontsize"]),
             "frameon": key["frameon"], "handler_map": {tuple: HandlerTuple(ndivide=1)},
-            "ncol": key_columns(key)}
+            "ncol": arranged(key)[2]}
 
 
 def _finish_legend(leg, headers, key):
@@ -341,7 +389,8 @@ def embed(target, key, **placement):
     top-right corner of the axes, which never covers data."""
     if not key or not key.get("entries"):
         return None
-    handles, labels, headers, title = legend_handles(key)
+    # the caller's own column count: plain rows; the key's own columns: sections kept together
+    handles, labels, headers, title = legend_handles(key, own_columns="ncol" not in placement)
     kw = _legend_kwargs(key)
     if not placement:
         placement = {"loc": "upper left", "bbox_to_anchor": (1.005, 1.0)}
@@ -354,11 +403,11 @@ def key_figure(key):
     """The stand-alone key: a bare matplotlib Figure (no pyplot) holding only the legend."""
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
-    nc = key_columns(key)
-    nr = -(-max(1, len(rows(key)[0])) // nc)
+    rws, _title, nc = arranged(key)
+    nr = -(-max(1, len(rws)) // nc)
     fig = Figure(figsize=(3 * nc, 0.4 + 0.25 * max(1, nr)), facecolor="white")
     FigureCanvasAgg(fig)
-    handles, labels, headers, title = legend_handles(key)
+    handles, labels, headers, title = legend_handles(key, own_columns=True)
     kw = _legend_kwargs(key)
     leg = fig.legend(handles, labels, title=title, loc="center", **kw)
     _finish_legend(leg, headers, key)
