@@ -35,6 +35,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
+import inspect
 import itertools
 import json
 import math
@@ -48,7 +50,6 @@ import pandas as pd
 
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import PathPatch
@@ -3832,10 +3833,43 @@ def grouped_ignored_notes(args):
     return out
 
 
-def run_grouped(args):
+class Computed:
+    """One statistics call (run_stats or grouped_stats) that a caller has already made, to hand to
+    run() / run_grouped() so that it is not made again (L12 SP-10). `value` is the caller's to
+    change; the run gets untouched copies, and only when it asks for the same data with the same
+    choices -- anything else is computed afresh, so a stale result cannot reach a report."""
+    _COLUMNS = ("group", "subgroup", "replicate", "value")
+
+    def __init__(self, fn, *args, **kwargs):
+        self._signature = inspect.signature(fn)
+        self._call = self._bound(args, kwargs)
+        self.value = fn(*args, **kwargs)
+        self._kept = copy.deepcopy(self.value)
+
+    def _bound(self, args, kwargs):
+        bound = self._signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        call = dict(bound.arguments)
+        df = call.pop("df", None)
+        if df is None:                     # a function of another shape: never replayed
+            return None
+        return df[[c for c in self._COLUMNS if c in df]].reset_index(drop=True), call
+
+    def replay(self, real):
+        """`real`, answering from the kept result when the call is the one that was made."""
+        def fn(*args, **kwargs):
+            now, kept = self._bound(args, kwargs), self._call
+            if now is not None and kept is not None and now[0].equals(kept[0]) and now[1] == kept[1]:
+                return copy.deepcopy(self._kept)
+            return real(*args, **kwargs)
+        return fn
+
+
+def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     """Grouped control-comparison mode. Optional args: data may be a DataFrame; sub_order (the
     on-screen subgroup order), _sublabel (key title), posthoc (auto|dunnett), unit.
-    Returns a result dict (comparisons, summary, unit, warnings, notes, paste_sentence, ...)."""
+    Returns a result dict (comparisons, summary, unit, warnings, notes, paste_sentence, ...).
+    computed, draw and save_figure: as in run()."""
     args = {**DEFAULTS, **args}
     raw, parse_note = _read_input(args)
     df, metric = normalize_grouped(raw, args["group"], args["subgroup"], args["value"],
@@ -3866,7 +3900,8 @@ def run_grouped(args):
     out = args["out"]; os.makedirs(out, exist_ok=True)
     mt = _safe(metric)
 
-    summ, comp, unit, info = grouped_stats(df, group_order, sub_order, control,
+    stats_call = grouped_stats if computed is None else computed.replay(grouped_stats)
+    summ, comp, unit, info = stats_call(df, group_order, sub_order, control,
                                            args.get("parametric", "auto"), unit=args.get("unit", "auto"),
                                            posthoc=args.get("posthoc") or "auto", return_info=True)
     sw = size_warning(df["value"].values, metric)            # CT-R3 F8
@@ -3877,9 +3912,10 @@ def run_grouped(args):
         csv_safe(comp).to_csv(os.path.join(out, "control_comparisons_%s.csv" % mt), index=False)
 
     opts = dict(args); opts["_sublabel"] = args.get("_sublabel") or args["subgroup"]
-    fig = plot_grouped(df, group_order, sub_order, control, opts, metric, comp)
+    fig = (plot_grouped(df, group_order, sub_order, control, opts, metric, comp)
+           if draw is None else draw())
     base = os.path.join(out, "grouped_%s" % mt)
-    _save_fig(fig, base, args)
+    (save_figure or _save_fig)(fig, base, args)
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
         _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     final_size = _written_size(fig, base, args)           # the size of the files just written
@@ -3917,14 +3953,20 @@ def run_grouped(args):
             "figure_size_in_final": final_size, "out": os.path.abspath(out)}
 
 
-def run(args):
+def run(args, *, computed=None, draw=None, save_figure=None):
     """Single-factor run: files in args["out"]. args["data"] may be a path or a DataFrame.
+
+    For a caller that already has parts of the run on screen (the desktop app's ZIP), all optional:
+    computed     Computed(run_stats, ...) for this data and these choices (grouped: grouped_stats);
+    draw()       returns the figure to use in place of the one drawn from `args`;
+    save_figure(fig, base, args)  writes the figure's files <base>.<format> in place of the engine's
+                 rule; base.png must be among them when "png" is in args["formats"].
     Returns a result dict (new in 1.3.x; it used to return None): mode, metric, order, unit,
     have_rep, omni, posthoc, summary, replicate_means, pairwise, warnings, notes, parse_note,
     paste_sentence, figure_sentence, out."""
     args = {**DEFAULTS, **args}
     if args.get("subgroup"):
-        return run_grouped(args)
+        return run_grouped(args, computed=computed, draw=draw, save_figure=save_figure)
     raw, parse_note = _read_input(args)
     df, metric = normalize(raw, args["group"], args["value"], args["replicate"], args["metric"])
     notes = data_notes(df)
@@ -3942,7 +3984,8 @@ def run(args):
     out = args["out"]; os.makedirs(out, exist_ok=True)
     mt = _safe(metric)                        # suffix outputs by metric so runs don't overwrite
 
-    omni, posthoc, unit, have_rep = run_stats(
+    stats_call = run_stats if computed is None else computed.replay(run_stats)
+    omni, posthoc, unit, have_rep = stats_call(
         df, order, args["unit"], args["parametric"], equal_var=args.get("equal_var", "auto"),
         posthoc=args.get("posthoc") or "auto", control=args.get("control"),
         equivalence_margin=args.get("equivalence_margin"), detect=args.get("detect"))
@@ -3981,9 +4024,9 @@ def run(args):
         pw_df = pd.DataFrame(rows)
         csv_safe(pw_df).to_csv(os.path.join(out, f"pairwise_tests_{mt}.csv"), index=False)
 
-    fig = plot_violin(df, order, args, metric, posthoc)
+    fig = plot_violin(df, order, args, metric, posthoc) if draw is None else draw()
     base = os.path.join(out, f"violin_{mt}")
-    _save_fig(fig, base, args)
+    (save_figure or _save_fig)(fig, base, args)
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
         _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     ann = getattr(fig, "annotation_note", "")

@@ -3,8 +3,10 @@ attribute swapping, and one definition of the journal figure sizes.
 
 Synthetic inputs with a fixed seed and the shipped example only."""
 import contextlib
+import functools
 import io
 import os
+import subprocess
 import sys
 import threading
 
@@ -94,3 +96,70 @@ def test_figures_drawn_in_two_threads_are_the_same_as_drawn_one_at_a_time(monkey
         t.start()
         t.join()
     assert made == [alone, alone]
+
+
+# --------------------------------------------------------------------------- 2: no swapping
+def test_importing_and_running_the_engine_never_imports_pyplot(tmp_path):
+    code = ("import sys; sys.path.insert(0, %r); import plaque_stats as ps; "
+            "ps.run(dict(data=%r, value='diameter_mm', group='group', out=%r, dpi=60, formats=['png','pdf','svg'])); "
+            "print('pyplot' if 'matplotlib.pyplot' in sys.modules else 'no pyplot')"
+            % (os.path.join(ROOT, "plaque_stats"), EXAMPLE, str(tmp_path)))
+    out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip().splitlines()[-1] == "no pyplot"
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_run_takes_computed_statistics_a_figure_and_a_save_rule(monkeypatch, tmp_path, grouped):
+    df = (_grouped() if grouped else _wide()).rename(columns={"diameter_mm": "value"})
+    name = "grouped_stats" if grouped else "run_stats"
+    real, calls = getattr(ps, name), []
+    monkeypatch.setattr(ps, name, functools.wraps(real)(lambda *a, **k: (calls.append(1), real(*a, **k))[1]))
+    order = list(dict.fromkeys(df["group"]))
+    if grouped:
+        computed = ps.Computed(ps.grouped_stats, df, order, ["hostA", "hostB"], "hostA", "auto",
+                               unit="auto", return_info=True)
+        args = dict(value="value", subgroup="subgroup", control="hostA")
+    else:
+        computed = ps.Computed(ps.run_stats, df, order, "auto", "auto")
+        args = dict(value="value")
+    calls.clear()
+    drawn, saved = [], []
+
+    def draw():
+        fig, ax = ps._new_figure((2.0, 2.0))
+        drawn.append(fig)
+        return fig
+
+    def save(fig, base, a):
+        saved.append(fig)
+        fig.savefig(base + ".png", dpi=a["dpi"])
+
+    def go(out, **kw):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ps.run(dict(args, data=df.copy(), out=str(out), dpi=50, formats=["png"],
+                               legend_key=False), **kw)
+    res = go(tmp_path / "a", computed=computed, draw=draw, save_figure=save)
+    assert calls == [] and saved == drawn and len(drawn) == 1
+    assert res["figure_size_in_final"] == [2.0, 2.0]                     # the hook's file was read
+    go(tmp_path / "b", computed=computed)
+    assert calls == []
+    # the same tables as computed afresh
+    go(tmp_path / "c")
+    assert calls == [1]
+    for n in os.listdir(tmp_path / "c"):
+        if n.endswith(".csv"):
+            assert (tmp_path / "c" / n).read_bytes() == (tmp_path / "b" / n).read_bytes(), n
+    # other data than the statistics were made for: they are computed again, not reused
+    df.loc[0, "value"] += 0.5
+    go(tmp_path / "d", computed=computed)
+    assert calls == [1, 1]
+    with pytest.raises(TypeError):
+        ps.run(dict(args, data=df, out=str(tmp_path / "e")), computed)   # keyword only
+
+
+def test_the_desktop_zip_swaps_no_engine_attribute():
+    from app import study_jobs
+    for gone in ("off_pyplot", "replaced", "_ThreadPlt", "Computed"):
+        assert not hasattr(study_jobs, gone), gone
+    src = open(os.path.join(ROOT, "app", "study_tab.py"), encoding="utf-8").read()
+    assert "setattr(ps" not in src and "study_jobs.replaced" not in src

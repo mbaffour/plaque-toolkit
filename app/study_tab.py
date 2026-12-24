@@ -2256,7 +2256,7 @@ class StudyTab(QWidget):
         sc = self._stat_choices()
 
         def compute():                                      # L12 SP-1: no widgets in here
-            stats = study_jobs.Computed(
+            stats = ps.Computed(
                 ps.run_stats, df, order, sc["unit"], sc["parametric"], equal_var=sc["equal_var"],
                 posthoc=sc["posthoc"], control=sc["control"], detect=sc.get("detect"))
             omni, posthoc, unit, have_rep = stats.value
@@ -2557,7 +2557,7 @@ class StudyTab(QWidget):
         parametric, stat_unit = self.param_sel.currentData(), self.unit_sel.currentData()
 
         def compute():                                      # L12 SP-1: no widgets in here
-            return (study_jobs.Computed(ps.grouped_stats, df, group_order, sub_order, control,
+            return (ps.Computed(ps.grouped_stats, df, group_order, sub_order, control,
                                         parametric, unit=stat_unit, return_info=True),
                     ps._plate_means_gs(df),
                     ps.size_warning(df["value"].values, metric_name))   # CT-R3 F8 (as the engine's ZIP)
@@ -2600,36 +2600,23 @@ class StudyTab(QWidget):
         return True
 
     # ---------------------------------------------------------------- figure
-    def _build_fig(self, opts, plot=None, result=None):
-        """`plot`: the engine's figure function, when the caller has replaced it on the module;
-        `result`: the (kind, payload) a job captured, so it does not read the tab's state."""
+    def _build_fig(self, opts, result=None):
+        """`result`: the (kind, payload) a job captured, so it does not read the tab's state."""
         ps = _engine()
         kind, pl = result or self._last
-        plot = plot or (ps.plot_violin if kind == "single" else ps.plot_grouped)
+        plot = ps.plot_violin if kind == "single" else ps.plot_grouped
         if kind == "single":
             return plot(pl["df"], pl["order"], opts, pl["metric_name"], pl["posthoc"])
         o = dict(opts); o["_sublabel"] = "2nd factor"
         return plot(pl["df"], pl["group_order"], pl["sub_order"], pl["control"], o,
                                pl["metric_name"], pl["comparisons"])
 
-    def _render(self, opts):
-        """A fresh figure from the current state; a failure closes any half-built figure and
-        re-raises (StatsError / SystemExit included)."""
-        import matplotlib.pyplot as plt
-        before = set(plt.get_fignums())
-        try:
-            return self._build_fig(opts)
-        except BaseException:
-            for n in set(plt.get_fignums()) - before:
-                plt.close(n)
-            raise
-
     def _redraw(self):
         if self._last is None:
             return
         opts = self._opts(self._last[1]["metric_key"])
         try:
-            fig = self._render(opts)
+            fig = self._build_fig(opts)
             # CT-R2 F4/F19: the size the figure really has (a key below makes it taller), taken
             # BEFORE a canvas is attached (a Qt canvas resizes its figure)
             self._fig_size = tuple(float(x) for x in fig.get_size_inches())
@@ -2724,9 +2711,8 @@ class StudyTab(QWidget):
             QTimer.singleShot(0, fit)
 
     def _clear_fig_area(self, restore_placeholder=False):
-        """Remove the current figure container (or placeholder) from the plot area and close its
+        """Remove the current figure container (or placeholder) from the plot area and let go of its
         figure. Optionally restore the 'appears here' placeholder."""
-        import matplotlib.pyplot as plt
         if self._fig_container is not None:
             self.fig_layout.removeWidget(self._fig_container); self._fig_container.setParent(None)
             self._fig_container = None
@@ -2734,12 +2720,7 @@ class StudyTab(QWidget):
         if self.fig_placeholder is not None:
             self.fig_layout.removeWidget(self.fig_placeholder); self.fig_placeholder.setParent(None)
             self.fig_placeholder = None
-        if self._last_fig is not None:
-            try:
-                plt.close(self._last_fig)
-            except Exception:
-                pass
-            self._last_fig = None
+        self._last_fig = None
         self.fig_holder.setMinimumHeight(0)
         if restore_placeholder:
             self.fig_placeholder = QLabel("The violin plot appears here after you click Analyze.")
@@ -2902,17 +2883,12 @@ class StudyTab(QWidget):
         self._fig_ext = ext or ".png"
         opts = self._opts(self._last[1]["metric_key"])
         dpi = int(opts["dpi"])
-        import matplotlib.pyplot as plt
-        fig = None
         try:
-            fig = self._render(opts)       # a FRESH figure at exactly the configured size
+            fig = self._build_fig(opts)    # a FRESH figure at exactly the configured size
             size = tuple(float(x) for x in fig.get_size_inches())
             self._save_figure_file(fig, path, dpi)
         except (Exception, SystemExit) as e:                      # noqa: BLE001
             self._warn("Could not save figure: %s" % _stats_message(e)); return
-        finally:
-            if fig is not None:
-                plt.close(fig)                    # always release the export figure
         # CT-R2 F4: the size the file really has, and why it differs from the one asked for
         msg = "Figure saved (%s, %d dpi): %s — %s" % (ext.lstrip("."), dpi, path,
                                                      self._size_note(size, opts))
@@ -2938,19 +2914,14 @@ class StudyTab(QWidget):
             path = self._with_ext(path, sel)
         opts = self._opts(self._last[1]["metric_key"])
         dpi = int(opts["dpi"])
-        import matplotlib.pyplot as plt
-        fig = None
         try:
-            fig = self._render(opts)
+            fig = self._build_fig(opts)
             key = legend_key.from_figure(fig)
             if not key or not key.get("entries"):
                 self._warn("This figure has no sample or plate colours to key."); return None
             legend_key.save_key(key, path, dpi=dpi)
         except (Exception, SystemExit) as e:                      # noqa: BLE001
             self._warn("Could not save the legend key: %s" % _stats_message(e)); return None
-        finally:
-            if fig is not None:
-                plt.close(fig)
         self._status("Legend key saved: %s" % path, 6000)
         return path
 
@@ -3059,19 +3030,15 @@ class StudyTab(QWidget):
                 # L12 SP-10: the engine's run draws the figure and saves it ONCE: it is given the
                 # screen's own figure (CT-R2), saved by the tab's rule -- the chosen size and Export
                 # DPI (F20) -- and the statistics already computed for the screen
-                name = "plot_grouped" if kind == "grouped" else "plot_violin"
-                stats_name = "grouped_stats" if kind == "grouped" else "run_stats"
-                plot, shown = getattr(ps, name), {}
+                shown = {}
 
                 def save(fig, base, _args):
                     shown["size"] = [round(float(x), 3) for x in fig.get_size_inches()]
                     for fmt in formats:
                         self._save_figure_file(fig, "%s.%s" % (base, fmt), opts["dpi"])
                     shown["text"] = self._figure_text(fig)
-                swap = {name: lambda *a, **k: self._build_fig(opts, plot, (kind, pl)), "_save_fig": save,
-                        stats_name: pl["computed"].replay(getattr(ps, stats_name))}
-                with study_jobs.replaced(ps, **swap):
-                    ps.run(args)
+                ps.run(args, computed=pl["computed"], save_figure=save,
+                       draw=lambda: self._build_fig(opts, (kind, pl)))
                 zip_size, fig_text = shown["size"], shown["text"]
                 # provenance: no temp paths; the Toolkit's version (CT-R1 F25)
                 for f in os.listdir(out):
@@ -3124,10 +3091,7 @@ class StudyTab(QWidget):
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)     # never leak the working copy
 
-        def job():
-            with study_jobs.off_pyplot(ps):
-                write()
-        self._off_thread(job)
+        self._off_thread(write)
         return path
 
     def _copy_report(self):
