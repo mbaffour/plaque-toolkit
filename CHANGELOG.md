@@ -63,6 +63,10 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
 * **CSV text cells.** A sample or plate name starting with `=`, `+`, `-` or `@` is written with
   a leading apostrophe in the statistics CSVs, `summary.csv` and the compiled Excel workbook, so
   a spreadsheet cannot run it as a formula (`+phage` -> `'+phage`). Numbers are untouched.
+  The same holds for the Analyze tab's saved study and tables, the Batch tables and the label
+  store's catalog; the desktop readers (Load study, Add CSV(s), Import & assign, the label
+  store) remove the mark again, so the name you see in the app is the name you typed. Other
+  programs (R, pandas, a spreadsheet opening the CSV) show the apostrophe.
 * **Label files.** Exported labels store the photo's file name, not its full path. A label file
   can no longer make the app open or copy a file elsewhere on the computer: the photo is looked
   for beside the label file, in the folder chosen on Validate, and (for labels in the toolkit's
@@ -75,7 +79,10 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   Not exercised with real model loading on the development machine (no torch there).
 * **Photo web app.** The annotated plate is drawn as the desktop app draws it (numbered outlines
   at measured size, the dish circle the scale came from); the count banner and search-area ring
-  are gone. Uploads over 30 MB or 60 megapixels are refused before decoding.
+  are gone. Uploads over 30 MB or 60 megapixels are refused before decoding. The dish circle
+  is red and dashed: the first version was an orange almost identical to the "classic detector
+  only" outlines, so the key could not be read (found by verification). The title no longer
+  makes the page scroll sideways on a phone.
 
 ### Legend key (the standing figure rule)
 
@@ -276,6 +283,9 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   link (it wrote through the link before, changing the file it points to). The output folder
   itself may be a link: it is the folder you chose. Not covered: `-debug` step pictures and
   the `--upstream-exact` temporary file.
+* The Analyze tab shows file, column and sample names as plain text everywhere (a file named
+  like HTML was rendered as HTML in two messages). The label store's guard against network
+  paths also catches mixed slashes (`\\/server/share`). **Not verified on Windows.**
 * Windows launchers quote dropped file names. **Not verified on Windows.**
 * Source installs include SciPy (Analyze and Fiji agreement need it).
 
@@ -308,6 +318,8 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   Compare, Analyze, agreement and statistics figures.
 * Saved desktop figures do not draw the dish circle (the photo web app's annotated image does,
   with a key entry). Whether they should is the owner's call; it would change every overlay.
+  On screen the desktop's dish circle is still orange, close to the detect-area outline's
+  orange; the web app's red is taken on the desktop by the selected outline.
 * The dish size is remembered between launches (named at launch). Whether it should be is the
   owner's call.
 * The packaged app measures Batch plates one at a time until a real build is tested with the
