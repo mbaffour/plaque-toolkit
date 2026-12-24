@@ -119,15 +119,30 @@ def _sentence_name(metric):
     return known[1], (" " + known[2]) if known[2] else ""
 
 
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
 def _formula_like(v):
-    """A text cell a spreadsheet would run as a formula (L12 SEC-S2). Plain numbers are not."""
-    if not (isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r")):
+    """A text cell that is written with a leading apostrophe (L12 SEC-S2): one a spreadsheet would
+    run as a formula -- plain numbers are not -- and, so that reading takes off only the mark that
+    was added, one that already is apostrophes followed by such a start (a name "'=WT")."""
+    if not (isinstance(v, str) and v.lstrip("'").startswith(_FORMULA_STARTS)):
         return False
+    if v.startswith("'"):
+        return True
     try:
         float(v)
     except ValueError:
         return True
     return False
+
+
+def _unmark(v):
+    """Undo that one apostrophe on reading (L12 stats3: the desktop app and this engine write it,
+    and a sample called "+phage" used to come back as "'+phage")."""
+    if isinstance(v, str) and v.startswith("'") and v.lstrip("'").startswith(_FORMULA_STARTS):
+        return v[1:]
+    return v
 
 
 def csv_safe(df):
@@ -449,7 +464,12 @@ def read_table(path, return_info=False, *, text_columns=None):
                 "%s was read as ONE column (%r). Expected a comma-, semicolon- or tab-separated "
                 "table with a header row, e.g. group,replicate,diameter_mm."
                 % (os.path.basename(str(path)), str(raw.columns[0]) if raw.shape[1] else ""))
-    raw.columns = [str(c).strip() for c in raw.columns]
+    columns = [_unmark(str(c).strip()) for c in raw.columns]
+    raw.columns = range(len(columns))              # by position: two columns may share a name
+    for i in raw.columns:
+        if raw[i].dtype == object:
+            raw[i] = raw[i].map(_unmark)
+    raw.columns = columns
     keep_all = isinstance(text_columns, str) and text_columns == "all"
     named = None if (text_columns is None or keep_all) else {str(c) for c in text_columns if c}
     df = raw.copy()

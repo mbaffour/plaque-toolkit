@@ -1,6 +1,7 @@
 """L12 lane "stats3": a preset figure is never wider than its column; the legend text names the mark
 the key draws; a workbook that expands without limit is refused; the web app holds no pyplot state;
 one single-column hint; a figure does not depend on what else the process did."""
+import json
 import os
 import re
 import struct
@@ -284,3 +285,63 @@ def test_the_web_app_finds_the_engine_when_the_folder_was_imported_first():
             "import app_py; assert app_py.ps.SIZE_PRESETS\n" % (ROOT, STATS))
     r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stderr[-2000:]
+
+
+# ------------------------------------------------------------- item 8: the apostrophe comes off again
+NAMES = ["=WT", "+phage", "-80C stock", "@x", "'=WT", "WT"]
+
+
+def _saved(tmp_path, name="study.csv"):
+    """A study CSV as the writer leaves it, with a numeric column that holds negative numbers."""
+    df = pd.DataFrame([{"group": g, "=host": g, "replicate": "p%d" % p, "diameter_mm": 1.0 + .1 * i + .01 * p,
+                        "shift": -80 - p} for i, g in enumerate(NAMES) for p in range(3)])
+    path = str(tmp_path / name)
+    ps.csv_safe(df).to_csv(path, index=False)
+    return df, path
+
+
+def test_saved_names_are_marked_and_read_back_unchanged(tmp_path):
+    df, path = _saved(tmp_path)
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    for marked in ("'=WT,", "'+phage,", "'-80C stock,", "'@x,", "''=WT,", "'=host"):
+        assert marked in text, marked
+    assert "'-80," not in text and "'WT" not in text
+    for read in (ps.read_table, lambda p: A.read_upload(p)[0]):
+        got = read(path)
+        assert list(got.columns) == list(df.columns)
+        assert list(got["group"]) == list(df["group"]) and list(got["=host"]) == list(df["group"])
+        assert pd.api.types.is_numeric_dtype(got["shift"]) and list(got["shift"]) == list(df["shift"])
+    p = str(tmp_path / "s.xlsx")
+    pytest.importorskip("openpyxl")
+    ps.csv_safe(df).to_excel(p, index=False)
+    assert list(ps.read_table(p)["group"]) == list(df["group"])
+
+
+def test_the_command_line_shows_the_names_as_they_were(tmp_path):
+    df, path = _saved(tmp_path)
+    res = ps.run(dict(data=path, value="diameter_mm", out=str(tmp_path / "o"), formats=["png"]))
+    assert res["order"] == NAMES
+    again = ps.read_table(str(tmp_path / "o" / "summary_by_group_diameter_mm.csv"))
+    assert list(again["group"]) == NAMES
+
+
+def test_an_apostrophe_that_marks_nothing_stays():
+    for v in ("'hello", "''", "'", "5' end", "'80"):
+        assert ps._unmark(v) == v
+
+
+def test_the_r_app_reads_and_writes_the_same_mark(tmp_path):
+    from test_l12_stats2 import _r_eval
+    df, path = _saved(tmp_path)
+    got = _r_eval(
+        'r <- read_plaque_table(%s)$df\n'
+        'f <- tempfile(fileext = ".csv"); utils::write.csv(csv_safe(r), f, row.names = FALSE)\n'
+        'again <- read_plaque_table(f, "a.csv")$df\n'
+        'cat(jsonlite::toJSON(list(group = r$group, names = names(r), again = again$group,\n'
+        '                          marked = readLines(f)[c(2, 14)], shift = r$shift), auto_unbox = TRUE), "\\n")\n'
+        % json.dumps(path))
+    assert got["group"] == list(df["group"]) == got["again"]
+    assert got["names"] == list(df.columns)
+    assert got["marked"][0].startswith('"\'=WT"') and got["marked"][1].startswith('"\'\'=WT"')
+    assert [float(x) for x in got["shift"]] == list(df["shift"])
