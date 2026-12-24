@@ -37,6 +37,19 @@ def run_key(all_df, images, precise=False):
     return pgui.outline_key(spec)
 
 
+def run_text(all_df, images, precise=False):
+    """The legend text starter of run_key ('' for no plaque). Also '' when the legend-key helper
+    cannot be imported: as on the Measure canvas, a key never blocks showing a run's results."""
+    try:
+        key = run_key(all_df, images, precise)
+        if not key:
+            return ""
+        from plaque_stats import legend_key
+        return legend_key.text_starter(key)
+    except ImportError:
+        return ""
+
+
 def save_keys(all_df, images, dest_dir, precise=False):
     """Write the stand-alone key + legend text of each image in `images` that has plaques, under
     the names and formats the batch itself uses (out_<name>_legend_key.*), and for several images

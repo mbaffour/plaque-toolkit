@@ -27,6 +27,24 @@ TIMEOUT = 120_000
 PLATE_6 = os.path.join(ROOT, "Test_plates", "large", "Plate_6.tif")
 
 
+@pytest.fixture(autouse=True)
+def _legend_key_as_package():
+    """As in test_ct_r1_measure.py: other test files put plaque_stats/ itself on sys.path, which
+    hides the package the app imports legend_key from. Undone for these tests."""
+    def ours(k):
+        return k == "plaque_stats" or k.startswith("plaque_stats.") or k == "legend_key"
+    path, mods = list(sys.path), {k: v for k, v in sys.modules.items() if ours(k)}
+    for k in mods:
+        del sys.modules[k]
+    sys.path[:] = [ROOT] + [p for p in sys.path if os.path.abspath(p) not in (
+        ROOT, os.path.join(ROOT, "plaque_stats"), os.path.join(ROOT, "plaque_stats", "agreement"))]
+    yield
+    for k in [k for k in sys.modules if ours(k)]:
+        del sys.modules[k]
+    sys.modules.update(mods)
+    sys.path[:] = path
+
+
 class Dialogs:
     def __init__(self):
         self.seen = []                          # (kind, title, text)

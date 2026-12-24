@@ -2959,17 +2959,16 @@ class BatchTab(QWidget):
         return ([images[r] for r in rows], True) if rows else (images, False)
 
     def _refresh_key(self):
-        from plaque_stats import legend_key
         images, picked = self._key_images()
-        key = batch_key.run_key(self._all_df, images, self._run_precise)
-        self.key_text.setText(legend_key.text_starter(key) if key else "")
+        text = batch_key.run_text(self._all_df, images, self._run_precise)
+        self.key_text.setText(text)
         self.key_text.setCursorPosition(0)
         self.key_text.setPlaceholderText("no plaques, so there is no legend" if images
                                          else "appears after a run")
         self.key_cap.setText("Legend text" if not images else "Legend text (%s)" % (
             "all plates" if not picked else
             "selected plate" if len(images) == 1 else "%d selected plates" % len(images)))
-        self.key_copy.setEnabled(bool(key)); self.key_btn.setEnabled(bool(key))
+        self.key_copy.setEnabled(bool(text)); self.key_btn.setEnabled(bool(text))
 
     def _save_keys(self):
         """One click: the legend keys of the annotated images, into a folder the user picks."""
