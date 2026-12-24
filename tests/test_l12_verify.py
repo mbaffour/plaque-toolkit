@@ -54,17 +54,30 @@ def test_crash_the_collector_runs_on_the_gui_thread_only(qtbot):
             for _ in range(2000):
                 a, b = Tracked(), Tracked()
                 a.other, b.other = b, a
+        ticks = []
+        main_gc._timer.timeout.connect(lambda: ticks.append(gc.get_count()))
+        before = gc.get_count()
         t = threading.Thread(target=make_garbage)
         t.start(); t.join()
+        after = gc.get_count()
         assert seen == []                                       # nothing collected on the worker
         # nearly all of them: the pair the thread made last can stay referenced a little longer
         # (Python 3.12 on CI never reached exactly 4000)
         try:
             qtbot.waitUntil(lambda: len(seen) >= 3990, timeout=20000)
         except Exception:
-            raise AssertionError("collected %d of 4000; gc counts %r, thresholds %r, enabled %r, timer "
-                                 "active %r" % (len(seen), gc.get_count(), gc.get_threshold(),
-                                                gc.isenabled(), main_gc._timer.isActive()))
+            alive = [o for o in gc.get_objects() if type(o) is Tracked]
+            per_gen = [sum(type(o) is Tracked for o in gc.get_objects(generation=g)) for g in (0, 1, 2)]
+            held_by = sorted({type(r).__name__ for o in alive[:3] for r in gc.get_referrers(o)
+                              if r is not alive})[:12]
+            raise AssertionError(
+                "collected %d of 4000; counts before the thread %r, after it %r, now %r; thresholds %r; "
+                "enabled %r; timer active %r, ticks %d (first counts %r); thread alive %r; Tracked "
+                "objects alive %d (per generation %r, frozen %d), held by %r; step() now gives %r, then "
+                "collected %d" % (
+                    len(seen), before, after, gc.get_count(), gc.get_threshold(), gc.isenabled(),
+                    main_gc._timer.isActive(), len(ticks), ticks[:3], t.is_alive(), len(alive), per_gen,
+                    gc.get_freeze_count(), held_by, main_gc.step(), len(seen)))
         assert all(seen)                                        # every one freed on the GUI thread
     finally:
         if main_gc._timer is not None:

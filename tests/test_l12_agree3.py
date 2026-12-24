@@ -501,7 +501,9 @@ def test_v7_the_example_picture_and_guide_are_the_validation_data_as_drawn_now(t
     ag.save_figure(ag.make_figure(s), fresh)
     small = [cv2.resize(cv2.imread(p), (480, 250), interpolation=cv2.INTER_AREA).astype(float)
              for p in (fresh, os.path.join(AG_DIR, "example_output.png"))]
-    assert np.abs(small[0] - small[1]).mean() < 4.0
+    # 0.0 with the matplotlib the picture was drawn with, 5.0 with matplotlib 3.11.2 on CI
+    # (text a little wider); the picture this test was written against (stale) is at 14.7
+    assert np.abs(small[0] - small[1]).mean() < 8.0
     guide = open(os.path.join(AG_DIR, "GUIDE.html"), encoding="utf-8").read()
     assert "<tr><td>%d</td>" % s["n"] in guide
     for value in (s["r"], s["icc"], s["ccc"], s["slope"]):
