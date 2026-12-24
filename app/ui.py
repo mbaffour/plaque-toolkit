@@ -3050,6 +3050,7 @@ class BatchTab(QWidget):
         # L12 UX-U11: the same key row as the other tabs, for the annotated images of this run
         self._all_df = None                # the last run's plaque table (its keys come from it)
         self._run_precise = False
+        self._out_names = None             # {image: the name its files got in that run}
         self.key_cap = QLabel("Legend text"); self.key_cap.setObjectName("FieldLabel")
         self.key_text = QLineEdit(); self.key_text.setReadOnly(True)
         self.key_text.setPlaceholderText("appears after a run")
@@ -3253,7 +3254,7 @@ class BatchTab(QWidget):
         self.model.set_dataframe(pd.DataFrame())
         self.last_out = None; self.open_btn.setEnabled(False)
         self._running = self._settings_now()
-        self._all_df = None
+        self._all_df = self._out_names = None
         self._run_precise = key == "precise"
         self._refresh_key()
         self._set_busy(True); self.window().statusBar().showMessage("Batch running…")
@@ -3323,6 +3324,7 @@ class BatchTab(QWidget):
             df = df[cols[:1] + front + cols[1:]]
         self.model.set_dataframe(df)
         self._all_df = res.get("all_df")
+        self._out_names = res.get("output_names")
         self._refresh_key()
         self.table.sortByColumn(0, Qt.AscendingOrder)     # by image name, natural order
         _fit_columns(self.table, max_width=300)
@@ -3391,12 +3393,14 @@ class BatchTab(QWidget):
         if not dest or not images:
             return
         try:
-            paths = batch_key.save_keys(self._all_df, images, dest, self._run_precise)
+            paths = batch_key.save_keys(self._all_df, images, dest, self._run_precise,
+                                        names=self._out_names)
         except Exception as e:                       # noqa: BLE001 -- report, never crash
             QMessageBox.warning(self, "Legend key",
                                 messages.plain("Could not save the legend keys to %s:\n%s" % (dest, e)))
             return
-        self.window().statusBar().showMessage("Legend keys saved (%d files) → %s" % (len(paths), dest), 8000)
+        self.window().statusBar().showMessage(
+            "Legend keys saved (%d files) → %s" % (len(set(paths)), dest), 8000)
 
     def _err(self, m):
         self._set_busy(False)

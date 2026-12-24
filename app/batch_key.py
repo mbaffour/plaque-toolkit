@@ -60,18 +60,27 @@ def run_text(all_df, images, precise=False):
         return ""
 
 
-def save_keys(all_df, images, dest_dir, precise=False):
+def save_keys(all_df, images, dest_dir, precise=False, names=None):
     """Write the stand-alone key + legend text of each image in `images` that has plaques, under
     the names and formats the batch itself uses (out_<name>_legend_key.*), and for several images
-    also one key covering them all (batch_legend_key.*). Returns the paths."""
+    also one key covering them all (batch_legend_key.*). Returns the paths.
+
+    `names` = {image file name: output name} of the run (batch_measure's "output_names"). x.tif and
+    x.png are x_tif and x_png there; named by their stem, one key replaced the other here
+    (L12 V-desktop-2). Without it the names come from the same rule, over the run's images."""
     from plaque_stats import legend_key
+    if names is None:
+        from app import batch_measure
+        names = batch_measure.output_names(list(dict.fromkeys([*plate_keys(all_df), *images])))
     out = []
     keyed = []
     for image in images:
         key = run_key(all_df, [image])
         if key:
             keyed.append(image)
-            out += pgui.write_key_files_for(key, os.path.join(dest_dir, "out_" + image))
+            stem, ext = os.path.splitext(image)
+            out += pgui.write_key_files_for(
+                key, os.path.join(dest_dir, "out_" + names.get(image, stem) + ext))
     if len(keyed) > 1:
         out += legend_key.write_key_files(run_key(all_df, keyed),
                                           os.path.join(dest_dir, "batch"), formats=("png", "svg", "pdf"))
