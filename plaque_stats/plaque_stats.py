@@ -49,6 +49,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 from matplotlib.patches import PathPatch
 
 # Text stays EDITABLE in vector exports (Illustrator / Inkscape): every figure and table is drawn
@@ -2134,6 +2135,44 @@ def _final_size(fig, dpi=FINAL_SIZE_DPI):
         return (round(float(w), 2), round(float(h), 2))
 
 
+class _SizedFigure(Figure):
+    """A figure that knows its saved size (`final_size_in`) without being rendered for it up front
+    (L12 SP-6: every draw used to save the figure into memory once, only to learn its size). The
+    size is measured by _final_size() the first time it is asked for, unless whoever saved the
+    figure has already read it from the file (_written_size)."""
+
+    @property
+    def final_size_in(self):
+        if "_size_in" not in self.__dict__:
+            self._size_in = _final_size(self)
+        if self._size_in is None:                        # deleted
+            raise AttributeError("final_size_in")
+        return self._size_in
+
+    @final_size_in.setter
+    def final_size_in(self, size):
+        self._size_in = size
+
+    @final_size_in.deleter
+    def final_size_in(self):
+        self._size_in = None
+
+
+def _written_size(fig, base, args):
+    """[width, height] in inches of the figure files just written at args["dpi"]: read from the PNG's
+    header when there is one (L12 SP-6), else measured by a save in memory."""
+    import struct
+    dpi = args["dpi"]
+    if "png" in args["formats"]:
+        with open(base + ".png", "rb") as fh:
+            w, h = struct.unpack(">II", fh.read(24)[16:24])
+        size = (round(w / float(dpi), 2), round(h / float(dpi), 2))
+        if dpi == FINAL_SIZE_DPI:                        # what fig.final_size_in means
+            fig.final_size_in = size
+        return list(size)
+    return list(fig.final_size_in if dpi == FINAL_SIZE_DPI else _final_size(fig, dpi=dpi))
+
+
 def _tight(fig, caption=None):
     """tight_layout that keeps the strip under the axes for a key placed below them (and the
     caption line)."""
@@ -2480,7 +2519,7 @@ def plot_violin(df, order, opts, metric_name, posthoc):
 
 def _plot_violin(df, order, opts, metric_name, posthoc):
     rng = np.random.default_rng(opts["seed"])
-    fig, ax = plt.subplots(figsize=(opts["width"], opts["height"]))
+    fig, ax = plt.subplots(figsize=(opts["width"], opts["height"]), FigureClass=_SizedFigure)
     rm = replicate_means(df)
     # the colour mapping this figure is drawn from -- and its legend key is built from
     gcol, rcol, neutral, reps = violin_colours(df, order, opts, rm)
@@ -2710,7 +2749,6 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
         _log_axis(ax, *ax.get_ylim())
     cap = _caption(fig, caption_bits)
     _layout(fig, cap)
-    fig.final_size_in = _final_size(fig)
     return fig
 
 
@@ -3435,7 +3473,7 @@ def plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
 def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     import matplotlib.transforms as mtransforms
     rng = np.random.default_rng(opts["seed"])
-    fig, ax = plt.subplots(figsize=(opts["width"], opts["height"]))
+    fig, ax = plt.subplots(figsize=(opts["width"], opts["height"]), FigureClass=_SizedFigure)
     pal = clean_palette(opts.get("palette"), needed=len(sub_order), what="subgroup level")
     scol = {s: pal[i % len(pal)] for i, s in enumerate(sub_order)}          # colour per subgroup
     smark = {s: PLATE_MARKERS[c % len(PLATE_MARKERS)]                        # CT-R1 S2: repeats
@@ -3541,7 +3579,6 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     fin = {k: v for k, v in tops.items() if v == v and (v > 0 or not log_y)}
     if not fin:
         _layout(fig, _caption(fig, caption_bits))
-        fig.final_size_in = _final_size(fig)
         return fig
     n_plan = None
     if opts.get("show_n", True) and cells:
@@ -3615,7 +3652,6 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     if log_y:
         _log_axis(ax, *ax.get_ylim())
     _layout(fig, _caption(fig, caption_bits))
-    fig.final_size_in = _final_size(fig)
     return fig
 
 
@@ -3781,9 +3817,7 @@ def run_grouped(args):
     _save_fig(fig, base, args)
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
         _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
-    # the size of the files just written (their dpi; the layout measured it at FINAL_SIZE_DPI)
-    final_size = list(getattr(fig, "final_size_in", None) if (args["dpi"] == FINAL_SIZE_DPI and
-                      getattr(fig, "final_size_in", None)) else _final_size(fig, dpi=args["dpi"]))
+    final_size = _written_size(fig, base, args)           # the size of the files just written
     plt.close(fig)
 
     rn = palette_repeat_note(sub_order, o, "subgroup level", "a different marker")
@@ -3889,9 +3923,7 @@ def run(args):
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
         _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     ann = getattr(fig, "annotation_note", "")
-    # the size of the files just written (their dpi; the layout measured it at FINAL_SIZE_DPI)
-    final_size = list(getattr(fig, "final_size_in", None) if (args["dpi"] == FINAL_SIZE_DPI and
-                      getattr(fig, "final_size_in", None)) else _final_size(fig, dpi=args["dpi"]))
+    final_size = _written_size(fig, base, args)           # the size of the files just written
     plt.close(fig)
 
     if log_note:

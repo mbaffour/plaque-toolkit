@@ -185,3 +185,50 @@ def test_sp5_a_one_plate_sample_gets_its_own_sensitivity_computation(monkeypatch
     t = _count(monkeypatch, "tukey")
     omni = ps.run_stats(df, list("ABCD"), "auto", "parametric", equal_var="yes")[0]
     assert len(t) == 2 and "C cannot" in omni["sensitivity"]["text"]
+
+
+# ------------------------------------------------------------------------- SP-6
+def _count_saves(monkeypatch):
+    from matplotlib.figure import Figure
+    saves = []
+    real = Figure.savefig
+
+    def savefig(self, target, *a, **kw):
+        saves.append(str(target) if isinstance(target, str) else "memory")
+        return real(self, target, *a, **kw)
+    monkeypatch.setattr(Figure, "savefig", savefig)
+    return saves
+
+
+def test_sp6_drawing_saves_nothing_and_the_size_is_measured_once_when_asked(monkeypatch):
+    df = _frame()
+    a = A.compute(df, _sel(df))
+    saves = _count_saves(monkeypatch)
+    fig = A.make_figure(a)
+    assert saves == []
+    size = fig.final_size_in
+    assert fig.final_size_in == size and saves == ["memory"]
+    assert size == ps._final_size(fig)
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("mode", ["single", "grouped"])
+def test_sp6_run_reads_the_size_from_the_png_it_wrote(monkeypatch, tmp_path, mode):
+    import struct
+    df = _frame(host=mode == "grouped")
+    kw = dict(subgroup="host", control="K12") if mode == "grouped" else {}
+    saves = _count_saves(monkeypatch)
+    for dpi in (300, 90):
+        del saves[:]
+        res = ps.run(dict(data=df, value="diameter_mm", out=str(tmp_path / str(dpi)), dpi=dpi,
+                          formats=["png", "svg"], stats_table=False, legend_key=False, **kw))
+        assert "memory" not in saves, saves
+        stem = "grouped_diameter_mm.png" if mode == "grouped" else "violin_diameter_mm.png"
+        with open(os.path.join(res["out"], stem), "rb") as fh:
+            w, h = struct.unpack(">II", fh.read(24)[16:24])
+        assert res["figure_size_in_final"] == [round(w / dpi, 2), round(h / dpi, 2)]
+    # no PNG among the formats: one save in memory gives the same number
+    del saves[:]
+    res2 = ps.run(dict(data=df, value="diameter_mm", out=str(tmp_path / "svg"), dpi=90, formats=["svg"],
+                       stats_table=False, legend_key=False, **kw))
+    assert saves.count("memory") == 1 and res2["figure_size_in_final"] == res["figure_size_in_final"]
