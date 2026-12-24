@@ -24,6 +24,11 @@ Verify with:  python -m precise.pipeline IMAGE [OUT_DIR]
 import os
 import sys
 
+# L12 SEC-S10: ultralytics' documented switches -- no online check, update check or telemetry, and
+# no pip auto-install. Set BEFORE ultralytics is first imported; a value you set yourself wins.
+os.environ.setdefault("YOLO_OFFLINE", "true")
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+
 # repo root: under a PyInstaller bundle the data files (_plaqseg/models, _research/clf)
 # are extracted under sys._MEIPASS; from source they sit at the project root (two dirs up).
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):

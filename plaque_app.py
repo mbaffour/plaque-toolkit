@@ -14,6 +14,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)   # so `import plaque_size_tool` / `import app...` resolve when frozen
 
+# L12 SEC-S10: ultralytics' documented switches -- no online check, update check or telemetry, and
+# no pip auto-install. Set BEFORE ultralytics is first imported; a value you set yourself wins.
+os.environ.setdefault("YOLO_OFFLINE", "true")
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+
 
 def _precise_smoke(extra=None):
     """Run Precise IN-PROCESS on the bundled sample image and print PRECISE_SMOKE OK/FAIL.

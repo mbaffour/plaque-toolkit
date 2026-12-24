@@ -237,3 +237,68 @@ def test_make_figure_without_a_csv_says_so_in_one_sentence(args, tmp_path):
     assert "Traceback" not in r.stderr
     (line,) = r.stderr.strip().splitlines()
     assert line.startswith("make_figure.py needs a CSV of plaque sizes and there is no file")
+
+
+# --------------------------------------------------------- SEC-S9 photo web app temp files
+def _webapp():
+    pytest.importorskip("shiny")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("l12_webapp", os.path.join(ROOT, "webapp", "app.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_web_app_deletes_the_photo_and_keeps_only_this_visitors_result(tmp_path, monkeypatch):
+    """The Precise engine is replaced by a stub that writes an overlay (no torch here)."""
+    web = _webapp()
+    seen = []
+
+    def fake_run(image_path, plate_mm, clf, out_dir):
+        seen.append(image_path)
+        assert open(image_path, "rb").read() == b"photo"
+        overlay = os.path.join(out_dir, "o.jpg")
+        open(overlay, "w").close()
+        return {}, None, overlay
+
+    monkeypatch.setattr(web, "_run_precise", fake_run)
+    src = tmp_path / "0.jpg"
+    src.write_bytes(b"photo")
+    one, two = web._SessionFiles(), web._SessionFiles()
+    first = web._measure_upload(one, str(src), "a.jpg", 90, True)[2]
+    others = [web._measure_upload(two, str(src), "b.jpg", 90, True)[2] for _ in range(6)]
+    assert os.path.exists(first)                                  # not purged by another visitor
+    assert [os.path.exists(p) for p in others] == [False] * 5 + [True]
+    assert not any(os.path.exists(os.path.dirname(p)) for p in seen)     # every photo copy gone
+    one.purge()                                                   # what session end calls
+    two.purge()
+    assert os.listdir(web._TMP_ROOT) == []
+
+    def boom(*a):
+        raise RuntimeError("bad image")
+
+    monkeypatch.setattr(web, "_run_precise", boom)
+    with pytest.raises(RuntimeError):
+        web._measure_upload(one, str(src), "a.jpg", 90, True)
+    assert os.listdir(web._TMP_ROOT) == []
+    text = open(os.path.join(ROOT, "webapp", "app.py"), encoding="utf-8").read()
+    assert "session.on_ended(files.purge)" in text
+    assert "only while this page is\n   open, and deleted when you close it" in text
+
+
+# --------------------------------------------------------- SEC-S10 no network at load
+@pytest.mark.parametrize("module", ["precise.pipeline", "plaque_app", "webapp"])
+def test_ultralytics_is_told_to_stay_offline_before_it_is_imported(module):
+    load = ("import runpy; runpy.run_path('webapp/app.py')" if module == "webapp"
+            else "import " + module)
+    if module == "webapp":
+        pytest.importorskip("shiny")
+    code = (load + "\nimport os, sys\nprint(os.environ['YOLO_OFFLINE'], "
+                   "os.environ['YOLO_AUTOINSTALL'], 'ultralytics' in sys.modules)")
+    env = {k: v for k, v in os.environ.items() if k not in ("YOLO_OFFLINE", "YOLO_AUTOINSTALL")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, timeout=120,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    assert r.stdout.strip() == "true false False", r.stderr
+    text = open(os.path.join(ROOT, "_plaqseg", "run_plaqseg.py")).read()
+    assert text.index('setdefault("YOLO_OFFLINE"') < text.index("from ultralytics import YOLO")

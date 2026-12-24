@@ -29,4 +29,6 @@ that works on any device (incl. Chrome OS).
 - **Precise on free CPU** works but is slow (~20–60 s/plate) and the host sleeps when idle.
 - The interactive add/erase editing of the desktop app isn't in this v1 (auto-detect + download);
   it can be added later.
-- Nothing is stored — each upload is processed in a temp folder and discarded.
+- Nothing is kept: the photo and results are held in temporary folders only while the page is open,
+  and deleted when it is closed. If the server is stopped abruptly, temporary files can remain until
+  the host clears them.

@@ -11,7 +11,13 @@ import argparse
 import os, json, sys
 import numpy as np
 import cv2
-from ultralytics import YOLO
+
+# L12 SEC-S10: ultralytics' documented switches -- no online check, update check or telemetry, and
+# no pip auto-install. Set BEFORE ultralytics is first imported; a value you set yourself wins.
+os.environ.setdefault("YOLO_OFFLINE", "true")
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+
+from ultralytics import YOLO  # noqa: E402
 
 
 def starts(total, tile, stride):

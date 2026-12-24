@@ -21,5 +21,6 @@ as the desktop app. Runs in any browser, including Chromebooks.
 - **Source & licence:** <https://github.com/mbaffour/plaque-toolkit> · AGPL-3.0 (weights CC-BY-NC-SA,
   non-commercial research). PlaqSeg detector: Carbon16/PlaqSegDesktop.
 
-> This Space builds itself from the public repo (see `Dockerfile`). Nothing is stored — each image
-> is processed in a temp folder and discarded.
+> This Space builds itself from the public repo (see `Dockerfile`). Nothing is kept: the photo and
+> results are held in temporary folders only while the page is open, and deleted when it is closed.
+> If the server is stopped abruptly, temporary files can remain until the host clears them.
