@@ -271,7 +271,12 @@ def check_links(out_dir, plates=()):
     _refuse_link(top, top if not os.path.islink(top) else os.path.dirname(top))
     for f in COMBINED_FILES + ("run_metadata.json",):
         for n in (f, "stale_" + f):
-            _refuse_link(os.path.join(out_dir, n), out_dir)
+            path = os.path.join(out_dir, n)
+            _refuse_link(path, out_dir)
+            if os.path.isdir(path):     # an older version left one for an image of that name
+                raise OutputFolderError(
+                    "Results cannot be saved: %s is a folder, and Batch writes a file of that "
+                    "name; rename or remove it, or choose another output folder." % path)
     for name, path in plates:
         perimg = os.path.join(out_dir, name)
         _refuse_link(perimg, out_dir)
@@ -832,6 +837,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     import multiprocessing
 
+    from summarize_plates import _safe_cell      # noqa: F401 -- missing: fail before measuring
+
     import app.engine_api as engine_api
     import plaque_gui
 
@@ -1006,7 +1013,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
          "n_failed": len(errors), "skipped_files": skipped})
     for leftover in () if cancelled else COMBINED_FILES + ("run_metadata.json",):
         stale = os.path.join(out_dir, "stale_" + leftover)
-        if os.path.isfile(stale):   # (a folder an older version left under a table's name stays)
+        if os.path.exists(stale):
             os.remove(stale)
 
     return {

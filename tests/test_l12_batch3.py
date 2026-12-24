@@ -270,11 +270,23 @@ def test_an_image_named_like_a_batch_file_gets_a_safe_folder_and_a_note(tmp_path
         "all_plaques.csv", "per_plate.csv", "run_metadata.json"]
 
 
-def test_a_folder_left_under_a_table_name_does_not_break_the_next_run(tmp_path):
+@pytest.mark.parametrize("left", [["per_plate.csv"], ["per_plate.csv", "stale_per_plate.csv"]],
+                         ids=["one folder", "both"])
+def test_a_folder_left_under_a_table_name_is_refused_before_measuring(tmp_path, monkeypatch, left):
+    """An older version left these for an image named per_plate.csv.tif."""
     folder, out = _folder(tmp_path, "a.tif"), tmp_path / "o"
-    (out / "per_plate.csv").mkdir(parents=True)               # what the failed run left behind
-    res = batch_measure.batch_measure(folder, out_dir=str(out))
-    assert res["errors"] == [] and (out / "per_plate.csv").is_file()
+    for name in left:
+        (out / name).mkdir(parents=True)
+        (out / name / "data.csv").write_text("x")
+    measured = []
+    monkeypatch.setattr(engine_api, "detect_single", lambda *a, **k: measured.append(1))
+    before = _tree(str(tmp_path))
+    with pytest.raises(batch_measure.OutputFolderError) as err:
+        batch_measure.batch_measure(folder, out_dir=str(out))
+    assert str(err.value) == (
+        "Results cannot be saved: %s is a folder, and Batch writes a file of that name; rename "
+        "or remove it, or choose another output folder." % (out / "per_plate.csv"))
+    assert measured == [] and _tree(str(tmp_path)) == before
 
 
 @needs_links
