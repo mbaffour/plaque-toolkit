@@ -508,6 +508,7 @@ def _measure_one(job):
 
 # ---- several plates at once (L12 SP-4) -------------------------------------------------- #
 MAX_WORKERS = 4          # each holds its own image and libraries (several hundred MB)
+MIN_POOL_IMAGES = 3      # below this a folder is measured in this process (asked-for workers still apply)
 
 
 def pool_workers(workers, n_images, mode):
@@ -523,6 +524,10 @@ def pool_workers(workers, n_images, mode):
             or (main_file and not os.path.exists(main_file))):
         return 1
     if workers is None:
+        # two plates gain nothing from a pool (measured: 5.3-7.7 s serial, 5.6-6.3 s pooled) and
+        # it costs 250-500 MB more memory: start one from MIN_POOL_IMAGES images
+        if n_images < MIN_POOL_IMAGES:
+            return 1
         workers = min(MAX_WORKERS, (os.cpu_count() or 2) - 1)
     return max(1, min(int(workers), n_images))
 

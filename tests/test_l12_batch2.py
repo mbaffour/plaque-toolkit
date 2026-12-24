@@ -192,7 +192,10 @@ def test_the_number_of_processes(monkeypatch):
     monkeypatch.setattr(os, "cpu_count", lambda: 11)
     n = batch_measure.pool_workers
     assert [n(None, 17, "current"), n(None, 2, "current"), n(None, 0, "current"),
-            n(8, 17, "published"), n(1, 17, "current"), n(None, 17, "precise")] == [4, 2, 1, 8, 1, 1]
+            n(8, 17, "published"), n(1, 17, "current"), n(None, 17, "precise")] == [4, 1, 1, 8, 1, 1]
+    # two plates gain nothing from a pool and it costs memory: one starts from three images,
+    # unless the caller asks for workers
+    assert [n(None, 3, "current"), n(2, 2, "current")] == [3, 2]
     monkeypatch.setattr(os, "cpu_count", lambda: 2)
     assert n(None, 17, "current") == 1
     monkeypatch.setattr(os, "cpu_count", lambda: 11)
