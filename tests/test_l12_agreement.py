@@ -284,3 +284,11 @@ def test_uxa16_browser_paste_then_results(web):
     assert "filled triangles (up)" in key
     if os.environ.get("L12_SHOTS"):
         page.screenshot(path=os.path.join(os.environ["L12_SHOTS"], "web_paste.png"))
+
+
+@pytest.mark.parametrize("text,msg", [("Plaque Toolkit Fiji\n1.24 1.27\n0.98 0.96\n1.51 1.55\n", "ONE column"),
+                                      ("1,234.5\t2\n3\t4\n5\t6\n7\t9\n", "mixes numbers and text"),
+                                      ("\u22121.2\t1\n3\t4\n5\t6\n7\t9\n", "mixes numbers and text")])
+def test_uxa16_an_unclear_first_line_is_refused_not_guessed(text, msg):
+    with pytest.raises(ValueError, match=msg):
+        B.read_pasted(text)

@@ -70,7 +70,10 @@ def read_pasted(text):
         sep = "\t" if "\t" in first else ";"
     else:
         words = [ln.split() for ln in lines]
-        if all(len(w) > 1 and not any(c.endswith(",") for c in w) for w in words) \
+        # every line, a header included, must split into the SAME number of words: "Plaque Toolkit
+        # Fiji" over two numbers would otherwise add an empty column and swap the two methods
+        if len(words[0]) > 1 and all(len(w) == len(words[0]) and not any(c.endswith(",") for c in w)
+                                     for w in words) \
                 and all(number(c) for w in words[1:] for c in w):
             sep, lines = "\t", ["\t".join(w) for w in words]       # columns separated by spaces
             first = lines[0]
@@ -79,7 +82,12 @@ def read_pasted(text):
     cells = first.split(sep)
     filled = [c for c in cells if c.strip() and c.strip().lower() not in ("na", "n/a", "nan", "-")]
     added = ""
-    if filled and all(number(c) for c in filled):                  # no header line
+    n_num = sum(number(c) for c in filled)
+    if 0 < n_num < len(filled):        # not a header, not a pair: never silently lose the first line
+        raise ValueError("the first line (%s) mixes numbers and text. Write plain numbers (1234.5, "
+                         "a normal minus sign), or start with a line that only names the columns."
+                         % first.strip()[:60])
+    if filled and n_num == len(filled):                            # no header line
         if sep == "," and len(cells) > 1 and not any("." in ln for ln in lines) \
                 and not any(", " in ln for ln in lines):
             raise ValueError("the commas could be decimal commas or column separators. Add a first "
