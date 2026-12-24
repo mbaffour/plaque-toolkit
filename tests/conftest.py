@@ -8,6 +8,7 @@ Design notes:
     and the expected values are derived from first principles rather than from a
     previous run of the code under test.
 """
+import gc
 import os
 import sys
 
@@ -23,6 +24,13 @@ if REPO_ROOT not in sys.path:
 # under the next test (the full run of 2026-12-24 failed four tests that way). Off for the suite;
 # the tests of the check itself switch it back on with a stand-in for the detector.
 os.environ.setdefault("PLAQUE_NO_SMALL_CHECK", "1")
+
+# Python's cyclic collector runs on whichever thread allocates, often a worker thread of the app.
+# When it frees a dropped window's Qt objects there, Qt can crash while delivering a queued signal
+# (three segmentation faults in targeted runs on 2026-12-24; reproduced and explained in
+# _research/loop-2026-12/verify-crash). The app collects on the GUI thread only (app/main_gc.py);
+# the suite does the same: no automatic collection, and one on the main thread after each test.
+gc.disable()
 
 TEST_PLATES = os.path.join(REPO_ROOT, "Test_plates")
 SAMPLE_TIF = os.path.join(REPO_ROOT, "app", "resources", "sample.tif")
@@ -42,6 +50,18 @@ def engine_reset():
             pass
     for n, v in saved.items():
         setattr(pst, n, v)
+    _collect_on_this_thread()
+
+
+def _collect_on_this_thread():
+    """The generations Python's own thresholds ask for, here on the main thread (a full collection
+    after every test would cost minutes over the suite)."""
+    gc.disable()
+    counts, limits = gc.get_count(), gc.get_threshold()
+    for gen in (2, 1, 0):
+        if counts[gen] > limits[gen]:
+            gc.collect(gen)
+            break
 
 
 @pytest.fixture

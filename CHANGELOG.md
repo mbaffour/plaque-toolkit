@@ -155,9 +155,13 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   the key switches. Because a remembered dish size or plaque size changes every mm value, the
   window names the remembered measuring settings at launch; View > Reset to defaults clears them.
 * **Analyze:** "Figure size" presets for a single column (85 mm) and a double column (174 mm),
-  drawn at final size so text stays readable (6.0-7.5 pt at 85 mm on the cases checked; with 12
-  samples use the double column); a "Statistical unit" control (Auto / Per plate / Per plaque),
-  as the web apps have. Auto is the default and changes nothing.
+  from the engine's one preset table, used by the desktop app, the web app and the command
+  line (shipped example with matplotlib 3.9: 84.0 x 81.5 mm with 6.0 pt as the smallest text;
+  172.0 x 113.5 mm with 6.75 pt; the saved size moves by about 1 mm with the matplotlib
+  version, because text is measured slightly differently). The tab says when a single column is too
+  narrow (12 or more samples). A "Statistical unit" control (Auto / Per plate / Per plaque), as
+  the web apps have; Auto is the default and changes nothing. The sentence on screen now reads
+  exactly as in the exported report ("Diameter in T4 was 2.00 ± 0.05 mm").
 * Help starts with "Start here". The editor's menu is called "More" everywhere.
 * **Editor:** the toolbar takes two rows in a 1024 x 700 window too; "Detect area" runs in the
   background (the tool is disabled meanwhile; Undo as before); a failed save or an unreadable
@@ -174,6 +178,13 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   has headings; table columns are not cut off.
 * Canvas: trackpad scrolling zooms smoothly and pinch zooms; each tool has its own cursor; Esc
   cancels the action in progress.
+* A rare crash inside Qt's event delivery is explained and closed off. Three test runs crashed
+  this way on 2026-12-24. Cause: Python's cyclic garbage collector runs on whichever thread
+  allocates, and on a measuring thread it could destroy Qt objects (a dropped table model, an
+  old figure canvas) while a signal to them was being delivered. The app now collects on the
+  GUI thread only (`app/main_gc.py`; reproduction: 16 of 16 crashes before, 0 of 12 after).
+  The unmodified app was never seen to crash this way; with a Batch running, redrawing the
+  Analyze or agreement figure did hand old canvases to a worker thread (0 after the change).
 * The training store migrates older catalogs instead of writing rows under the wrong header, and
   reports a store that cannot be written.
 
@@ -233,10 +244,15 @@ No measured value changes (no diameter, area, count, turbidity, titer or statist
   owner's call.
 * The packaged app measures Batch plates one at a time until a real build is tested with the
   process pool (`multiprocessing.freeze_support()` in `plaque_app.py`).
-* Analyze draws off-thread by swapping a few statistics-engine functions while a job runs
-  (`app/study_jobs.py`); the engine should offer this directly.
-* Two test runs each crashed once inside Qt's event delivery and did not recur (three full
-  runs of the suite passed without it); cause not found.
+* The statistics engine draws every figure without pyplot (no global figure state), so it is
+  safe in the Analyze tab's worker thread and in a web server with several sessions; outputs
+  compared with the version before: identical. Two figures drawn at the same moment from two
+  threads are not tested.
+* A 12-sample figure with long names is 0.6 mm wider than the 174 mm double column under
+  matplotlib 3.11 (173.5 mm under 3.9): the preset does not yet shrink a figure whose labels
+  reach past the drawing area.
+* The desktop app keeps every editor it has opened in memory (about 37 MB per photo; 967 MB
+  after 12 photos in one session), and each closed Fiji-compare window. Not yet fixed.
 
 ---
 

@@ -27,3 +27,44 @@ def test_v_cli_1_a_plate_with_no_plaques_is_a_row_not_a_crash(tmp_path):
     assert pd.isna(table.loc["Blank", "DIAM_MM_MEAN"])
     # the other plate is summarised as before: two plaques, one of them sized
     assert (table.loc["P1", "N_PLAQUES"], table.loc["P1", "N_SIZED"], table.loc["P1", "DIAM_MM_MEAN"]) == (2, 1, 1.13)
+
+
+def test_crash_the_collector_runs_on_the_gui_thread_only(qtbot):
+    """verify-crash: cyclic garbage that holds Qt objects must be freed on the GUI thread; the
+    app switches the automatic collector off and collects from a GUI timer."""
+    import gc
+    import threading
+    from PySide6.QtWidgets import QApplication
+    from app import main_gc
+    main_gc._timer = None
+    try:
+        main_gc.install(QApplication.instance(), ms=20)
+        assert not gc.isenabled() and main_gc._timer.isActive()
+        main_gc.install(QApplication.instance(), ms=5)          # a second call changes nothing
+        assert main_gc._timer.interval() == 20
+
+        seen = []
+
+        class Tracked:
+            def __del__(self):
+                seen.append(threading.current_thread() is threading.main_thread())
+
+        def make_garbage():                                     # cycles, made on a worker thread
+            for _ in range(2000):
+                a, b = Tracked(), Tracked()
+                a.other, b.other = b, a
+        t = threading.Thread(target=make_garbage)
+        t.start(); t.join()
+        assert seen == []                                       # nothing collected on the worker
+        qtbot.waitUntil(lambda: len(seen) == 4000, timeout=10000)
+        assert all(seen)                                        # every one freed on the GUI thread
+    finally:
+        if main_gc._timer is not None:
+            main_gc._timer.stop()
+        main_gc._timer = None
+
+
+def test_crash_launch_installs_the_gui_thread_collector():
+    src = open(os.path.join(ROOT, "app", "ui.py"), encoding="utf-8").read()
+    launch = src[src.index("\ndef launch("):]
+    assert "main_gc.install(app)" in launch[:launch.index("MainWindow(")]

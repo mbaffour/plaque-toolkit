@@ -4223,6 +4223,10 @@ class MainWindow(QMainWindow):
 def launch():
     app = QApplication.instance() or QApplication(sys.argv)
     app.setOrganizationName("Plaque Toolkit"); app.setApplicationName("Plaque Toolkit")
+    # Python's cyclic collector on the GUI thread only: on a worker thread it can destroy Qt
+    # objects while a signal to them is being delivered (a crash; see app/main_gc.py)
+    from app import main_gc
+    main_gc.install(app)
     app.setStyleSheet(style.get_stylesheet("light"))
     # warm the Precise models (YOLO + classifier) in the background so the first Precise
     # run doesn't pay the cold load — runs only for the real GUI, not headless self-tests
