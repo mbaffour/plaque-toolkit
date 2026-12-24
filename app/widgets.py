@@ -2,7 +2,7 @@
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QSortFilterProxyModel, Qt, Signal
 from PySide6.QtGui import QKeySequence, QBrush, QColor
-from PySide6.QtWidgets import QTableView, QMenu, QApplication
+from PySide6.QtWidgets import (QTableView, QMenu, QApplication, QStyledItemDelegate, QStyle)
 
 # Hover help for the per-plaque result columns (shown on the table headers).
 COLUMN_TOOLTIPS = {
@@ -208,6 +208,22 @@ def _copy_text(model, idx):
     return "" if v is None else v
 
 
+class RowTintDelegate(QStyledItemDelegate):
+    """Paints the model's BackgroundRole itself. The app's stylesheet has a QTableView::item rule,
+    and Qt then draws cells without their background brush, so the flagged-row tint never reached
+    the screen (L12 UX-U6). A selected cell keeps the plain selection colour."""
+
+    def paint(self, painter, option, index):
+        brush = index.data(Qt.BackgroundRole)
+        if brush is not None and not (option.state & QStyle.State_Selected):
+            painter.fillRect(option.rect, brush)
+        super().paint(painter, option, index)
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.backgroundBrush = QBrush()           # painted above; never a second time
+
+
 class CopyableTableView(QTableView):
     """QTableView with Excel-friendly clipboard support.
 
@@ -222,6 +238,7 @@ class CopyableTableView(QTableView):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setItemDelegate(RowTintDelegate(self))
         self.setContextMenuPolicy(Qt.CustomContextMenu)
         self.customContextMenuRequested.connect(self._context_menu)
 

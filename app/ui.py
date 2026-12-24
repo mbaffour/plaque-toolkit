@@ -296,6 +296,7 @@ class MeasureTab(QWidget):
         self.editor = None
         self.busy = False
         self._syncing = False          # guards the two-way canvas<->table selection link
+        self._fitted = None            # the (editor, calibrated) the table columns were sized for
         self.setAcceptDrops(True)
         # rotating, on-brand progress messages while a detection runs
         self._busy_timer = QTimer(self); self._busy_timer.setInterval(2200)
@@ -1337,6 +1338,10 @@ class MeasureTab(QWidget):
 
     # -- canvas <-> table selection link ------------------------------------ #
     _MM_COLUMNS = ("AREA_MM2", "DIAMETER_MM")
+    # L12 UX-U9: what is SHOWN first, so the diameter needs no scrolling at the default window
+    # size (it was the 6th column); pixels lead when there is no mm scale
+    _SHOWN_FIRST = ("INDEX", "DIAMETER_MM", "QC_FLAG", "AREA_MM2", "TURBIDITY_REL", "MEAN_GRAY")
+    _SHOWN_FIRST_PX = ("INDEX", "DIAMETER_PXL", "QC_FLAG", "AREA_PXL", "TURBIDITY_REL", "MEAN_GRAY")
 
     def _set_table_df(self, df, reasons=None, calibrated=True):
         """Refresh the table without letting the model-reset wipe the canvas selection,
@@ -1344,8 +1349,9 @@ class MeasureTab(QWidget):
 
         Display only (the model keeps the measure_table frame as it is, in CSV column order):
         mm cells read "—" when there is no mm scale (CT-R1 F14); a flagged row is tinted, its
-        QC_FLAG cell explains itself on hover, and the QC_FLAG column is SHOWN second, where it
-        can be seen without scrolling (F24)."""
+        QC_FLAG cell explains itself on hover, and the diameter and QC_FLAG columns are SHOWN
+        right after the number, where they can be seen without scrolling (F24, L12 UX-U9). The
+        CSV files and Copy keep the CSV column order."""
         self._syncing = True
         try:
             has_qc = df is not None and "QC_FLAG" in df.columns
@@ -1353,11 +1359,18 @@ class MeasureTab(QWidget):
                 df, dash_columns=(() if calibrated else self._MM_COLUMNS),
                 cell_tooltips=({"QC_FLAG": reasons} if (has_qc and reasons is not None) else None),
                 flag_column=("QC_FLAG" if has_qc else None))
-            if has_qc:
-                hdr = self.table.horizontalHeader()
-                vis = hdr.visualIndex(list(df.columns).index("QC_FLAG"))
-                if vis != 1 and hdr.count() > 1:
-                    hdr.moveSection(vis, 1)
+            if df is not None and len(df.columns):
+                hdr, cols = self.table.horizontalHeader(), list(df.columns)
+                first = self._SHOWN_FIRST if calibrated else self._SHOWN_FIRST_PX
+                order = [c for c in first if c in cols]
+                for pos, c in enumerate(order + [c for c in cols if c not in order]):
+                    vis = hdr.visualIndex(cols.index(c))
+                    if vis != pos:
+                        hdr.moveSection(vis, pos)
+                if self._fitted != (self.editor, bool(calibrated)):
+                    # once per detection: an edit must not undo a width the user dragged
+                    self._fitted = (self.editor, bool(calibrated))
+                    _fit_columns(self.table, max_width=130)
         finally:
             self._syncing = False
         if self.editor is not None:

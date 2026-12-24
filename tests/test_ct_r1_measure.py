@@ -679,7 +679,7 @@ def test_f24_qc_flag_is_explained_tinted_and_shown_second(window, qtbot, dialogs
                                 "MEAN_GRAY", "TURBIDITY_REL", "CIRCULARITY", "OVERLAP", "SOURCE",
                                 "QC_FLAG"]                     # CSV order unchanged
     qc = list(df.columns).index("QC_FLAG")
-    assert tab.table.horizontalHeader().visualIndex(qc) == 1  # shown second on screen
+    assert tab.table.horizontalHeader().visualIndex(qc) == 2  # after the number and the diameter (L12 UX-U9)
     tip = tab.model.headerData(qc, Qt.Horizontal, Qt.ToolTipRole)
     for word in ("EDGE", "LARGE?", "MERGED?", "TINY", "OVERLAP", "LOW_CONF"):
         assert word in tip

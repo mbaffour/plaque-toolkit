@@ -263,3 +263,54 @@ def test_u11_key_switch_starts_on_everywhere_and_is_remembered(window, qtbot, di
     tab.redetect_btn.click()
     qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
     assert not tab.editor.key_cb.isChecked() and tab.editor._key_item is None
+
+
+# =========================================================================== UX-U6, UX-U9
+def _cell_pixel(tab, row, column):
+    """Colour actually drawn in the top-left corner of a cell (clear of its text)."""
+    from PySide6.QtCore import QPoint
+    ix = tab.proxy.mapFromSource(tab.model.index(row, column))
+    tab.table.scrollTo(ix)
+    img = tab.table.viewport().grab().toImage()
+    k = img.devicePixelRatio()
+    at = (tab.table.visualRect(ix).topLeft() + QPoint(3, 3)) * k
+    return ix.row(), img.pixelColor(at)
+
+
+def test_u6_flagged_rows_are_tinted_on_screen_under_the_app_stylesheet(themed, window, qtbot, dialogs, tmp_path):
+    tab = _open(window, qtbot, dialogs, _copy(PLATE_6, tmp_path / "a"), scale="auto")
+    flags = list(tab.model.dataframe()["QC_FLAG"])
+    ok = [i for i, f in enumerate(flags) if f == "OK"][:2]
+    bad = [i for i, f in enumerate(flags) if f != "OK"][:2]
+    for i in ok:
+        c = _cell_pixel(tab, i, 0)[1]
+        assert c.blue() >= c.red() - 2, (i, c.name())               # white / cool grey row
+    for i in bad:
+        c = _cell_pixel(tab, i, 0)[1]
+        assert c.red() - c.blue() > 40, (i, c.name())               # amber
+    # selecting the row still shows the selection colour
+    row, _c = _cell_pixel(tab, bad[0], 0)
+    tab.table.selectRow(row)
+    assert _cell_pixel(tab, bad[0], 0)[1].name() == style.LIGHT["accent_soft"]
+
+
+def test_u9_diameter_is_visible_without_scrolling(themed, window, qtbot, dialogs, tmp_path):
+    tab = _open(window, qtbot, dialogs, _copy(PLATE_6, tmp_path / "a"), scale="auto")
+    cols = list(tab.model.dataframe().columns)
+    hdr, width = tab.table.horizontalHeader(), tab.table.viewport().width()
+
+    def shown():
+        return [cols[hdr.logicalIndex(v)] for v in range(hdr.count())]
+    assert shown()[:4] == ["INDEX", "DIAMETER_MM", "QC_FLAG", "AREA_MM2"]
+    for c in ("DIAMETER_MM", "QC_FLAG"):
+        i = cols.index(c)
+        assert hdr.sectionViewportPosition(i) + hdr.sectionSize(i) <= width, c
+    # display only: the data, and what Copy puts on the clipboard, keep the CSV column order
+    assert cols[:5] == ["INDEX", "AREA_PXL", "DIAMETER_PXL", "AREA_MM2", "DIAMETER_MM"]
+    assert tab.table.selection_tsv(all_rows=True)[0].splitlines()[0].split("\t") == cols
+    # no mm scale: the pixel diameter leads
+    tab.editor.plate = None
+    tab.editor.ppm = None
+    tab.editor._sync_det()
+    tab.refresh_table()
+    assert shown()[:4] == ["INDEX", "DIAMETER_PXL", "QC_FLAG", "AREA_PXL"]
