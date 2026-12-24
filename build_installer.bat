@@ -27,5 +27,5 @@ if not exist "%ROOT%dist\PlaqueToolkit\PlaqueToolkit.exe" (
 
 "%ISCC%" "%ROOT%build\installer.iss"
 echo.
-echo Installer written to: %ROOT%Output\PlaqueToolkitSetup.exe
+echo Installer written to: "%ROOT%Output\PlaqueToolkitSetup.exe"
 pause

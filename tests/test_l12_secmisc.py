@@ -146,3 +146,43 @@ def test_committed_records_name_the_file_only(rel, key, name):
     d = json.loads(text)
     assert (d[key] if key in d else d["meta"][key]) == name
     assert "Users" not in text
+
+
+# --------------------------------------------------------- SEC-S3 / S13 Windows launchers
+# Static text checks only: .bat files cannot be run here.
+def _bats():
+    for base, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_research"))]
+        for f in files:
+            if f.lower().endswith(".bat"):
+                p = os.path.join(base, f)
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    yield os.path.relpath(p, ROOT), fh.read().splitlines()
+
+
+def test_launchers_quote_the_paths_they_echo_and_keep_delayed_expansion_off():
+    import re
+    path_var = re.compile(r"%~[a-z]*[0-9]|%(SCRIPT_DIR|FOLDER|OUT|PYEXE|RSCRIPT|FIJI|ROOT|APP|"
+                          r"DEST)%", re.I)
+    seen = 0
+    for rel, lines in _bats():
+        for line in lines:
+            assert "enabledelayedexpansion" not in line.lower(), rel
+            if re.match(r"\s*echo\b", line, re.I):
+                outside = "".join(line.split('"')[::2])
+                assert not path_var.search(outside), "%s: %s" % (rel, line)
+                seen += bool(path_var.search(line))
+    assert seen >= 20
+
+
+@pytest.mark.parametrize("rel,port", [("plaque_stats/Run Analysis App.bat", 8000),
+                                      ("plaque_stats/agreement/Run Agreement App (browser).bat", 8010)])
+def test_web_launchers_stop_only_their_own_server(rel, port):
+    lines = dict(_bats())[os.path.normpath(rel)]
+    text = "\n".join(lines)
+    assert "taskkill" not in text.lower()
+    assert 'set "PT_APP=%~dp0app_py.py"' in lines
+    (kill,) = [x for x in lines if "Stop-Process" in x]
+    assert "-LocalPort %d -State Listen" % port in kill
+    assert "if ($p.CommandLine -and ($p.CommandLine.ToLower().Contains($env:PT_APP.ToLower())" in kill
+    assert kill.index("if ($p.CommandLine") < kill.index("Stop-Process")

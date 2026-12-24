@@ -10,7 +10,7 @@ echo.
 echo STEPS:
 echo   1. Fiji opens (or open it yourself from https://fiji.sc/).
 echo   2. Plugins ^> Macros ^> Install...   ->  pick:
-echo        %~dp0fiji_label.ijm
+echo        "%~dp0fiji_label.ijm"
 echo   3. Open your plate photo:  File ^> Open
 echo   4. Run  "PT: set up plaque labelling"   (Plugins ^> Macros menu)
 echo   5. Draw an OVAL on each plaque; press  t  after each.
@@ -29,12 +29,12 @@ for %%P in (
 ) do if exist "%%~P" set "FIJI=%%~P"
 
 if defined FIJI (
-  echo Launching Fiji:  %FIJI%
+  echo Launching Fiji:  "%FIJI%"
   start "" "%FIJI%"
 ) else (
   echo Could not find Fiji automatically. Install it from https://fiji.sc/, open it,
   echo then follow steps 2-7 above. The macro to install is:
-  echo    %~dp0fiji_label.ijm
+  echo    "%~dp0fiji_label.ijm"
 )
 echo.
 pause

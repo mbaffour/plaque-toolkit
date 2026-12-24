@@ -66,7 +66,7 @@ goto :eof
 
 echo Using Rscript:
 
-echo     %RSCRIPT%
+echo     "%RSCRIPT%"
 
 echo (First run only: this needs the R packages listed in README.md.)
 

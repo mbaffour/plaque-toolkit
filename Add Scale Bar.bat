@@ -36,7 +36,7 @@ cd /d "%SCRIPT_DIR%"
 :loop
 if "%~1"=="" goto done
 echo.
-echo === Scaling %~nx1 ===
+echo === Scaling "%~nx1" ===
 %PYCMD% "add_scale.py" -i "%~1" --plate-mm %PLATE%
 set "LAST=%~dpn1_scaled.jpg"
 if exist "%LAST%" start "" "%LAST%"

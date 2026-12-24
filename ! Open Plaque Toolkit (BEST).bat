@@ -13,7 +13,7 @@ if exist "%APP%" (
 
 echo.
 echo   Could not find the installed app at:
-echo       %APP%
+echo       "%APP%"
 echo.
 echo   Fix: install it from   Output\PlaqueToolkitFullSetup.exe
 echo   or open "Plaque Toolkit (full)" from the Windows Start menu.

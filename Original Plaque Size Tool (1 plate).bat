@@ -35,9 +35,9 @@ set /p "PLATE=Petri dish diameter in mm [default 100]: "
 
 cd /d "%SCRIPT_DIR%"
 echo.
-echo === ORIGINAL published mode - %~nx1 ===
+echo === ORIGINAL published mode - "%~nx1" ===
 %PYCMD% "plaque_size_tool.py" -i "%~1" -p %PLATE% %SMALL% --published
 echo.
-echo CSV written to:  %SCRIPT_DIR%out\data-green-%~n1.csv
+echo CSV written to:  "%SCRIPT_DIR%out\data-green-%~n1.csv"
 start "" "%SCRIPT_DIR%out"
 pause

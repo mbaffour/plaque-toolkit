@@ -108,7 +108,7 @@ echo.
 
 echo Done. TEMPLATE.csv and example_data_*.csv are now in:
 
-echo     %~dp0
+echo     "%~dp0"
 
 echo Open TEMPLATE.csv in Excel to see the layout.
 
