@@ -20,7 +20,7 @@ import pandas as pd
 from matplotlib.font_manager import FontProperties
 
 import app_py as A  # noqa: E402
-import plaque_stats as ps  # noqa: E402
+ps = A.ps  # the engine module the app uses, whichever `plaque_stats` Python found first
 from test_l12_stats2 import _frame, _preset_cases, _sel, _svg_font_sizes  # noqa: E402
 
 LONG = "Mycobacterium smegmatis mc2155 pLAM12 phage BPsDelta33HTH_HRM10 "
@@ -273,3 +273,14 @@ def test_a_figure_does_not_depend_on_settings_changed_elsewhere_in_the_process(m
         assert matplotlib.rcParams["figure.dpi"] == 96             # and nothing is left changed
     assert sorted(dirty) == sorted(clean)
     assert [f for f in clean if clean[f] != dirty[f]] == []
+
+
+# ------------------------------------------------------------- item 7: package or file
+def test_the_web_app_finds_the_engine_when_the_folder_was_imported_first():
+    import subprocess
+    code = ("import sys; sys.path.insert(0, %r)\n"
+            "from plaque_stats import legend_key\n"            # caches the FOLDER as `plaque_stats`
+            "sys.path.insert(0, %r)\n"
+            "import app_py; assert app_py.ps.SIZE_PRESETS\n" % (ROOT, STATS))
+    r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]

@@ -29,7 +29,13 @@ matplotlib.use("Agg")
 from shiny import App, ui, render, reactive, req
 from shiny.types import SilentException
 
-import plaque_stats as ps          # the shared engine (same code as the CLI)
+# the shared engine (same code as the CLI). L12 stats3: `plaque_stats` is the FILE when this folder is
+# first on the path and the FOLDER when the repo root is (or something imported it so): ask for the
+# engine module inside the folder first, so both give the engine
+try:
+    from plaque_stats import plaque_stats as ps
+except ImportError:
+    import plaque_stats as ps
 import legend_key                  # the figure's legend key (image + text starter), shared helper
 
 HERE = os.path.dirname(os.path.abspath(__file__))
