@@ -879,6 +879,12 @@ class StudyTab(QWidget):
             val = QLabel("—"); val.setStyleSheet("font-size:17px;font-weight:700;")
             grid.addWidget(cap, 0, col); grid.addWidget(val, 1, col)
             self._chips[key] = val
+        # L12 UXA-14: the engine's note on unequal spread stands with the numbers it qualifies
+        # (it was only the last paragraph of the Report)
+        self.caution_lbl = _MsgLabel(""); self.caution_lbl.setWordWrap(True)
+        self.caution_lbl.setVisible(False)
+        self.caution_lbl.setStyleSheet("color:%s;font-weight:600" % style.LIGHT["warn"])
+        grid.addWidget(self.caution_lbl, 2, 0, 1, len(self._chips))
         v.addWidget(self.stat_card)
 
         # results sub-tabs: Plot / Summary / Comparisons / Report
@@ -2281,7 +2287,7 @@ class StudyTab(QWidget):
         return (["Plaques left out of the sizes (%d in all; they count on their plate, but their "
                  "diameter is not this plate's edge definition):" % n] + ["  " + x for x in lines])
 
-    def _set_report(self, lines):
+    def _set_report(self, lines, sentence=()):
         lines = list(lines)
         if getattr(self, "_data_note", ""):
             lines += ["", "Data: " + self._data_note]
@@ -2291,6 +2297,8 @@ class StudyTab(QWidget):
         acc = self._account_lines()
         if acc:
             lines += [""] + acc
+        if sentence:
+            lines += ["", "Sentence"] + list(sentence)
         self.report.setPlainText(self._words("\n".join(lines)))
 
     def _words(self, text):
@@ -2308,10 +2316,16 @@ class StudyTab(QWidget):
         kind, pl = self._last
         self._data_note = pl.get("data_note", "")
         self._plate_warns = list(pl.get("plate_warns") or [])
-        lines = (self._report_lines_single(pl) if kind == "single" else self._report_lines_grouped(pl))
-        self._set_report(lines)
+        lines, sentence = (self._report_lines_single(pl) if kind == "single"
+                           else self._report_lines_grouped(pl))
+        self._set_report(lines, sentence)
+        # L12 UXA-14: the engine's notes about spread, verbatim, beside the chips
+        notes = (pl["omni"] if kind == "single" else pl.get("info") or {}).get("notes") or []
+        self.caution_lbl.setText(self._words("\n".join("Note: " + n for n in notes if "spread" in n)))
 
     def _report_lines_single(self, pl):
+        """(the Result / Why this test / Check sections, the Sentence section) -- L12 UXA-14.
+        Every statement is the engine's; only the headings and the line breaks are the tab's."""
         ps = _engine()
         metric_name, summ, omni = pl["metric_name"], pl["summary"], pl["omni"]
         unit, have_rep = pl["unit"], pl["have_rep"]
@@ -2320,49 +2334,80 @@ class StudyTab(QWidget):
             centers = ps.center_table(pl["df"], pl["order"], o)
         except (Exception, SystemExit):                            # noqa: BLE001
             centers = None
-        L = [ps.paste_sentence(metric_name, summ, omni, unit, have_rep, o, centers=centers), ""]
+        L = ["Result"]
+        if pl.get("one_plate"):
+            L.append("Test: none (1 plate per sample)")
+        else:
+            L.append("%s, %s" % (omni.get("test"), ps.p_text(omni.get("p"))))
+        if len(pl["order"]) > 2 and not pl.get("one_plate"):
+            post = omni.get("posthoc") or ""
+            if post == "Dunnett" and omni.get("control"):
+                post = "Dunnett, each sample vs %s" % omni["control"]
+            tested = [r for r in omni.get("pairwise") or [] if r["p_adj"] == r["p_adj"]]
+            differ = [r for r in tested if r["p_adj"] < 0.05]
+            L += ["%s vs %s %s (%s)" % (r["group_a"], r["group_b"], ps.p_text(r["p_adj"]), post)
+                  for r in differ]
+            if tested and not differ:
+                L.append("no pair has adjusted p < 0.05 (%d pairs tested)." % len(tested))
+        L += ["", "Why this test"]
         if pl.get("one_plate"):                          # CT-R3 F9: no test, said once
             L.append("Test choice: none. %s" % (omni.get("choice_note") or ""))
         else:
             L.append("Test choice: %s, followed by %s. %s %s" % (
                 omni.get("test"), omni.get("posthoc") or "no post-hoc test",
                 omni.get("choice_note") or "", omni.get("variance_rule") or ""))
+        L += ["", "Check"]
         sens = ps.sensitivity_text(omni)                  # CT-R3 F2: as in the ZIP's report
         if sens:
-            L.append("Sensitivity: " + sens)
-        ft = self._figure_text()
-        if ft:
-            L += ["", "Figure: " + ft]
-        L += ["", ps.power_sentence(omni.get("power"), unit).replace("**", "")]
+            diffs = (omni.get("sensitivity") or {}).get("differ") or []
+            tail = "; ".join(diffs) + "."
+            if diffs and sens.endswith(tail):            # one line per differing pair
+                L.append("Sensitivity: " + sens[:-len(tail)].rstrip(" ;"))
+                L += ["  " + d for d in diffs]
+            else:
+                L.append("Sensitivity: " + sens)
+        L.append(ps.power_sentence(omni.get("power"), unit).replace("**", ""))
         icc = omni.get("icc")
         if icc and icc.get("icc") == icc.get("icc"):
             L.append("Plate-to-plate variation: %.0f %% of the variance within a sample lies between "
                      "plates (ICC = %.2f; %d plates, %d plaques)."
                      % (100 * icc["icc"], icc["icc"], icc["n_plates"], icc["n_plaques"]))
-        ws, ns = list(omni.get("warnings") or []), list(omni.get("notes") or [])
-        if ws or ns:
-            L.append("")
-            L += ["⚠ " + w for w in ws]
-            L += ["Note: " + n for n in ns]
-        return L
+        L += ["⚠ " + w for w in omni.get("warnings") or []]
+        L += ["Note: " + n for n in omni.get("notes") or []]
+        sentence = [ps.paste_sentence(metric_name, summ, omni, unit, have_rep, o, centers=centers)]
+        ft = self._figure_text()
+        if ft:
+            sentence += ["", "Figure: " + ft]
+        return L, sentence
 
     def _report_lines_grouped(self, pl):
         ps = _engine()
         comp, unit, control = pl["comparisons"], pl["unit"], pl["control"]
-        L = [ps.paste_sentence(pl["metric_name"], comp=comp, unit=unit, control=control,
-                               opts=self._opts(pl["metric_key"])), ""]
-        L.append("p-values are Holm-adjusted within each sample (raw p in the p_raw column); each "
-                 "2nd-factor value is compared with the control '%s' by a %s on the %s."
-                 % (control, str(comp["test"].iloc[0]) if len(comp) else "test", ps._unit_word(unit)))
+        L = ["Result"]
+        differ = [r for _, r in comp.iterrows() if r["p"] == r["p"] and r["p"] < 0.05]
+        L += ["%s: %s vs %s, %s %s" % (
+            r["group"], r["subgroup"], control,
+            "Dunnett-adjusted" if str(r.get("test", "")) == "Dunnett" else "Holm-adjusted",
+            ps.p_text(r["p"])) for r in differ]
+        tested = int(comp["p"].notna().sum()) if len(comp) else 0
+        if not differ:
+            L.append("no comparison has adjusted p < 0.05 (%d tested)." % tested)
+        L += ["", "Why this test",
+              "p-values are Holm-adjusted within each sample (raw p in the p_raw column); each "
+              "2nd-factor value is compared with the control '%s' by a %s on the %s."
+              % (control, str(comp["test"].iloc[0]) if len(comp) else "test", ps._unit_word(unit))]
+        warns, notes = pl.get("warns") or [], (pl.get("info") or {}).get("notes") or []
+        L += ["", "Check"]
+        L += ["⚠ " + w for w in warns]
+        L += ["Note: " + n for n in notes]
+        sentence = [ps.paste_sentence(pl["metric_name"], comp=comp, unit=unit, control=control,
+                                      opts=self._opts(pl["metric_key"]))]
         ft = self._figure_text()
         if ft:
-            L += ["", "Figure: " + ft]
-        warns, notes = pl.get("warns") or [], (pl.get("info") or {}).get("notes") or []
-        if warns or notes:
-            L.append("")
-            L += ["⚠ " + w for w in warns]
-            L += ["Note: " + n for n in notes]
-        return L
+            sentence += ["", "Figure: " + ft]
+        if L[-1] == "Check":
+            L.append("No warnings or notes.")
+        return L, sentence
 
     # ---- display copies of the result tables (the raw numbers stay in self._last for the CSVs)
     @staticmethod
@@ -2682,7 +2727,7 @@ class StudyTab(QWidget):
         for name in ("report", "key_text"):
             if hasattr(self, name):
                 getattr(self, name).clear()
-        for name in ("warn_lbl", "fig_caption", "size_lbl"):
+        for name in ("warn_lbl", "fig_caption", "size_lbl", "caution_lbl"):
             if hasattr(self, name):
                 getattr(self, name).setText("")
         for b in getattr(self, "_export_buttons", []):

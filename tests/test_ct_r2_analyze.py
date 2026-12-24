@@ -91,6 +91,12 @@ def _status(win):
     return win.statusBar().currentMessage()
 
 
+def _sentence_line(report):
+    """The paste sentence: the first line under the Report's "Sentence" heading (L12 UXA-14)."""
+    lines = report.split("\n")
+    return lines[lines.index("Sentence") + 1]
+
+
 def _zip(st, dialogs, tmp_path, name="z.zip"):
     p = str(tmp_path / name)
     dialogs["save"].append((p, "ZIP (*.zip)"))
@@ -435,10 +441,10 @@ def test_report_follows_center_and_error_bars_without_reanalyze(st, dialogs, tmp
     assert _md_section(md, "Figure") == st.fig_caption.text()
     paste = _md_section(md, "Paste-ready sentence").lstrip("> ").strip()
     # the same sentence; the ZIP names the metric by its column (diameter_mm), the screen by its label
-    assert paste.split(" ", 1)[1] == rep.split("\n")[0].split("Diameter (mm) ", 1)[1]
+    assert paste.split(" ", 1)[1] == _sentence_line(rep).split("Diameter (mm) ", 1)[1]
     st.center_sel.setCurrentIndex(st.center_sel.findData("median"))
     rep = st.report.toPlainText()
-    assert "median" in rep.split("\n")[0] and "mean ±" not in rep.split("\n")[0]
+    assert "median" in _sentence_line(rep) and "mean ±" not in _sentence_line(rep)
     assert "Figure: " + st.fig_caption.text() in rep
 
 

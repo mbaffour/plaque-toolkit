@@ -341,3 +341,75 @@ def test_uxa10_wait_cursor_and_status_while_analyze_and_zip_run(win, st, dialogs
     dialogs["save"].append((str(path), ""))
     st.zip_btn.click()
     assert QApplication.overrideCursor() is None and st.err.text() == "Export failed: disk full"
+
+
+# =========================================================================== 4. UXA-14
+def _fill(st, spec, n=25, seed=0):
+    rng = np.random.default_rng(seed)
+    for g, sub, mus, sd in spec:
+        st._samples.append({"group": g, "subgroup": sub})
+        si = len(st._samples) - 1
+        for mu in mus:
+            st._add_plate(si, np.clip(rng.normal(mu, sd, n), 0.05, None).round(3).tolist(), [])
+    st._refresh_tree()
+
+
+def _sections(text):
+    lines = text.split("\n")
+    at = [lines.index(h) for h in ("Result", "Why this test", "Check", "Sentence")]
+    assert at == sorted(at) and at[0] == 0
+    return [[x for x in lines[a + 1:b] if x] for a, b in zip(at, at[1:] + [len(lines)])]
+
+
+def test_uxa14_spread_note_beside_the_chips_and_report_headings(st, dialogs):
+    st.example_btn.click()
+    st.analyse_btn.click()
+    omni = st._last[1]["omni"]
+    note = next(n for n in omni["notes"] if "spread" in n)
+    assert st.caution_lbl.parentWidget() is st.stat_card and not st.caution_lbl.isHidden()
+    assert st.caution_lbl.text() == st._words("Note: " + note)
+    ps = ST._engine()
+    result, why, check, sentence = _sections(st.report.toPlainText())
+    pairs = [r for r in omni["pairwise"] if r["p_adj"] < 0.05]
+    assert len(pairs) == 3
+    assert result == ["%s, %s" % (omni["test"], ps.p_text(omni["p"]))] + [
+        "%s vs %s %s (Tukey HSD)" % (r["group_a"], r["group_b"], ps.p_text(r["p_adj"])) for r in pairs]
+    assert why[0].startswith("Test choice: one-way ANOVA, followed by Tukey HSD.") and len(why) == 1
+    assert check[0] == st._words("Sensitivity: " + ps.sensitivity_text(omni))
+    assert st._words("Note: " + note) in check
+    assert sentence[0].startswith("Diameter (mm) differed between the 3 samples")
+    assert sentence[1] == "Figure: " + st.fig_caption.text()
+    st._refresh_tree()                                       # a data change takes the note away
+    assert st.caution_lbl.text() == "" and st.caution_lbl.isHidden()
+
+
+def test_uxa14_sensitivity_pairs_get_a_line_each(st, dialogs, monkeypatch):
+    _fill(st, [("a", "", [1.0, 1.02, 0.98], 0.05), ("b", "", [1.3, 1.32, 1.28], 0.05),
+               ("c", "", [1.6, 1.62, 1.58], 0.05)])
+    ps = ST._engine()
+    diffs = ["a vs b is significant only with equal variances assumed (Tukey HSD)",
+             "a vs c is significant only without that assumption (Games-Howell)"]
+    real = ps.run_stats
+
+    def run(*a, **k):
+        omni, posthoc, unit, have_rep = real(*a, **k)
+        omni["sensitivity"] = {"differ": diffs, "text": "omnibus head; " + "; ".join(diffs) + "."}
+        return omni, posthoc, unit, have_rep
+    monkeypatch.setattr(ps, "run_stats", run)
+    st.analyse_btn.click()
+    check = _sections(st.report.toPlainText())[2]
+    assert check[:3] == ["Sensitivity: omnibus head", "  " + diffs[0], "  " + diffs[1]]
+
+
+def test_uxa14_grouped_report_has_one_line_per_differing_comparison(st, dialogs):
+    _fill(st, [("WT", "ctrl", [1.0, 1.02, 0.98], 0.05), ("WT", "treat", [0.6, 0.62, 0.58], 0.05),
+               ("mut", "ctrl", [1.0, 1.01, 0.99], 0.05), ("mut", "treat", [1.0, 1.02, 0.98], 0.05)])
+    st.control_sel.setCurrentText("ctrl")
+    st.analyse_btn.click()
+    comp = st._last[1]["comparisons"]
+    assert [bool(p < 0.05) for p in comp["p"]] == [True, False]
+    result, why, _check, sentence = _sections(st.report.toPlainText())
+    p = ST._engine().p_text(comp["p"].iloc[0])
+    assert result == ["WT: treat vs ctrl, Holm-adjusted %s" % p]
+    assert why[0].startswith("p-values are Holm-adjusted within each sample")
+    assert sentence[0].startswith("Each subgroup was compared with the control ctrl")
