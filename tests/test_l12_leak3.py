@@ -387,3 +387,22 @@ def test_batch_and_compare_runs_do_not_pile_up(window, qtbot, photos):
             seen.append(census())
         assert seen[2] == seen[1]
     assert len(compare._figures) > 0 and batch.model.rowCount() == 3
+
+
+# =========================================================================== item 5: the exit
+def test_the_program_ends_without_a_timer_message():
+    code = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+            "from PySide6.QtCore import QEventLoop, QTimer\n"
+            "from PySide6.QtWidgets import QApplication\n"
+            "app = QApplication([])\n"
+            "from app import main_gc\n"
+            "ran, real = [], main_gc.step\n"
+            "main_gc.step = lambda: ran.append(1) or real()\n"
+            "main_gc.install(app, 20)\n"
+            "loop = QEventLoop(); QTimer.singleShot(300, loop.quit); loop.exec()\n"
+            "print('collector ran', len(ran) > 0)\n")
+    run = subprocess.run([sys.executable, "-c", code, ROOT], timeout=120, universal_newlines=True,
+                         env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert run.returncode == 0 and "collector ran True" in run.stdout
+    assert "QObject" not in run.stderr and "QBasicTimer" not in run.stderr, run.stderr
