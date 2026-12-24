@@ -16,6 +16,7 @@ The maths + figures are the SAME validated engine as the standalone Plaque Stats
 (`plaque_stats/plaque_stats.py`), reused here directly, so results are identical. The ZIP export
 hands the engine the SAME in-memory table and the SAME options as the screen (CT-R1 F1/F2/F14).
 """
+import contextlib
 import csv
 import io
 import json
@@ -850,7 +851,7 @@ class StudyTab(QWidget):
                                   "sample that needs (80 % power).")
         self.detect_in.editingFinished.connect(self._reanalyse_if_ready)
         self.analyse_btn = QPushButton("  Analyze  "); self.analyse_btn.setObjectName("Primary")
-        self._bind(self.analyse_btn, self._analyse)
+        self._bind(self.analyse_btn, self._analyse_clicked)
         # CT-R2 F16: the row wraps in a narrow window (the Analyze button used to be off screen)
         v.addWidget(_flow([_pair(QLabel("Metric:"), self.metric_sel), _pair(self.ctrl_cap, self.control_sel),
                            _pair(QLabel("Test:"), self.param_sel), _pair(self.var_cap, self.var_sel),
@@ -933,7 +934,9 @@ class StudyTab(QWidget):
 
     def _build_plot_tab(self):
         w = QWidget(); outer = QVBoxLayout(w); outer.setContentsMargins(0, 0, 0, 0); outer.setSpacing(6)
-        outer.addWidget(self._build_customize_panel())
+        # L12 UXA-3: the figure comes first and its options sit under it (they used to push the
+        # figure below the window)
+        options = self._build_customize_panel()
         # CT-R1 F24: no second scroll area. The figure area is as tall as the canvas, so the tab's
         # own scroll bar scrolls the figure (it used to sit squeezed in a 365 px inner scroll box).
         self.fig_holder = QWidget()
@@ -949,6 +952,7 @@ class StudyTab(QWidget):
         self.fig_caption.setObjectName("Placeholder")
         self.fig_caption.setTextInteractionFlags(Qt.TextSelectableByMouse)
         outer.addWidget(self.fig_caption)
+        outer.addWidget(options)
         return w
 
     def _build_customize_panel(self):
@@ -2028,7 +2032,47 @@ class StudyTab(QWidget):
             self.annot_sel.setCurrentIndex(self.annot_sel.findData("auto"))
             self.annot_sel.blockSignals(False)
 
+    @contextlib.contextmanager
+    def _busy(self, message):
+        """L12 UXA-10: a wait cursor and a status message while the window cannot respond."""
+        from PySide6.QtWidgets import QApplication
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._status(message, 0)
+            bar = getattr(self.window(), "statusBar", None)
+            if bar is not None:
+                bar().repaint()                    # painted now: the event loop is about to block
+            yield
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _analyse_clicked(self):
+        """The Analyze button: analyse, then bring the result into view (L12 UXA-3). A control
+        that re-runs the analysis does not move the page."""
+        self._analyse()
+        if self._last is not None and not self.err.text():
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(60, self, self._show_result)    # after the layout has its new sizes
+
+    def _show_result(self):
+        """Scroll so the chips and the whole figure show; in a window too low for both, the figure."""
+        sa = self._scroll_area()
+        if sa is None or self._fig_container is None:
+            return
+        from PySide6.QtCore import QPoint
+
+        def top(widget):
+            return widget.mapTo(self, QPoint(0, 0)).y()
+        chips = top(self.warn_lbl if not self.warn_lbl.isHidden() else self.stat_card) - 4
+        bottom = top(self._fig_container) + self._fig_container.height() + 4
+        y = max(chips, min(bottom - sa.viewport().height(), top(self.fig_holder)))
+        sa.verticalScrollBar().setValue(int(y))
+
     def _analyse(self):
+        with self._busy("Analyzing… please wait."):
+            self._analyse_now()
+
+    def _analyse_now(self):
         self._clear_err()
         if len(self._plates) < 2:
             self._invalidate_analysis()
@@ -2824,7 +2868,8 @@ class StudyTab(QWidget):
         if not path.lower().endswith(".zip"):
             path += ".zip"
         try:
-            self._write_everything(path)
+            with self._busy("Exporting everything (ZIP)… please wait."):
+                self._write_everything(path)
         except (Exception, SystemExit) as e:                      # noqa: BLE001 -- CT-R1 F1
             self._warn("Export failed: %s" % _stats_message(e)); return
         self._status("Exported everything: %s" % path, 6000)

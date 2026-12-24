@@ -276,3 +276,68 @@ def test_uxa7_open_a_csv_with_no_sample_offers_to_create_one(win, st, dialogs, t
     st.add_csv_btn.click()
     assert [(g, [(r, d) for r, d, _a in p]) for g, _s, p in _snap(st)] == [("WT", [("plate1", [1.0, 1.1])])]
     assert st.err.text() == ""
+
+
+# =========================================================================== 3. UXA-3 / UXA-10
+def _scroll(win, st):
+    from PySide6.QtWidgets import QScrollArea
+    return next(a for a in win.findChildren(QScrollArea) if a.widget() is st)
+
+
+@pytest.mark.parametrize("size", [(1320, 880), (900, 600)])
+def test_uxa3_the_figure_is_in_view_after_analyze(win, st, dialogs, qtbot, size):
+    win.show()
+    win.resize(*size)
+    win.tabs.setCurrentWidget(next(a for a in [win.tabs.widget(i) for i in range(win.tabs.count())]
+                                   if a is st or st in a.findChildren(type(st))))
+    qtbot.wait(100)
+    st.example_btn.click()
+    sa = _scroll(win, st)
+    sa.verticalScrollBar().setValue(0)
+    st.analyse_btn.click()
+
+    def top():
+        return st.canvas.mapTo(sa.viewport(), st.canvas.rect().topLeft()).y()
+
+    def in_view():
+        h = sa.viewport().height()
+        assert 0 <= top() < h / 2, (top(), h)
+    qtbot.waitUntil(in_view, timeout=3000)
+    if size[1] >= 880:                                 # room for the chips and the whole figure
+        chips = st.stat_card.mapTo(sa.viewport(), st.stat_card.rect().topLeft()).y()
+        assert chips >= 0 and top() + st.canvas.height() <= sa.viewport().height()
+    # a control that re-runs the analysis leaves the page where the user put it
+    sa.verticalScrollBar().setValue(0)
+    st.param_sel.setCurrentIndex(st.param_sel.findData("parametric"))
+    qtbot.wait(200)
+    assert sa.verticalScrollBar().value() == 0
+
+
+def test_uxa10_wait_cursor_and_status_while_analyze_and_zip_run(win, st, dialogs, tmp_path, monkeypatch):
+    st.example_btn.click()
+    seen = []
+
+    def spy(name):
+        real = getattr(st, name)
+
+        def run(*a, **k):
+            cur = QApplication.overrideCursor()
+            seen.append((name, cur is not None and cur.shape(), _status(win)))
+            return real(*a, **k)
+        monkeypatch.setattr(st, name, run)
+    spy("_analyse_now")
+    spy("_write_everything")
+    st.analyse_btn.click()
+    path = tmp_path / "z.zip"
+    dialogs["save"].append((str(path), ""))
+    st.zip_btn.click()
+    from PySide6.QtCore import Qt
+    assert seen == [("_analyse_now", Qt.WaitCursor, "Analyzing… please wait."),
+                    ("_write_everything", Qt.WaitCursor, "Exporting everything (ZIP)… please wait.")]
+    assert QApplication.overrideCursor() is None and _status(win).startswith("Exported everything")
+    assert zipfile.ZipFile(path).namelist()
+    # a failure gives the cursor back too
+    monkeypatch.setattr(st, "_write_everything", lambda p: (_ for _ in ()).throw(ValueError("disk full")))
+    dialogs["save"].append((str(path), ""))
+    st.zip_btn.click()
+    assert QApplication.overrideCursor() is None and st.err.text() == "Export failed: disk full"
