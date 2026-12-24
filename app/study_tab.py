@@ -1032,11 +1032,13 @@ class StudyTab(QWidget):
         self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.2, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
         self.height_in = QDoubleSpinBox(); self.height_in.setRange(3, 12); self.height_in.setValue(5.2); self.height_in.setSingleStep(0.2); self.height_in.setDecimals(1)
         self.size_sel = QComboBox()
-        # L12 analyze3: the engine's own presets (labels and numbers), as the web app and run()
+        # L12 analyze3: the NUMBERS are the engine's (ps.SIZE_PRESETS, read when a preset is used).
+        # Only the names are written here: importing the engine to build the window would load
+        # scipy at every start and switch matplotlib's backend (a test keeps the two in step).
         self.size_sel.addItem("Custom", None)
-        presets = _engine().SIZE_PRESETS if self._stats_ok else {}   # Light build: Custom only
-        for key, preset in presets.items():
-            self.size_sel.addItem(preset["label"], key)
+        if self._stats_ok:                                   # Light build: Custom only
+            self.size_sel.addItem("Single column (85 mm)", "single")
+            self.size_sel.addItem("Double column (174 mm)", "double")
         self.size_sel.setToolTip("A journal's column width: sets width, height and the text and line "
                                  "sizes. The figure is drawn at its final size, so place it at 100 % "
                                  "(do not rescale it).")
@@ -2690,13 +2692,23 @@ class StudyTab(QWidget):
             return tuple(_engine().saved_size_in(fig, int(opts["dpi"])))
         return tuple(float(x) for x in fig.get_size_inches())
 
+    @staticmethod
+    def _preset_of(opts):
+        """The engine preset these options were made with, or None. Read from `opts`, not from
+        the combo box: the ZIP job asks on the worker thread."""
+        if not opts.get("size_scale"):
+            return None
+        return next((p for p in _engine().SIZE_PRESETS.values()
+                     if (p["width"], p["height"], p["size_scale"])
+                     == (opts["width"], opts["height"], opts["size_scale"])), None)
+
     def _size_note(self, size, opts, lead="Saved at"):
         """'Saved at 6.0 × 7.5 in: the key was placed below, so the figure is taller than the 5.4 in
         asked for.' (CT-R2 F4: the status and the ZIP used to report the size asked for)."""
         w, h = size
         txt = "%s %.1f × %.1f in" % (lead, w, h)
-        preset = self._size_preset()
-        if preset and opts.get("size_scale"):              # L12 analyze3: what matters is mm
+        preset = self._preset_of(opts)
+        if preset:                                         # L12 analyze3: what matters is mm
             mm = _engine().MM_PER_IN
             txt = "%s %.0f × %.0f mm (%.1f × %.1f in), %s" % (lead, w * mm, h * mm, w, h, preset["label"])
             if w * mm > preset["column_mm"] + 0.2:

@@ -3816,7 +3816,10 @@ def save_figure_file(fig, path, dpi):
 
 
 def saved_size_in(fig, dpi):
-    """(width, height) in inches of the file save_figure_file() writes for `fig` at `dpi`."""
+    """(width, height) in inches of the file save_figure_file() writes for `fig` at `dpi`
+    (a figure of this module is rendered for it once at the usual 300 dpi, then remembers)."""
+    if dpi == FINAL_SIZE_DPI and isinstance(fig, _SizedFigure):
+        return fig.final_size_in
     return _final_size(fig, dpi=dpi)
 
 

@@ -80,7 +80,7 @@ def test_the_engine_draws_without_pyplot(monkeypatch, tmp_path, grouped):
         assert {"stats_table_diameter_mm.png", "pairwise_table_diameter_mm.png"} <= set(names)
 
 
-def test_figures_drawn_in_two_threads_are_the_same_as_drawn_one_at_a_time(monkeypatch, tmp_path):
+def test_a_figure_drawn_off_the_main_thread_is_the_same(monkeypatch, tmp_path):
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "0")
     monkeypatch.setitem(matplotlib.rcParams, "svg.hashsalt", "x")
     df = _wide()
@@ -97,7 +97,7 @@ def test_figures_drawn_in_two_threads_are_the_same_as_drawn_one_at_a_time(monkey
     alone = png()
     made = []
     threads = [threading.Thread(target=lambda: made.append(png())) for _ in range(2)]
-    # rc_context is process-wide, so the threads take turns; no pyplot state is shared
+    # one after the other: rc_context is process-wide, so drawing at the same moment is not claimed
     for t in threads:
         t.start()
         t.join()
@@ -223,8 +223,8 @@ def test_a_preset_gives_the_same_size_and_text_in_the_desktop_web_and_run(tab, m
                     out=str(tmp_path / "cli"), formats=["svg"], dpi=80))
     cli = _svg_size_and_smallest((tmp_path / "cli" / "violin_diameter_mm.svg").read_bytes())
     print(preset, "desktop/web/run (mm, mm, smallest pt):", desk, webbed, cli)
-    for other in (webbed, cli):
-        assert other == pytest.approx(desk, abs=0.3), (desk, webbed, cli)
+    assert webbed == pytest.approx(desk, abs=0.01), (desk, webbed)     # the same file, in effect
+    assert cli == pytest.approx(desk, abs=0.2), (desk, cli)
     assert desk[0] <= p["column_mm"] + 0.2 and desk[2] >= 6.0
     # the ZIP holds the same figure, and says which size it is
     _save_as(monkeypatch, tmp_path / "all.zip")
@@ -328,3 +328,26 @@ def test_the_tab_says_when_a_single_column_is_too_narrow(tab, samples, subs, hin
         lines = tab.size_lbl.text().split("\n")
         assert lines[0].startswith("Saved figures will be")
         assert lines[1:] == ([want] if want else []), (preset, lines)
+
+
+def test_the_preset_names_are_the_engines_and_the_zip_job_reads_no_widget_for_them(tab, monkeypatch, tmp_path):
+    names = {tab.size_sel.itemData(i): tab.size_sel.itemText(i) for i in range(1, tab.size_sel.count())}
+    assert names == {k: v["label"] for k, v in ps.SIZE_PRESETS.items()}
+    tab.size_sel.setCurrentIndex(tab.size_sel.findData("single"))
+    threads = []
+    real = tab.size_sel.currentData
+    monkeypatch.setattr(tab.size_sel, "currentData", lambda *a: (
+        threads.append(threading.current_thread() is threading.main_thread()), real(*a))[1])
+    _save_as(monkeypatch, tmp_path / "all.zip")
+    tab.zip_btn.click()
+    assert tab.err.text() == "" and threads and all(threads)
+    note = json.loads(zipfile.ZipFile(tmp_path / "all.zip").read("run_config_diameter_mm.json"))
+    assert "mm (" in note["figure_size_note"] and "Single column (85 mm)" in note["figure_size_note"]
+
+
+def test_building_the_window_does_not_load_the_engine():
+    code = ("import os, sys; os.environ['QT_QPA_PLATFORM']='offscreen'; sys.path.insert(0, %r); "
+            "from PySide6.QtWidgets import QApplication; a = QApplication([]); import app.ui as u; "
+            "w = u.MainWindow(); print('plaque_stats.plaque_stats' in sys.modules, 'scipy.stats' in sys.modules)" % ROOT)
+    out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip().splitlines()[-1] == "False False"
