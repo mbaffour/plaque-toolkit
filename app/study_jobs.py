@@ -78,7 +78,8 @@ class _ThreadPlt:
             return self._real.subplots(nrows, ncols, **kw)
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         from matplotlib.figure import Figure
-        fig = Figure(figsize=kw.pop("figsize", None))
+        # the engine may ask for its own Figure subclass (L12 SP-6: one that remembers its saved size)
+        fig = kw.pop("FigureClass", Figure)(figsize=kw.pop("figsize", None))
         FigureCanvasAgg(fig)
         return fig, fig.subplots(nrows, ncols, **kw)
 
