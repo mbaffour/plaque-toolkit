@@ -216,6 +216,27 @@ def _write_run_record(out_dir, engine, settings, images, extra):
     return False
 
 
+def output_names(images):
+    """{image path: name of its result folder and files}. The name is the file's stem; only
+    images whose stems collide (a.tif, a.png, A.jpg: compared without case, as macOS and Windows
+    folders are) get the extension added, so none overwrites another (L12 ROB-F5)."""
+    stems = {p: os.path.splitext(os.path.basename(p))[0] for p in images}
+    count = {}
+    for stem in stems.values():
+        count[stem.lower()] = count.get(stem.lower(), 0) + 1
+    names = {p: stem for p, stem in stems.items() if count[stem.lower()] == 1}
+    taken = {n.lower() for n in names.values()}
+    for p, stem in stems.items():
+        if p not in names:
+            base = "%s_%s" % (stem, os.path.splitext(p)[1][1:])
+            name, k = base, 2
+            while name.lower() in taken:
+                name, k = "%s_%d" % (base, k), k + 1
+            names[p] = name
+            taken.add(name.lower())
+    return names
+
+
 def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=False,
                   out_dir=None, progress=None, crops=False, scale=None, key_on_figure=False):
     """Measure every image in ``folder`` and write combined CSVs.
@@ -252,7 +273,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     Returns
     -------
-    dict with keys: summary_df, all_df, out_dir, n_images, errors, plaque_size (the plaque size
+    dict with keys: summary_df, all_df, out_dir, n_images, errors, output_names, plaque_size (the plaque size
     that ran; None for Precise).
     """
     # Imported here (not at module top) so importing this module stays cheap and
@@ -302,6 +323,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     images = find_images(folder)
     N = len(images)
+    names = output_names(images)
 
     plate_rows = []     # one dict per image -> per_plate.csv
     all_frames = []     # list of per-image plaque DataFrames -> all_plaques.csv
@@ -329,7 +351,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
             os.replace(old, os.path.join(out_dir, "stale_run_metadata.json"))
 
     for i, path in enumerate(images, start=1):
-        name = os.path.splitext(os.path.basename(path))[0]
+        name = names[path]
         perimg = os.path.join(out_dir, name)
         try:
             # ---- detect -------------------------------------------------- #
@@ -360,7 +382,12 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
             # the data-green-<name>.csv mirroring the single-image GUI output.
             # CT-R2 N8 (the standing figure rule): every overlay ships its legend key + text,
             # one per overlay because the outline classes present differ from plate to plate
-            plaque_gui.save_results(plaques, orig_bgr, path, perimg, ppm,
+            # save_results names its files after the path's stem; it reads nothing from it
+            # here (write_provenance=False), so a clashing image is passed under its own name
+            save_as = path
+            if name != os.path.splitext(os.path.basename(path))[0]:
+                save_as = os.path.join(folder, name + os.path.splitext(path)[1])
+            plaque_gui.save_results(plaques, orig_bgr, save_as, perimg, ppm,
                                     lawn_gray, plate=plate, published=(mode == "published"),
                                     write_provenance=False,   # the batch writes its own below
                                     key=bool(key_on_figure), write_key=True,
@@ -492,12 +519,14 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
     _write_csv_atomic(summary_df, os.path.join(out_dir, "per_plate.csv"))
     _write_csv_atomic(all_df, os.path.join(out_dir, "all_plaques.csv"))
 
+    by_file = {os.path.basename(p): n for p, n in names.items()}
     # Provenance sibling: which engine, settings and toolkit version made these
     # CSVs (PT-9). Purely additive -- no measurement column changes. Written LAST: its
     # ``complete`` field is the marker that the files above are this run's (L12 ROB-F9).
     _write_run_record(
         out_dir, engine_label, settings,
-        [dict({"file": r.get("image"), "n_plaques": r.get("n_plaques"),
+        [dict({"file": r.get("image"), "output_name": by_file.get(r.get("image")),
+               "n_plaques": r.get("n_plaques"),
                "mm_per_px": r.get("mm_per_px"), "axis_ratio": r.get("axis_ratio"),
                "tilt_flag": r.get("tilt_flag"), "error": r.get("error")},
               **det_info.get(r.get("image"), {}))
@@ -513,6 +542,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         "all_df": all_df,
         "out_dir": out_dir,
         "n_images": N,
+        "output_names": by_file,        # image file name -> its result folder / file name
         "errors": errors,
         "plaque_size": scale_used,      # what ran (None for Precise): the tab's no-plaque hint
     }

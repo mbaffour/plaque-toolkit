@@ -132,3 +132,21 @@ def test_f9_status_of_a_folder_without_a_marker_is_unknown(tmp_path):
     assert batch_measure.run_status(str(tmp_path)) is None
     (tmp_path / "run_metadata.json").write_text('{"tool": "app/batch_measure.py"}')
     assert batch_measure.run_status(str(tmp_path)) is None
+
+
+# =========================================================================== ROB-F5: same stem
+def test_f5_same_stem_images_get_their_own_folders_and_files(tmp_path):
+    folder, out = _folder(tmp_path, "a.tif", "a.png", "A.jpg", "a_png.tif", "b.tif"), str(tmp_path / "o")
+    res = batch_measure.batch_measure(folder, out_dir=out)
+    names = res["output_names"]
+    assert names["b.tif"] == "b" and names["a_png.tif"] == "a_png"       # no clash: unchanged
+    assert names["a.tif"] == "a_tif" and names["A.jpg"] == "A_jpg"
+    assert names["a.png"] == "a_png_2"                                   # a_png is taken
+    for n in names.values():
+        for f in ("data-green-%s.csv" % n, "out_%s_legend_text.txt" % n):
+            assert os.path.isfile(os.path.join(out, n, f)), f
+    assert len({v.lower() for v in names.values()}) == 5
+    meta = json.load(open(os.path.join(out, "run_metadata.json")))
+    assert {m["file"]: m["output_name"] for m in meta["images"]} == names
+    import summarize_plates                                              # one row per image
+    assert len(summarize_plates._find_csvs(out, recursive=True)) == 5
