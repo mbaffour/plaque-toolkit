@@ -38,7 +38,10 @@ Homepage = "https://github.com/mbaffour/plaque-toolkit"
 # Everything the two CLIs import at run time. `provenance` was missing, so a pip-installed
 # plaque_size_tool silently wrote no run_metadata.json (AUDIT-2026-10.md, PT-39).
 py-modules = ["plaque_size_tool", "plaque_turbidity", "_version", "provenance", "scalebar",
-              "summarize_plates", "plate_crop", "plaque_gui", "plaque_qc", "plaque_scales"]
+              "summarize_plates", "plate_crop", "plaque_gui", "plaque_qc", "plaque_scales",
+              # L12 DOC-D2: the one module of plaque_stats/ the figures need (not the whole folder,
+              # which needs SciPy and shiny).
+              "plaque_stats.legend_key"]
 
 [tool.setuptools.dynamic]
 version = { attr = "_version.__version__" }

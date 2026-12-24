@@ -29,6 +29,7 @@ setup(name='plaque-toolkit',
                       'excel': ['openpyxl>=3.0'],
                       'test': ['pytest>=7']},
       py_modules=['plaque_size_tool', 'plaque_turbidity', '_version', 'provenance', 'scalebar',
-                  'summarize_plates', 'plate_crop', 'plaque_gui'],
+                  'summarize_plates', 'plate_crop', 'plaque_gui', 'plaque_qc', 'plaque_scales',
+                  'plaque_stats.legend_key'],
       zip_safe=False,
       keywords='bacteriophage phage virus viral plaque size turbidity')
