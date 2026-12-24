@@ -12,6 +12,24 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+@pytest.fixture(autouse=True)
+def _legend_key_as_package():
+    """As in test_l12_ui3.py: other test files put plaque_stats/ itself on sys.path, which hides
+    the package the key module is imported from. Undone for these tests."""
+    def ours(k):
+        return k == "plaque_stats" or k.startswith("plaque_stats.") or k == "legend_key"
+    path, mods = list(sys.path), {k: v for k, v in sys.modules.items() if ours(k)}
+    for k in mods:
+        del sys.modules[k]
+    sys.path[:] = [ROOT] + [p for p in sys.path if os.path.abspath(p) not in (
+        ROOT, os.path.join(ROOT, "plaque_stats"), os.path.join(ROOT, "plaque_stats", "agreement"))]
+    yield
+    for k in [k for k in sys.modules if ours(k)]:
+        del sys.modules[k]
+    sys.modules.update(mods)
+    sys.path[:] = path
+
+
 def read(rel):
     with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
         return fh.read()

@@ -19,8 +19,7 @@ desktop app. Runs in any browser, including Chromebooks.
 is **Published**, in the desktop app and on the command line.
 
 - **Size metric:** area-equivalent diameter, `d = 2·√(A/π)` (mm). The toolkit's comparison with manual
-  Fiji tracing (100 plaques, ICC 0.974) does not record which engine was used, so it is not a
-  validation of Precise.
+  Fiji tracing (100 plaques, ICC 0.974) does not record which engine was used.
 - **Note:** CPU inference — ~20–60 s per plate, and the Space sleeps when idle (first run ~1 min).
 - **Source & licence:** <https://github.com/mbaffour/plaque-toolkit> · AGPL-3.0 (weights CC-BY-NC-SA,
   non-commercial research). PlaqSeg detector: Carbon16/PlaqSegDesktop.

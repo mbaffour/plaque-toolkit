@@ -37,8 +37,8 @@ Some runs that used to report success now report failure. The full table is in t
   overwrite each other's results. They are now written as `a_tif` and `a_png`.
 - Each command-line overlay and the Fiji bundle's map have a legend key and legend text beside them.
 - `measure_samples.py` writes `<picture>_legend_key.*` and `<picture>_legend_text.txt` beside each of
-  its pictures, and `plot_sensitive_violin.py` beside its figure. Their CSVs and pictures are unchanged
-  unless you pass `--key-on-figure`.
+  its pictures, and `plot_sensitive_violin.py` beside its figure. The pictures are unchanged unless you
+  pass `--key-on-figure`; in the CSVs only the marked names in `SUMMARY.csv` differ (below).
 - Batch renames the previous combined tables to `stale_*` until a run completes. When a plate is
   measured again, its earlier per-image files are renamed `stale_<file>` first and removed once the new
   ones are written.

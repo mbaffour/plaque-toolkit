@@ -280,7 +280,7 @@ mode is <b>Published</b>, in the desktop app and on the command line.</p>
 <ul>
 <li><b>Diameters are area-equivalent</b> (the diameter of a circle with the same area). The toolkit's
    comparison with manual Fiji tracing (100 plaques, ICC 0.974; see the repo's <code>validation/</code>)
-   does not record which engine was used, so it is not a validation of Precise.</li>
+   does not record which engine was used.</li>
 <li>Precise is <b>conservative on very dense plates</b> (it under-counts rather than guessing). For
    crowded plates, the desktop app adds manual add/erase tools.</li>
 <li>Nothing is kept: your photo and results are held in temporary folders only while this page is

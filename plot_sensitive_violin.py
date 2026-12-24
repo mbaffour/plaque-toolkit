@@ -13,7 +13,10 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from plaque_stats import legend_key
+try:                                    # as make_figure.py: a standalone copy of this script
+    from plaque_stats import legend_key  # still draws the figure, only the key is skipped
+except Exception:                       # noqa: BLE001
+    legend_key = None
 
 # WT first (reference), then the variants. The author's strains; override with --order (PT-22).
 ORDER = ["WT", "2-4", "DTR", "G12E", "I70T", "T65I", "T71A"]
@@ -111,15 +114,19 @@ def main():
     ax.text(0.5, 1.06, note, transform=ax.transAxes, ha="center", va="bottom", fontsize=8, color="#a06010")
     fig.subplots_adjust(bottom=0.20, top=0.86)
     outp = os.path.join(root, "%s_diameter_violin.png" % a.mode)
-    key = legend_key.attach(fig, figure_key(labels))
-    if a.key_on_figure:
+    key = legend_key.attach(fig, figure_key(labels)) if legend_key else None
+    if legend_key is None:
+        print("NOTE: the legend key helper (plaque_stats/legend_key.py) was not found, so the "
+              "figure is saved without a key.")
+    if a.key_on_figure and key:
         legend_key.embed(ax, key)
         fig.savefig(outp, dpi=160, bbox_inches="tight")     # the key sits outside the axes
     else:
         fig.savefig(outp, dpi=160)
     print("SAVED", outp)
-    for path in legend_key.write_key_files(key, os.path.splitext(outp)[0], ("png",), dpi=160):
-        print("SAVED", path)
+    if key:
+        for path in legend_key.write_key_files(key, os.path.splitext(outp)[0], ("png",), dpi=160):
+            print("SAVED", path)
     for lab, n, npl, med in zip(labels, ns, n_plates, medians):
         print("  %-6s n=%-5d plates=%d  median=%.3f mm" % (lab, n, npl, med))
 

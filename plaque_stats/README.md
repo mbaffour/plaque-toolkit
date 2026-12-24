@@ -74,7 +74,8 @@ A ready‑to‑copy **`TEMPLATE.csv`** and two worked **`example_data_*.csv`** f
 
 ## 2. What you get
 
-For each run (both tools produce the same things):
+For each run of `plaque_stats.py` (the R app gives the same numbers and offers the figure, the legend
+key and the CSV tables as downloads; it writes no report or `run_config` file):
 
 - **A violin plot in the _Violin SuperPlot_ style** (Lord *et al.* 2020, *J Cell Biol*; Kenny &
   Schoen 2021, *Mol Biol Cell*) — the convention used in current top‑journal papers: a soft,
