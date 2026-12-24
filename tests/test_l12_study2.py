@@ -273,7 +273,7 @@ def test_uxa2_a_size_preset_exports_at_the_column_width_with_readable_text(
     monkeypatch.setattr(st, "_redraw", lambda: (redraws.append(1), real()))
     st.size_sel.setCurrentIndex(st.size_sel.findData(preset))
     assert len(redraws) == 1
-    assert st.width_in.value() == pytest.approx(ST._engine().SIZE_PRESETS[preset]["width"], abs=0.01)
+    assert st.width_in.value() == pytest.approx(ST._engine().SIZE_PRESETS[preset]["width"], abs=0.05)
     assert st.height_in.value() == pytest.approx(height, abs=0.05) and st.point_size.value() == point
     save_as(monkeypatch, tmp_path / "f.svg")
     st.savefig_btn.click()

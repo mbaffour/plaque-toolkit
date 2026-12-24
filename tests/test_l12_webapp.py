@@ -322,10 +322,11 @@ def test_the_dish_is_drawn_and_keyed_exactly_when_found(web, tmp_path, monkeypat
     assert web.DISH_NAME not in web._key_text(key)
 
 
-def test_the_dish_is_drawn_as_the_desktop_canvas_draws_it(web):
+def test_the_dish_is_dashed_as_on_the_desktop_canvas(web):
+    # L12 V-web-4: same line type as the canvas; the colour is no longer the canvas's orange
     with open(os.path.join(ROOT, "app", "plaque_canvas.py"), encoding="utf-8") as fh:
         body = fh.read().split("def _draw_plate(self):", 1)[1].split("def _dish_tag", 1)[0]
-    assert "QPen(QColor(%d, %d, %d), 1.4, Qt.DashLine)" % web.DISH_RGB in body
+    assert "Qt.DashLine" in body
     assert web.DISH_STYLE == "dashed"
 
 

@@ -83,9 +83,10 @@ def _read_bgr(path):
     return bgr
 
 
-# The dish circle as the desktop Measure canvas draws it (app/plaque_canvas.py _draw_plate:
-# QColor(255, 165, 0), dashed). A test reads that line, so the two cannot drift apart.
-DISH_RGB, DISH_STYLE = (255, 165, 0), "dashed"
+# L12 V-web-4 (legend-key rule): the dish circle, dashed as on the desktop Measure canvas, in a
+# colour NO plaque class has. The canvas's orange (255, 165, 0) could not be told from "classic
+# detector only" (255, 170, 0) in the key. Red reads on dark and on pale lawns.
+DISH_RGB, DISH_STYLE = (228, 26, 28), "dashed"
 DISH_NAME = "dish outline used for the mm scale"
 
 
@@ -286,6 +287,10 @@ validated code as the desktop app (PST detector + PlaqSeg YOLO + a ResNet precis
 </div>
 """
 
+# L12 V-web-6: the page title does not wrap by default, so on a 390 px phone it was cut off and
+# the whole page scrolled sideways
+TITLE_CSS = ".bslib-page-title{white-space:normal;min-width:0;overflow-wrap:anywhere}"
+
 app_ui = ui.page_sidebar(
     ui.sidebar(
         ui.input_file("image", "Plate photo", accept=["image/*", ".tif", ".tiff", ".jpg", ".jpeg", ".png", ".bmp"]),
@@ -295,6 +300,7 @@ app_ui = ui.page_sidebar(
         ui.output_ui("status"),
         width=320,
     ),
+    ui.head_content(ui.tags.style(TITLE_CSS)),
     ui.p(INTRO),
     ui.navset_tab(
         ui.nav_panel("Result",

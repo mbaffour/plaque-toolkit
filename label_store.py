@@ -4,7 +4,8 @@ Files a label set (from the desktop app's "Ground-truth labels" export, from a F
 Results.csv, or from any labels_*.json) into a growing training-data store, with enriched
 metadata, so labels accumulate into a dataset ready for retraining the classifier.
 
-Stdlib-only (json/csv/hashlib/shutil) so it is dependency-light and PyInstaller bundles it
+Importing it loads only the stdlib; reading or writing a CSV cell that needs the formula mark
+also imports summarize_plates (and so pandas) for the one helper. PyInstaller bundles it
 automatically (it is a plain top-level import from app/plaque_canvas.py).
 
 Store layout (default: <repo>/training_data/ from source, else ~/Plaque Toolkit Training Data;
@@ -55,6 +56,12 @@ def output_parent(label_json_path):
     return os.path.dirname(folder) if (name == "out" or name.startswith("out_")) else None
 
 
+def is_network_path(path):
+    """A UNC path in any spelling Windows accepts: two slashes of either kind to begin with
+    (//server/share, \\\\server\\share, \\/server/share, /\\server/share). L12 V-security-5."""
+    return str(path).replace("\\", "/").startswith("//")
+
+
 def find_image(label_json_path, meta, search_dir=None):
     """(photo path or None, refused name or None) for a label file.
 
@@ -82,10 +89,34 @@ def find_image(label_json_path, meta, search_dir=None):
                 if os.path.isfile(cand) and os.path.dirname(os.path.realpath(cand)) in allowed:
                     return cand, None
     # a network path (UNC) is not even looked at: on Windows that alone contacts the server
-    if (os.path.isabs(recorded) and not recorded.startswith(("//", "\\\\"))
-            and os.path.isfile(recorded)):
+    if os.path.isabs(recorded) and not is_network_path(recorded) and os.path.isfile(recorded):
         return None, file_name(recorded)
     return None, None
+
+
+# L12 V-security-3: names in CSV files. A cell a spreadsheet would run as a formula is written with
+# a leading apostrophe, by the helper summary.csv and Batch's tables use (summarize_plates; it is
+# imported when first needed, so that this module stays stdlib-only to import), and the readers
+# take that one apostrophe off again. A name that itself starts with apostrophes before such a
+# character gets one more, so it comes back unchanged too.
+def _would_be_read_as_marked(v):
+    from summarize_plates import FORMULA_STARTS
+    return isinstance(v, str) and v.lstrip("'").startswith(FORMULA_STARTS)
+
+
+def csv_cell(v):
+    """`v` as it is written into a CSV file; numbers and ordinary text are unchanged."""
+    if not _would_be_read_as_marked(v):
+        return v
+    from summarize_plates import _safe_cell
+    return "'" + v if v.startswith("'") else _safe_cell(v)
+
+
+def csv_name(v):
+    """A cell read from a CSV file, without the apostrophe csv_cell put in front."""
+    if not (isinstance(v, str) and v.startswith("'")):    # ordinary cells: nothing to import
+        return v
+    return v[1:] if _would_be_read_as_marked(v) else v
 
 
 class LabelStoreError(ValueError):
@@ -96,7 +127,7 @@ def _read_catalog(cat):
     """(header, rows) of catalog.csv; rows are dicts. L12 ROB-F17."""
     try:
         with open(cat, newline="", encoding="utf-8-sig") as f:
-            lines = [r for r in csv.reader(f) if r]
+            lines = [[csv_name(v) for v in r] for r in csv.reader(f) if r]
     except (UnicodeDecodeError, csv.Error):
         lines = None
     if lines is None or (lines and "label_id" not in lines[0]):
@@ -121,9 +152,9 @@ def _append_to_catalog(cat, row):
     tmp = cat + ".tmp"
     with open(tmp, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(cols)
+        w.writerow([csv_cell(c) for c in cols])                     # L12 V-security-3
         for r in rows + [row]:
-            w.writerow([r.get(c, "") for c in cols] + r.get(None, []))
+            w.writerow([csv_cell(v) for v in [r.get(c, "") for c in cols] + r.get(None, [])])
     os.replace(tmp, cat)
 
 
@@ -222,10 +253,10 @@ def file_into_store(meta, plaques, image_path=None, *, source="app", engine=None
     if plaques:                                                          # flat CSV of the records
         cols = list(plaques[0].keys())
         with open(os.path.join(labels_dir, label_id + ".csv"), "w", newline="", encoding="utf-8") as f:
-            w = csv.DictWriter(f, fieldnames=cols)
-            w.writeheader()
+            w = csv.writer(f)
+            w.writerow([csv_cell(k) for k in cols])                  # L12 V-security-3
             for p in plaques:
-                w.writerow({k: p.get(k) for k in cols})
+                w.writerow([csv_cell(p.get(k)) for k in cols])
 
     # "small" = the detector's small-scale pass (CT-R1 detection D1), not a hand edit
     n_manual = sum(1 for p in plaques if str(p.get("source", "auto")) not in ("auto", "small", "split", "standard-relaxed"))

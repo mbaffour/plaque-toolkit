@@ -38,7 +38,9 @@ from PySide6.QtWidgets import (
 )
 
 from app import study_jobs, style
+from app.messages import plain
 from app.widgets import PandasTableModel
+from label_store import csv_cell, csv_name
 
 
 def _stats_available():
@@ -383,9 +385,10 @@ def _read_text_table(path):
                          quoting=csv.QUOTE_MINIMAL, skip_blank_lines=True)
     except Exception as e:                                        # noqa: BLE001
         raise ValueError("could not read %s as a table: %s" % (name, e))
-    df.columns = [str(c).strip() for c in df.columns]
+    df.columns = [csv_name(str(c).strip()) for c in df.columns]
     for c in df.columns:
-        df[c] = df[c].astype(str).str.strip()
+        # L12 V-security-3: the apostrophe _write_csv / Batch put before a formula-like name
+        df[c] = df[c].astype(str).str.strip().map(csv_name)
     # one physical line per row unless a quoted cell spans lines; then fall back to row numbers
     df.attrs["line_numbers"] = line_no[1:] if len(line_no) - 1 == len(df) else None
     return df
@@ -401,7 +404,12 @@ def _write_csv(df, path):
     """Write a table the tab will read back, quoting a FIRST cell that starts with '#'
     (CT-R2 F2): '"#3 phage",…' starts with a quote, so no reader -- this tab, the statistics
     engine or the R app, before or after their own comment rule changed -- takes the row for a
-    comment line."""
+    comment line. A text cell a spreadsheet would run as a formula gets a leading apostrophe
+    (L12 V-security-3, label_store.csv_cell; _read_text_table takes it off again)."""
+    df = df.copy()
+    for c in df.columns:
+        if not pd.api.types.is_numeric_dtype(df[c].dtype):
+            df[c] = df[c].astype(object).map(csv_cell)
     text = df.to_csv(index=False)
     out, inq = [], False
     for ln in text.splitlines(keepends=True):
@@ -505,7 +513,12 @@ NO_PLATE_TEXT = ("this file has no plate (replicate) column: each sample was loa
 
 
 class _MsgLabel(QLabel):
-    """A message line that takes no room while it is empty."""
+    """A message line that takes no room while it is empty. Always PLAIN text: its messages
+    carry file and sample names, which Qt would render as HTML (L12 V-security-6)."""
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.setTextFormat(Qt.PlainText)
+
     def setText(self, text):
         super().setText(text)
         self.setVisible(bool(text))
@@ -597,7 +610,7 @@ class _AssignDialog(QDialog):
             self.table.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeToContents)
         for i, p in enumerate(parsed):
             f = QTableWidgetItem(p["stem"]); f.setFlags(Qt.ItemIsEnabled)
-            f.setToolTip(p.get("path", p["stem"]))
+            f.setToolTip(plain(p.get("path", p["stem"])))
             self.table.setItem(i, 0, f)
             n = QTableWidgetItem(str(p["n"])); n.setFlags(Qt.ItemIsEnabled); n.setTextAlignment(Qt.AlignCenter)
             self.table.setItem(i, 1, n)
@@ -611,8 +624,8 @@ class _AssignDialog(QDialog):
             self.table.setCellWidget(i, 2, cb)
             self.table.setItem(i, 3, QTableWidgetItem(p.get("subgroup", "")))
             rep = QTableWidgetItem(p.get("replicate") or "")
-            rep.setToolTip("File: %s — leave blank for plate1, plate2, … (the file name is kept as the "
-                           "plate's source)." % p["stem"])
+            rep.setToolTip(plain("File: %s — leave blank for plate1, plate2, … (the file name is kept "
+                                 "as the plate's source)." % p["stem"]))
             self.table.setItem(i, 4, rep)
         lay.addWidget(self.table)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -758,6 +771,7 @@ class StudyTab(QWidget):
         v.addWidget(self._build_empty_panel())
 
         self.count_lbl = QLabel("No samples yet — click “New sample”, then add its plates.")
+        self.count_lbl.setTextFormat(Qt.PlainText)          # plate names (L12 V-security-6)
         self.count_lbl.setObjectName("Placeholder")
         self.clear_btn = QPushButton("Clear all"); self._bind(self.clear_btn, self._clear_all)
         self.save_study_btn = QPushButton("Save study…"); self._bind(self.save_study_btn, self._save_study)
@@ -891,6 +905,7 @@ class StudyTab(QWidget):
                                           ("p", "OMNIBUS p"), ("effect", "EFFECT")]):
             cap = QLabel(lab); cap.setObjectName("SummaryHeading")
             val = QLabel("—"); val.setStyleSheet("font-size:17px;font-weight:700;")
+            val.setTextFormat(Qt.PlainText)                  # "vs <sample>" (L12 V-security-6)
             grid.addWidget(cap, 0, col); grid.addWidget(val, 1, col)
             self._chips[key] = val
         # L12 UXA-14: the engine's note on unequal spread stands with the numbers it qualifies
@@ -969,6 +984,7 @@ class StudyTab(QWidget):
         outer.addWidget(self.fig_holder, 1)
         # CT-R1 F12: what the marks are, under the figure (the same sentence ends the text starter)
         self.fig_caption = QLabel(""); self.fig_caption.setWordWrap(True)
+        self.fig_caption.setTextFormat(Qt.PlainText)        # sample names (L12 V-security-6)
         self.fig_caption.setObjectName("Placeholder")
         self.fig_caption.setTextInteractionFlags(Qt.TextSelectableByMouse)
         outer.addWidget(self.fig_caption)
@@ -1029,7 +1045,8 @@ class StudyTab(QWidget):
         self.alpha = QDoubleSpinBox(); self.alpha.setRange(0.05, 1.0); self.alpha.setValue(0.55); self.alpha.setSingleStep(0.05); self.alpha.setDecimals(2)
         self.alpha.setToolTip("Violin opacity: higher = more solid (0.55 is the default look).")
         # L12 UXA-2: down to a journal's single column (the preset is 83 mm = 3.27 in); the engine has no minimum
-        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.2, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web; self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)
+        self.width_in = QDoubleSpinBox(); self.width_in.setRange(3.2, 16); self.width_in.setValue(8.0)  # CT-R3: the engine's default 8 x 5.2 in, as the CLI / web
+        self.width_in.setSingleStep(0.2); self.width_in.setDecimals(1)      # as the height box (L12)
         self.height_in = QDoubleSpinBox(); self.height_in.setRange(3, 12); self.height_in.setValue(5.2); self.height_in.setSingleStep(0.2); self.height_in.setDecimals(1)
         self.size_sel = QComboBox()
         # L12 analyze3: the NUMBERS are the engine's (ps.SIZE_PRESETS, read when a preset is used).
@@ -1149,6 +1166,7 @@ class StudyTab(QWidget):
     def _build_comparisons_tab(self):
         w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(4, 6, 4, 4); v.setSpacing(4)
         self.cmp_cap = self._heading("Pairwise comparisons")
+        self.cmp_cap.setTextFormat(Qt.PlainText)            # "vs <sample>" (L12 V-security-6)
         v.addWidget(self.cmp_cap)
         self.tbl_cmp = self._table_view(); v.addWidget(self.tbl_cmp, 1)
         return w
@@ -1214,7 +1232,7 @@ class StudyTab(QWidget):
         if p is None:
             return
         text, ok = QInputDialog.getText(self, "Rename plate",
-                                        "Plate id (unique within sample '%s'):" % p["group"],
+                                        plain("Plate id (unique within sample '%s'):" % p["group"]),
                                         QLineEdit.Normal, p["replicate"])
         if not ok:
             return
@@ -1260,7 +1278,7 @@ class StudyTab(QWidget):
         else:
             text = "%s has no plaque rows. Add it as a plate with ZERO plaques?" % name
             title = "No plaques in the file"
-        return QMessageBox.question(self, title, text, QMessageBox.Yes | QMessageBox.No,
+        return QMessageBox.question(self, title, plain(text), QMessageBox.Yes | QMessageBox.No,
                                     QMessageBox.No) == QMessageBox.Yes
 
     def _add_current(self):
@@ -1297,9 +1315,9 @@ class StudyTab(QWidget):
         if twin is not None:
             q = QMessageBox.question(
                 self, "Plate already added",
-                "This measurement (%d plaques) is already in the study as plate '%s' of sample '%s'.\n\n"
-                "Add it again as another plate? Only do this if it really is a different plate."
-                % (len(diam), twin["replicate"], twin["group"]),
+                plain("This measurement (%d plaques) is already in the study as plate '%s' of sample "
+                      "'%s'.\n\nAdd it again as another plate? Only do this if it really is a "
+                      "different plate." % (len(diam), twin["replicate"], twin["group"])),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if q != QMessageBox.Yes:
                 self._status("Not added: that plate is already in the study.", 5000)
@@ -1433,8 +1451,9 @@ class StudyTab(QWidget):
                             % (name, ", ".join(map(str, df.columns))))
             item, ok = QInputDialog.getItem(
                 self, "Which column is the diameter?",
-                "%s has no column named like 'diameter_mm'.\nWhich column holds the plaque DIAMETER "
-                "in millimetres? (Cancel skips the file.)" % name, [str(c) for c in numeric], 0, False)
+                plain("%s has no column named like 'diameter_mm'.\nWhich column holds the plaque "
+                      "DIAMETER in millimetres? (Cancel skips the file.)" % name),
+                [str(c) for c in numeric], 0, False)
             if not ok or not item:
                 return fail("%s skipped: no diameter-in-mm column chosen." % name)
             dc = item
@@ -1662,7 +1681,7 @@ class StudyTab(QWidget):
                 tip = ["Source: %s" % p["source"]] if p.get("source") else []
                 tip.append(_plate_account(p))                   # CT-R2 F7
                 for c in range(4):
-                    child.setToolTip(c, "\n".join(tip))
+                    child.setToolTip(c, plain("\n".join(tip)))
                 top.addChild(child)
             top.setExpanded(True)
         self.tree.blockSignals(False)
@@ -3018,10 +3037,12 @@ class StudyTab(QWidget):
             return
         if not os.path.splitext(path)[1]:
             path += ".csv"
-        pl["summary"].to_csv(path, index=False)
+        ps = _engine()              # L12 V-security-3: as the statistics engine writes its tables
+        ps.csv_safe(pl["summary"]).to_csv(path, index=False)
         extra = "comparisons" if kind == "grouped" else "pairwise"
         if pl.get(extra) is not None and len(pl[extra]):
-            pl[extra].to_csv(os.path.splitext(path)[0] + "_" + extra + ".csv", index=False)
+            ps.csv_safe(pl[extra]).to_csv(os.path.splitext(path)[0] + "_" + extra + ".csv",
+                                          index=False)
         self._status("Summary (+ %s) saved next to it." % extra, 5000)
 
     def _save_data_wide(self):
