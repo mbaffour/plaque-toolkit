@@ -32,8 +32,28 @@ def _blank(path, value=0, shape=(800, 800)):
     return str(path)
 
 
+@pytest.fixture
+def _engine_package():
+    """plaque_stats as the package the app and the CLI see: other test modules put
+    plaque_stats/ on sys.path and import the flat module under the same name."""
+    saved_path = list(sys.path)
+
+    def ours():
+        return [k for k in sys.modules if k == "plaque_stats" or k.startswith("plaque_stats.")]
+    saved = {k: sys.modules.pop(k) for k in ours()}
+    sys.path[:] = [p for p in sys.path
+                   if os.path.abspath(p) != os.path.join(ROOT, "plaque_stats")]
+    try:
+        yield
+    finally:
+        for k in ours():
+            del sys.modules[k]
+        sys.modules.update(saved)
+        sys.path[:] = saved_path
+
+
 # ------------------------------------------------------------------ ROB-F18 legend key
-def test_f18_overlay_gets_key_and_text(tmp_path):
+def test_f18_overlay_gets_key_and_text(tmp_path, _engine_package):
     r = _cli(["-i", SAMPLE, "-p", "100", "-o", "o"], tmp_path)
     assert r.returncode == 0, r.stderr
     o = tmp_path / "o"
@@ -50,7 +70,7 @@ def test_f18_overlay_gets_key_and_text(tmp_path):
     assert cv2.imread(str(o / "out_sample.tif")).shape == cv2.imread(SAMPLE).shape
 
 
-def test_f18_key_on_figure_is_the_standalone_key(tmp_path):
+def test_f18_key_on_figure_is_the_standalone_key(tmp_path, _engine_package):
     import plaque_gui
     assert _cli(["-i", SAMPLE, "-p", "100", "-o", "plain"], tmp_path).returncode == 0
     r = _cli(["-i", SAMPLE, "-p", "100", "-o", "k", "--key-on-figure"], tmp_path)
