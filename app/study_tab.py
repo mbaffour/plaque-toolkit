@@ -2698,13 +2698,8 @@ class StudyTab(QWidget):
         kind, pl = self._last
         grouped = kind == "grouped"
         n = len(pl["group_order"]) * len(pl["sub_order"]) if grouped else len(pl["order"])
-        if n >= 12:
-            return "%d %s do not fit a single column: use the double column." % (
-                n, "violins" if grouped else "samples")
-        if grouped and n >= 6 and opts.get("show_value"):
-            return ("In a single column the value labels crowd the neighbouring violin: use the double "
-                    "column, or untick 'center value'.")
-        return ""
+        # the rule and the wording are the engine's, shared with the web app (L12 stats3)
+        return _engine().single_column_hint(self.size_sel.currentData(), n, grouped, opts.get("show_value"))
 
     @staticmethod
     def _file_size(fig, opts):

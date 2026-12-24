@@ -3,7 +3,7 @@
 A legend key is a small stand-alone image that lists every plotted sample / group with the
 exact colour, marker, fill and line type it has in the figure, next to its display name, in
 the figure's own font -- plus a plain-text "legend text starter" ready to paste into a figure
-legend, e.g. ``WT (orange, filled violin with dark orange outline); plate1 (blue, filled
+legend, e.g. ``WT (orange, filled rectangles with dark orange outline); plate1 (blue, filled
 circles with black outline)``.
 
 How it stays honest (one source of truth):

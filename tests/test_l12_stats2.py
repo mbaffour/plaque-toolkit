@@ -24,7 +24,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 import app_py as A  # noqa: E402
-import plaque_stats as ps  # noqa: E402
+ps = A.ps        # the engine module the app itself uses (`import plaque_stats` can give the package
+                 # folder instead when a test that ran earlier imported it from the repo root)
 
 EXAMPLE = os.path.join(STATS, "example_data_wide.csv")
 

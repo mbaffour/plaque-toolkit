@@ -27,7 +27,10 @@ def test_n1_true_cyan_changes_no_word_of_a_shipped_palette():
     # true-cyan reference was added (only the dotted outline moved from "bluish green" to "cyan")
     import matplotlib.colors as mc
     import plaque_gui as pg
-    import plaque_stats as ps
+    try:                                   # the package folder or the module, whichever a test
+        from plaque_stats import plaque_stats as ps      # that ran earlier put first on the path
+    except ImportError:
+        import plaque_stats as ps
     cols = {mc.to_hex(c).upper() for pal in ps.PALETTES.values() for c in pal}
     cols |= {"#%02X%02X%02X" % v[1] for v in pg.PLAQUE_CLASSES.values()}
     without = [e for e in lk.COLOUR_NAMES if e != ("cyan", "#00E5E5")]

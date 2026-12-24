@@ -139,7 +139,7 @@ Every figure that colours its samples, plates or phages comes with a **legend ke
 image listing each one with the exact colour, marker and fill it has in the figure, in the
 figure's font, plus a **legend text starter** to paste into your figure legend, e.g.
 
-> WT (gold, filled violin with black outline); 2-4 (sky blue, filled violin with black outline); plate1 (blue, filled circles with black outline).
+> WT (gold, filled rectangles with black outline); 2-4 (sky blue, filled rectangles with black outline); plate1 (blue, filled circles with black outline).
 
 Format: `NAME (colour, marker or line); NAME (...); ...` — plain colour names, *filled*/*open*
 markers, the outline colour when it differs. Edit it freely; it is a starting point.

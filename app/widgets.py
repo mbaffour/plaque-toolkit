@@ -302,6 +302,7 @@ class CopyableTableView(QTableView):
         a_pick = m.addAction("Select all")
         a_pick.triggered.connect(self.selectAll)
         m.exec(self.viewport().mapToGlobal(pos))
+        m.deleteLater()                    # one menu per right-click stayed alive (L12 leak3)
 
 
 class DishSpinBox(QDoubleSpinBox):
