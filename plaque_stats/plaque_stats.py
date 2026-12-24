@@ -865,11 +865,10 @@ def _two_sided_t_power_by_integral(tc, dfree, nc):
 
 def _power_two_sample(d, n, alpha=0.05):
     """Power of a two-sided two-sample t-test with n per group for a standardised difference d
-    (noncentral t). Finite for every d >= 0 and n >= 2 on every supported SciPy: SciPy's nct is
-    used when it returns finite tail probabilities (so the numbers are those of every earlier
-    release), and the definition of the noncentral t is integrated directly when it does not
-    (SciPy 1.17 returns NaN for some large noncentralities). A ValueError for d < 0, a
-    non-finite d or n < 2 -- those are caller errors, never hidden."""
+    (noncentral t), by integrating the definition of the noncentral t. Finite for every d >= 0
+    and n >= 2 on every supported SciPy. SciPy's nct is not used (L12 SCI-S2): some versions
+    return NaN, and a finite but wrong value cannot be told apart from a right one. A ValueError
+    for d < 0, a non-finite d or n < 2 -- those are caller errors, never hidden."""
     d = float(d)
     if not (math.isfinite(d) and d >= 0):
         raise ValueError("standardised difference must be finite and >= 0 (got %r)" % (d,))
@@ -878,13 +877,6 @@ def _power_two_sample(d, n, alpha=0.05):
     dfree = 2 * int(n) - 2
     nc = d * math.sqrt(n / 2.0)
     tc = float(st.t.ppf(1 - alpha / 2.0, dfree))
-    import warnings
-    with warnings.catch_warnings(), np.errstate(all="ignore"):
-        warnings.simplefilter("ignore")
-        up = float(st.nct.sf(tc, dfree, nc))
-        low = float(st.nct.cdf(-tc, dfree, nc))
-    if all(math.isfinite(x) and 0.0 <= x <= 1.0 for x in (up, low)):
-        return float(up + low)
     p = _two_sided_t_power_by_integral(tc, dfree, nc)
     if not math.isfinite(p):
         raise ValueError("power could not be computed (d = %r, n = %r)" % (d, n))
@@ -893,16 +885,23 @@ def _power_two_sample(d, n, alpha=0.05):
 
 def plates_needed(d, power=0.80, alpha=0.05, n_max=1000):
     """Smallest n per group that detects a standardised difference d with the given power
-    (None when it would take more than n_max). Power rises with n, so this is the first n of
-    the scan whose power reaches the target; every power value is finite (_power_two_sample)."""
+    (None when it would take more than n_max). Power rises with n, so the first n that reaches
+    the target is found by bisection (L12 SCI-S2: a scan of up to 999 integrals was slow);
+    every power value is finite (_power_two_sample)."""
     if not (d == d) or d <= 0:
         return None
     if math.isinf(d):
         return 2
-    for n in range(2, n_max + 1):
-        if _power_two_sample(d, n, alpha) >= power:
-            return n
-    return None
+    if _power_two_sample(d, n_max, alpha) < power:
+        return None
+    lo, hi = 1, n_max                       # power(hi) reaches the target, lo does not (1: no test)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if _power_two_sample(d, mid, alpha) >= power:
+            hi = mid
+        else:
+            lo = mid
+    return hi
 
 
 def detectable_effect(n, power=0.80, alpha=0.05):
