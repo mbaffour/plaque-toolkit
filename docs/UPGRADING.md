@@ -39,7 +39,8 @@ Some runs that used to report success now report failure. The full table is in t
 - Batch renames the previous combined tables to `stale_*` until a run completes, and
   `run_metadata.json` has `complete`, `cancelled` and `skipped_files`.
 - A sample or plate name starting with `=`, `+`, `-` or `@` is written with a leading apostrophe in the
-  statistics CSVs, `summary.csv` and the compiled Excel workbook.
+  statistics CSVs, `summary.csv` and `SUMMARY.csv` (`measure_samples.py`). In the compiled Excel
+  workbook the cell is stored as text and holds the name as typed, with no apostrophe.
 - The compiled Excel workbook has new `N_PLATES_SIZED_<mode>` columns after `N_PLATES`, so later
   columns have moved right.
 - Exported label files store the photo's file name, not its full path. Keep each photo with its labels.

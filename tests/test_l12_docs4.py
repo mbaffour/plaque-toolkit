@@ -104,3 +104,49 @@ def test_violin_key_colours_are_the_drawn_ones():
     assert drawn == [("WT", "#4DA3FF", "#1F4E79", 0.75),
                      ("median of the sample", "#10243A", None, 1.0),
                      ("single plaque", "#11335A", "none", 0.18)]
+
+
+# --------------------------------------------------------------------------- V-docs-6 / -8
+def test_agreement_guide_names_the_real_switches():
+    guide = read("plaque_stats/agreement/GUIDE.html")
+    app = read("plaque_stats/agreement/app_py.py")
+    assert "Line / point key" not in guide
+    for label in ("Place key on figure", "Stats box on Panel A"):
+        assert "“%s”" % label in guide and '"%s"' % label in app
+
+
+@pytest.mark.parametrize("rel", ["plaque_stats/README.md", "plaque_stats/GUIDE.html",
+                                 "plaque_stats/agreement/README.md",
+                                 "plaque_stats/agreement/GUIDE.html"])
+def test_report_and_run_config_names_carry_their_suffix(rel):
+    text = read(rel)
+    for bare in ("`report.md`", "**report.md**", "<code>report.md</code>", "`run_config.json`",
+                 "<code>run_config.json</code>"):
+        assert bare not in text
+
+
+def test_the_documented_names_are_the_ones_written(tmp_path):
+    run("plaque_stats/plaque_stats.py", os.path.join(ROOT, "plaque_stats", "example_data_long.csv"),
+        "--value", "diameter_mm", "--formats", "png", "--out", str(tmp_path / "s"))
+    assert {"report_diameter_mm.md", "run_config_diameter_mm.json"} <= set(os.listdir(str(tmp_path / "s")))
+    run("plaque_stats/agreement/agreement.py",
+        os.path.join(ROOT, "plaque_stats", "agreement", "example_agreement.csv"),
+        "--formats", "png", "--out", str(tmp_path / "a"))
+    assert {"agreement_report_diameters.md", "agreement_stats_diameters.csv",
+            "run_config_diameters.json"} <= set(os.listdir(str(tmp_path / "a")))
+
+
+def test_readme_quotes_the_r_apps_no_paper_style_line():
+    assert "for paper_style.json beside the app)." in read("README.md")
+    assert '" beside the app"' in read("plaque_stats/app.R")
+
+
+def test_excel_cell_has_no_apostrophe_and_the_guide_says_so(measured):
+    openpyxl = pytest.importorskip("openpyxl")
+    run("compile_excel.py", "--root", str(measured["off"]))
+    wb = openpyxl.load_workbook(str(measured["off"] / "Plaque_data_compiled.xlsx"))
+    cell = wb.worksheets[0]["A2"]
+    assert cell.value == "+S" and cell.quotePrefix
+    guide = read("docs/USER_GUIDE.md")
+    assert "The apostrophe stays in the file" not in guide
+    assert "with no apostrophe character in it" in guide

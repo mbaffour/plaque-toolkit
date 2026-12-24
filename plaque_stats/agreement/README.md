@@ -15,8 +15,9 @@ used to validate the toolkit itself (ICC 0.97).
 - **Bland–Altman**: mean **bias**, **95% limits of agreement**, RMSE, % bias, MAE.
 - **Proportional‑bias** check: least‑squares slope (1.0 = the disagreement does not grow with size).
 - A two‑panel **figure** (method‑comparison scatter + Bland–Altman) in **PNG / SVG / PDF** (editable
-  vectors), a **stats CSV**, a **report.md** with a paste‑ready sentence + interpretation, and
-  `run_config.json`.
+  vectors), a **stats CSV** (`agreement_stats_<what>.csv`), a report with a paste‑ready sentence +
+  interpretation (`agreement_report_<what>.md`), and `run_config_<what>.json`. `<what>` is what was
+  measured, for example `agreement_report_diameters.md`.
 
 The maths are vendored verbatim from the desktop app's `app/agreement.py`, so numbers match.
 

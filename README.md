@@ -188,8 +188,9 @@ the same strain colours and font.
   under the inputs.
 * **The paper style.** At every start the app looks for `paper_style.json` beside `app.R`
   (or wherever the `CFU_PAPER_STYLE` environment variable points) and applies it; the line
-  under the look inputs says `Paper style: <path>, saved <when>` or `No paper style (looked
-  for <path>)`. An unreadable file says so and changes nothing. The file is git-ignored.
+  under the look inputs says `Paper style: <file name>, saved <when>` or `No paper style (looked
+  for paper_style.json beside the app).` (with `CFU_PAPER_STYLE` set it names that file and
+  says `named by CFU_PAPER_STYLE`). An unreadable file says so and changes nothing. The file is git-ignored.
 
 Only the settings both apps share are taken (an explicit allowlist); everything else in the
 file is ignored:

@@ -98,8 +98,8 @@ you can select and change any colour, label, number or font. (Add `tiff` for a 3
   (`+phage` becomes `'+phage`), so a spreadsheet does not run it as a formula. Numbers are unchanged.
 - **`<figure>_legend_key.<fmt>`, `<figure>_legend_text.txt`** — the legend key and legend text.
 - **Statistics** — an omnibus test + pairwise post‑hoc (see §4), with effect sizes.
-- **`report.md`** — a plain‑language summary **and a paste‑ready Methods/Results sentence**.
-- **`run_config.json`** — every setting + package versions, for reproducibility.
+- **`report_<metric>.md`** — a plain‑language summary **and a paste‑ready Methods/Results sentence**.
+- **`run_config_<metric>.json`** — every setting + package versions, for reproducibility.
 
 *(All output files are suffixed by the metric — e.g. `report_diameter_mm.md`,
 `violin_diameter_mm.png` — so analysing several metrics into one folder never overwrites. Reading
@@ -289,8 +289,8 @@ p‑values are Holm‑adjusted within that group (raw p kept as `p_raw`). Signif
 
 ## 5. Reproducibility & customization
 
-- **Reproducible:** point jitter is seeded (`--seed`); every run writes `run_config.json` with all
-  settings + `numpy`/`pandas`/`scipy` versions. Re‑running the same command reproduces the figure.
+- **Reproducible:** point jitter is seeded (`--seed`); every command‑line run writes
+  `run_config_<metric>.json` with all settings + `numpy`/`pandas`/`scipy` versions. Re‑running the same command reproduces the figure.
 - **Customizable:** palette, group order, labels/title, show/hide points·box·mean·brackets, log axis,
   figure size and dpi, statistical unit and test family — all exposed in both tools.
 - **Editable output:** SVG/PDF keep text as text for final tweaks in a vector editor.

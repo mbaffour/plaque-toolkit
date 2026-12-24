@@ -554,8 +554,10 @@ give `-o`. The desktop app writes to `out` next to the image: **Save results** w
 (`data_<stem>.csv`) and the Batch tab's `all_plaques.csv` — **not** in `data-green-*.csv`.
 
 **Names that start with `=`, `+`, `-` or `@`.** A spreadsheet would run such a cell as a formula, so
-`summary.csv`, the compiled Excel workbook and the statistics CSVs write the name with a leading
-apostrophe (`+phage` becomes `'+phage`). The apostrophe stays in the file. Numbers are not changed.
+`summary.csv`, `SUMMARY.csv` (from `measure_samples.py`) and the statistics CSVs write the name with
+a leading apostrophe (`+phage` becomes `'+phage`); that apostrophe is a character in the CSV file. In the
+compiled Excel workbook (`compile_excel.py`) the cell is stored as text instead: it shows `+phage`,
+with no apostrophe character in it. Numbers are not changed.
 
 A plate with **zero** plaques still writes this CSV, with the header row and no data rows —
 "0 plaques" is a real observation (negative control, empty dilution) and must not disappear from
