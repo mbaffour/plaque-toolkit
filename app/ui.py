@@ -3760,7 +3760,7 @@ class ValidateTab(QWidget):
         """Per-engine + per-plate tables, as <name>_per_engine.csv and <name>_per_plate.csv."""
         if not self._res:
             return None
-        if path is None:
+        if not path:                 # the button's click hands over False, not None (V-docs-2)
             path, _ = QFileDialog.getSaveFileName(self, "Save validation results",
                                                   "validation_results.csv", "CSV (*.csv)")
         if not path:
@@ -4159,7 +4159,7 @@ class AgreementTab(QWidget):
     def _save_csv(self, path=None):
         if not self._last:
             return None
-        if path is None:
+        if not path:                 # the button's click hands over False, not None (V-docs-1)
             path, _ = QFileDialog.getSaveFileName(self, "Save paired data", "app_vs_fiji_pairs.csv",
                                                   "CSV (*.csv)")
         if not path:

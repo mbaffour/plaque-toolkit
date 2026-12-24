@@ -630,3 +630,36 @@ def test_batch_tab_dish_0_still_means_pixels_only(window, qtbot, dialogs, tmp_pa
     assert "failed" not in tab.status.text().lower(), tab.status.text()
     table = pd.read_csv(tmp_path / "in" / "out_batch" / "per_plate.csv")
     assert len(table) == 1 and int(table["n_plaques"].iloc[0]) > 0
+
+
+# =========================================================================== verify-docs (supervisor)
+def test_the_save_buttons_of_fiji_agreement_and_validate_ask_and_save(window, qtbot, dialogs, tmp_path,
+                                                                      monkeypatch):
+    """V-docs-1 / V-docs-2 (since November): a click hands the handler False as `path`; "is None"
+    then skipped the dialog and "not path" returned, so both buttons did nothing."""
+    import pandas as pd
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    asked = []
+
+    def ask(_parent, title, *a, **k):
+        asked.append(title)
+        return str(tmp_path / ("pairs.csv" if "paired" in title else "validation.csv")), "CSV (*.csv)"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(ask))
+
+    ag = window.agreement_tab
+    window.tabs.setCurrentWidget(ag)
+    ag._example()
+    qtbot.waitUntil(lambda: bool(ag._last), timeout=TIMEOUT)
+    QTest.mouseClick(ag.savecsv_btn, Qt.LeftButton)
+    pairs = pd.read_csv(tmp_path / "pairs.csv")
+    assert list(pairs.columns) == ["toolkit", "fiji", "difference"] and len(pairs) == ag._last[0]["n"]
+
+    va = window.validate_tab
+    window.tabs.setCurrentWidget(va)
+    va._res = {"per_mode_df": pd.DataFrame({"mode": ["current"], "f1": [0.9]}),
+               "per_plate_df": pd.DataFrame({"plate": ["P1"], "f1": [0.9]})}
+    va.save_btn.setEnabled(True)
+    QTest.mouseClick(va.save_btn, Qt.LeftButton)
+    assert (tmp_path / "validation_per_engine.csv").exists() and (tmp_path / "validation_per_plate.csv").exists()
+    assert asked == ["Save paired data", "Save validation results"]
