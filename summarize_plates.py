@@ -6,6 +6,8 @@ Usage:
   python summarize_plates.py [-o OUT_FOLDER]          # default folder: out
   python summarize_plates.py -o OUT -i IMAGE_FOLDER   # also list plates that
                                                       # produced no CSV at all
+  python summarize_plates.py -o OUT -r --strict       # for scripts: no table from an
+                                                      # unfinished run or shared names
 
 A plate with **zero** plaques is a real observation (a negative control, a
 dilution that came up empty) and gets a row with `N_PLAQUES = 0` -- dropping it
@@ -181,13 +183,16 @@ def unfinished_runs(out_dir, csvs):
     return [f for f in sorted(folders) if _run_status(f) is False]
 
 
-def summarize(out_dir, images_dir=None, recursive=False, status=None):
+def summarize(out_dir, images_dir=None, recursive=False, status=None, strict=False):
     """Write summary.csv; returns its path, or None when there is nothing to summarise.
-    ``status`` (a dict) receives "no_csv": the input images that produced no CSV."""
+    ``status`` (a dict) receives "no_csv": the input images that produced no CSV.
+    ``strict``: write nothing (and set status["strict"]) when a Batch run did not finish or
+    plates in different folders share a name (L12 V-cli-7)."""
     rows = []
     seen = set()
     found = _find_csvs(out_dir, recursive)
-    for folder in unfinished_runs(out_dir, [csv for _plate, csv in found]):
+    unfinished = unfinished_runs(out_dir, [csv for _plate, csv in found])
+    for folder in unfinished:
         print("NOTE: the last Batch run into %s did not finish (run_metadata.json). Plates may be "
               "missing, or CSVs there may be left over from an earlier run. Run the batch again "
               "to finish it." % folder)
@@ -195,6 +200,14 @@ def summarize(out_dir, images_dir=None, recursive=False, status=None):
     if renamed:
         print("NOTE: %d plates share a name with a plate in another folder. All are in the table, "
               "named by their path under %s: %s" % (len(renamed), out_dir, ", ".join(renamed)))
+    if strict and (unfinished or renamed):
+        why = (["a Batch run did not finish"] if unfinished else []) + (
+            ["plates in different folders share a name"] if renamed else [])
+        print("ERROR: --strict: summary.csv was not written because %s (see the NOTE above)."
+              % " and ".join(why), file=sys.stderr)
+        if status is not None:
+            status["strict"] = True
+        return None
     for plate, csv in found:
         seen.update((plate, _plate_of(csv)))        # -i knows a plate by its file name
         rows.append(_stats_row(plate, pd.read_csv(csv)))
@@ -258,7 +271,11 @@ def summarize(out_dir, images_dir=None, recursive=False, status=None):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Summarise per-plate plaque CSVs into one table")
+    ap = argparse.ArgumentParser(
+        description="Summarise per-plate plaque CSVs into one table",
+        epilog="Exit code: 0 summary.csv written (an unfinished Batch run or plates sharing a "
+               "name are reported in a NOTE); 1 nothing to summarise, a missing folder, or "
+               "input images without a CSV; 2 wrong options; 3 --strict refused to write.")
     ap.add_argument("-o", "--out", default="out",
                     help="folder holding data-green-*.csv (default: out)")
     ap.add_argument("-i", "--images", default=None,
@@ -266,14 +283,17 @@ if __name__ == "__main__":
                          "CSV at all are listed too (CSV_FOUND = False)")
     ap.add_argument("-r", "--recursive", action="store_true",
                     help="also look in sub-folders (the app's Batch tab writes out_batch/<plate>/)")
+    ap.add_argument("--strict", action="store_true",
+                    help="write nothing and exit 3 when a Batch run did not finish or two "
+                         "folders hold a plate of the same name")
     a = ap.parse_args()
     # L12 ROB-F15: a missing folder or a plate without a CSV is a failure, not exit 0
     for flag, folder in (("-o", a.out), ("-i", a.images)):
         if folder is not None and not os.path.isdir(folder):
             sys.exit("ERROR: %s folder not found: %s" % (flag, folder))
     status = {}
-    if summarize(a.out, a.images, a.recursive, status) is None:
-        sys.exit(1)
+    if summarize(a.out, a.images, a.recursive, status, a.strict) is None:
+        sys.exit(3 if status.get("strict") else 1)
     if status.get("no_csv"):
         sys.exit("ERROR: %d input image(s) have no CSV (see above); summary.csv was written "
                  "with them marked CSV_FOUND = False." % len(status["no_csv"]))

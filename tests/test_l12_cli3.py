@@ -162,3 +162,35 @@ def test_vcli6_names_stay_distinct_with_a_csv_above_its_plate_folder(tmp_path):
     assert sorted(_summary(tmp_path)) == [
         ("Plate_1", 3), ("x/Plate_1 (x/Plate_1/data-green-Plate_1.csv)", 2),
         ("x/Plate_1 (x/data-green-Plate_1.csv)", 1)]
+
+
+# --------------------------------------------------------------------------- #
+#  V-cli-7: --strict
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("case", ["unfinished", "collision"])
+def test_vcli7_strict_exits_3_and_leaves_the_summary_alone(case, tmp_path):
+    out = tmp_path / "out"
+    _run_folder(out / "Plate_1", "Plate_1")
+    if case == "collision":
+        _run_folder(out / "again" / "Plate_1", "Plate_1")
+        why = "plates in different folders share a name"
+    else:
+        (out / "run_metadata.json").write_text('{"complete": false}')
+        why = "a Batch run did not finish"
+    (out / "summary.csv").write_text("old\n")
+    r = _cli("summarize_plates.py", "-o", "out", "-r", "--strict", cwd=tmp_path)
+    assert r.returncode == 3
+    assert r.stderr.strip() == ("ERROR: --strict: summary.csv was not written because %s "
+                                "(see the NOTE above)." % why)
+    assert (out / "summary.csv").read_text() == "old\n"
+    r = _cli("summarize_plates.py", "-o", "out", "-r", cwd=tmp_path)      # default: as before
+    assert r.returncode == 0 and "NOTE: " in r.stdout
+    assert (out / "summary.csv").read_text().startswith("PLATE,")
+
+
+def test_vcli7_strict_writes_a_clean_folder_and_help_states_the_codes(tmp_path):
+    _run_folder(tmp_path / "out" / "Plate_1", "Plate_1")
+    r = _cli("summarize_plates.py", "-o", "out", "-r", "--strict", cwd=tmp_path)
+    assert r.returncode == 0 and _summary(tmp_path / "out") == [("Plate_1", 1)]
+    text = " ".join(_cli("summarize_plates.py", "--help", cwd=tmp_path).stdout.split())
+    assert "--strict" in text and "3 --strict refused to write" in text
