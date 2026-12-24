@@ -304,6 +304,9 @@ def icc_na_reason(s):
     try:
         if ag._icc_ms(s["fiji"], s["tool"])[2] <= 0:
             return "the methods differ by a constant only, so there is no residual variance"
+        msr, _msc, mse = ag._icc_ms(s["fiji"], s["tool"])
+        if msr <= 1e-12 * mse:                                # L12 SCI-S3
+            return "every plaque has the same mean of the two methods, so the F interval is undefined"
     except Exception:                                         # noqa: BLE001
         pass
     return "the interval cannot be computed when the methods differ by a very large offset"

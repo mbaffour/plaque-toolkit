@@ -218,7 +218,10 @@ def icc_ci(tool, fiji, n_boot=None, seed=None):
     from scipy import stats as _st
     a = k * icc / (n * (1 - icc))
     b = 1 + k * icc * (n - 1) / (n * (1 - icc))
-    v = (a * msc + b * mse) ** 2 / ((a * msc) ** 2 / (k - 1) + (b * mse) ** 2 / ((n - 1) * (k - 1)))
+    vden = (a * msc) ** 2 / (k - 1) + (b * mse) ** 2 / ((n - 1) * (k - 1))
+    if not vden:       # L12 SCI-S3: e.g. reference = tool reversed (both terms 0): no interval
+        return float("nan"), float("nan")
+    v = (a * msc + b * mse) ** 2 / vden
     fl = _f_upper_quantile(0.025, n - 1, v)
     fu = _f_upper_quantile(0.025, v, n - 1)
     lo = n * (msr - fl * mse) / (fl * (k * msc + (k * n - k - n) * mse) + n * msr)
