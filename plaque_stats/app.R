@@ -271,10 +271,12 @@ summary_fun <- function(center, error) {
 # median it is the median of ALL the sample's plaques, its whisker their IQR (type-7 quantiles, as
 # numpy's percentile). `d` is what is DRAWN (values a log axis cannot show already taken out), so the
 # marks are computed from the values that are on the figure (CT-R3 F3). n_units: plates, or plaques.
-center_table <- function(d, rm = NULL, center = "mean", error = "auto") {
+# L12 V-analysis-1: `unit` is the CHOSEN statistical unit, as center_table() in plaque_stats.py takes
+# it: with "plaque" the bar and whisker describe the plaques the test used, never the plate means.
+center_table <- function(d, rm = NULL, center = "mean", error = "auto", unit = "auto") {
   center <- if (identical(center, "median")) "median" else "mean"
   error <- effective_error(center, error)
-  has_rep <- !is.null(rm) && !all(is.na(d$replicate))
+  has_rep <- !is.null(rm) && !all(is.na(d$replicate)) && !identical(unit, "plaque")
   one <- function(g) {
     v <- d$value[d$group == g]
     if (center == "median") {
@@ -303,12 +305,21 @@ center_table <- function(d, rm = NULL, center = "mean", error = "auto") {
 }
 # what the bar and whisker ARE, in the Python engine's words (figure_sentence())
 err_words <- c(sd = "SD", sem = "SEM", ci95 = "95 % CI", iqr = "IQR (25th to 75th percentile)")
-figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n = TRUE, n_units = NULL) {
+figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n = TRUE, n_units = NULL,
+                            unit = "auto") {
   error <- effective_error(center, error)
   bits <- character(0)
   if (superplot) {
     bits <- c("Violins: all plaques.", if (show_points) "Small points: single plaques.", "Large points: plate means.")
-    if (identical(center, "median")) {
+    if (identical(unit, "plaque")) {
+      # L12 V-analysis-1: the words of figure_sentence() in plaque_stats.py (its CLI option replaced
+      # by this app's menu)
+      bar <- paste(if (identical(center, "median")) "median" else "mean",
+                   "of all plaques (the statistical unit chosen: per plaque)")
+      wh <- if (error %in% names(err_words))
+        paste(err_words[[error]], "of the plaques (plaques on one plate are not independent, so it is too narrow)")
+      else NULL
+    } else if (identical(center, "median")) {
       bar <- "median of all plaques"
       wh <- if (error == "iqr") "IQR of the plaques (25th to 75th percentile)" else NULL
     } else {
@@ -364,10 +375,25 @@ csv_safe <- function(df) {
   if (length(df)) names(df) <- fix(names(df))
   df
 }
-# L12 stats3: the one apostrophe csv_safe() and the desktop app add is taken off again on reading
+# L12 stats3: the one apostrophe csv_safe() and the desktop app add is taken off again on reading.
+# L12 V-analysis-2, as _unmark_names() in plaque_stats.py: a file this toolkit wrote comes back
+# exactly; in a hand-made file "'=a" is the sample =a, EXCEPT when the same column (or the header
+# row) also holds the bare "=a" (this toolkit never writes that): then "'=a" is kept as typed, so
+# two samples are never merged, and the read note says so. attr "kept": the names kept as typed.
 unmark <- function(v) {
   hit <- !is.na(v) & grepl("^'+[=+@\t\r-]", v)
-  v[hit] <- substring(v[hit], 2)
+  if (!any(hit)) return(v)
+  marked <- unique(v[hit])
+  # fewest apostrophes first: "'=a" is settled before "''=a"
+  marked <- marked[order(nchar(marked) - nchar(sub("^'+", "", marked)))]
+  taken <- v[!hit]; read <- marked
+  for (i in seq_along(marked)) {
+    out <- substring(marked[i], 2)
+    if (!out %in% taken) read[i] <- out
+    taken <- c(taken, read[i])
+  }
+  v[hit] <- read[match(v[hit], marked)]
+  attr(v, "kept") <- marked[read == marked]
   v
 }
 stop_data <- function(...) stop(structure(class = c("plaque_data_problem", "error", "condition"),
@@ -433,8 +459,14 @@ read_plaque_table <- function(path, name = basename(path)) {
   if (is.null(df))
     stop_data("'", name, "' could not be read as a table. Save it as CSV (comma delimited) and upload that file.")
   df <- as.data.frame(df, stringsAsFactors = FALSE, check.names = FALSE)
-  names(df) <- unmark(trimws(names(df)))
-  for (j in seq_along(df)) { df[[j]][is.na(df[[j]])] <- ""; df[[j]] <- unmark(trimws(df[[j]])) }
+  nm <- unmark(trimws(names(df))); kept <- attr(nm, "kept"); names(df) <- as.vector(nm)
+  for (j in seq_along(df)) {
+    df[[j]][is.na(df[[j]])] <- ""
+    v <- unmark(trimws(df[[j]])); kept <- c(kept, attr(v, "kept")); df[[j]] <- as.vector(v)
+  }
+  if (length(kept))
+    notes <- c(notes, paste0("kept as typed, with the apostrophe, because the same name without it is ",
+                             "also in the file: ", paste(unique(kept), collapse = ", ")))
   empty_col <- vapply(df, function(x) all(!nzchar(x)), TRUE) & grepl("^\\.\\.\\.[0-9]+$", names(df))
   df <- df[, !empty_col, drop = FALSE]                         # trailing delimiters from Excel
   if (ncol(df)) df <- df[rowSums(as.data.frame(lapply(df, nzchar))) > 0, , drop = FALSE]
@@ -1367,17 +1399,30 @@ key_geometry <- function(e, base_size = 14, max_width = NULL, family = "") {
   # CT-R3 F6: `max_width` (the figure's width, for a key placed below the plot) = as many columns as fit
   measured <- !is.null(max_width)
   lw <- if (measured) label_width_in(rows$label, base_size, family) else 0.105 * nchar(rows$label) * base_size / 14
+  # L12 V-analysis-5: a later section (the plates) never starts in a column it cannot finish: it takes
+  # a column of its own, and what it wraps into holds only that section, below the heading's row
+  size <- table(factor(rows$section, levels = unique(rows$section)))
   assign_cols <- function(ncols) {
     per <- ceiling(n / ncols)
+    if (!measured && length(size) > 1 && n > KEY_ROWS_PER_COL)   # room for a whole section, if 12 rows are
+      per <- max(per, min(KEY_ROWS_PER_COL, max(size)))
     col <- integer(n); pos <- integer(n); cc <- 1L; rr <- 0L
     for (i in seq_len(n)) {
-      # a section header never sits alone at the foot of a column
-      if (rr >= per || (rows$kind[i] == "header" && rr == per - 1L && rr > 0L)) { cc <- cc + 1L; rr <- 0L }
+      later <- rows$section[i] != rows$section[1]
+      new_section <- later && rows$kind[i] == "header" && rr > 0L && rr + size[[rows$section[i]]] > per
+      if (new_section) { cc <- cc + 1L; rr <- 0L }
+      else if (rr >= per) {
+        cc <- cc + 1L
+        rr <- if (later && rows$kind[i] != "header" && per >= 3L) 1L else 0L
+      }
       rr <- rr + 1L; col[i] <- cc; pos[i] <- rr
     }
     list(col = col, pos = pos)
   }
-  widths <- function(col) vapply(seq_len(max(col)), function(j) 0.6 + max(lw[col == j]), 0)
+  # L12 V-analysis-5: a later section's heading has no swatch before it, so "plate" over p1..p8 does not
+  # widen its column (the key stays beside the plot where it did)
+  need <- lw - ifelse(rows$kind == "header" & rows$section != rows$section[1], 0.35, 0)
+  widths <- function(col) vapply(seq_len(max(col)), function(j) 0.6 + max(need[col == j]), 0)
   ncols <- if (measured) n else ceiling(n / KEY_ROWS_PER_COL)
   as_ <- assign_cols(ncols)
   if (measured) {
@@ -2063,25 +2108,26 @@ server <- function(input, output, session) {
     as.data.frame(dd %>% filter(!is.na(replicate)) %>% group_by(group, replicate) %>%
                     summarise(value = mean(value), n_plaques = n(), .groups = "drop"))
   })
+  unit_input <- reactive(input$unit %||% "auto")   # L12 V-analysis-1: the bar follows the chosen unit
   centre_input <- reactive(if (identical(input$center, "median")) "median" else "mean")
   error_used <- reactive(effective_error(centre_input(), input$error %||% "auto"))
   # CT-R3 F5: one bar + whisker per sample, from the values that are drawn (the figure, the brackets'
   # headroom and the value labels all read this)
   cen_tab <- reactive({
     if (!isTRUE(superplot())) return(NULL)
-    center_table(drawn(), drawn_rm(), centre_input(), error_used())
+    center_table(drawn(), drawn_rm(), centre_input(), error_used(), unit_input())
   })
   # the same numbers computed over EVERY value, for the paste-ready sentence (the statistics and the
   # sentence use every value, as the Python engine's report does)
   cen_tab_all <- reactive({
     sp <- isTRUE(superplot())
     if (!sp && !identical(centre_input(), "median")) return(NULL)
-    center_table(dat(), if (sp) stats()$rm else NULL, centre_input(), error_used())
+    center_table(dat(), if (sp) stats()$rm else NULL, centre_input(), error_used(), unit_input())
   })
   figure_sentence_text <- reactive({
     ct <- cen_tab()
     figure_sentence(centre_input(), error_used(), isTRUE(superplot()), !identical(input$show_points, FALSE),
-                    !identical(input$show_n, FALSE), if (is.null(ct)) NULL else ct$n_units)
+                    !identical(input$show_n, FALSE), if (is.null(ct)) NULL else ct$n_units, unit_input())
   })
 
   # CT-R3 F7: the n label of every sample (wording and size picked from the room one sample gets)
@@ -2178,7 +2224,7 @@ server <- function(input, output, session) {
       rm$.shape <- unname(sm$rshape[rm$replicate])
       center <- centre_input(); logy <- isTRUE(input$log_y)
       ct <- cen_tab()
-      if (identical(center, "mean") && !logy) {
+      if (identical(center, "mean") && !logy && !identical(unit_input(), "plaque")) {
         # the mean of the plate means: stat_summary, as it has always been drawn
         fdata <- summary_fun(center, error_used())
         g <- g +
@@ -2192,6 +2238,7 @@ server <- function(input, output, session) {
                        fun = base::mean, geom = "segment", linewidth = 0.7 * lk$msc, color = "#12211d",
                        inherit.aes = FALSE)
       } else {
+        # L12 V-analysis-1: with the unit "per plaque", the bar and whisker of all the plaques; and
         # CT-R3 F5: the median of ALL the sample's plaques with its IQR (as center_table() in
         # plaque_stats.py), and on a log axis the mean of the plate means computed on the VALUES, not
         # on their logarithms; a bar or whisker end <= 0 cannot be drawn (F3)

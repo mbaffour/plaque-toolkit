@@ -138,8 +138,20 @@ FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _safe_cell(v):
-    """A text cell prefixed with ' when a spreadsheet would run it; numbers are untouched."""
-    return "'" + v if isinstance(v, str) and v.startswith(FORMULA_STARTS) else v
+    """A text cell prefixed with ' when a spreadsheet would run it; numbers (also as text) are
+    untouched. L12 V-analysis-2: a name that already is apostrophes plus such a start gets one more,
+    so "+a.tif" and "'+a.tif" stay two names and the readers' "take one mark off" restores both.
+    The same rule as csv_safe() in plaque_stats.py, repeated here: this script is installed without
+    that package."""
+    if not (isinstance(v, str) and v.lstrip("'").startswith(FORMULA_STARTS)):
+        return v
+    if not v.startswith("'"):
+        try:
+            float(v)
+            return v
+        except ValueError:
+            pass
+    return "'" + v
 
 
 def stale_csvs(out_dir):

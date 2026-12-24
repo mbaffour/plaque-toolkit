@@ -1,6 +1,7 @@
 """L12 misc3: the photo web app, the Analyze tab and the label store (verification findings)."""
 import importlib.util
 import os
+import re
 
 import cv2
 import numpy as np
@@ -139,7 +140,7 @@ def test_the_cell_and_name_helpers_are_exact_inverses():
     for v in NAMES + ["\tq", "\rq", "'", "''", "", 3, -2.5, None]:
         assert ls.csv_name(ls.csv_cell(v)) == v
     assert [ls.csv_cell(v) for v in ("=WT", "'=WT", "'WT", "-5", -5)] == [
-        "'=WT", "''=WT", "'WT", "'-5", -5]
+        "'=WT", "''=WT", "'WT", "-5", -5]       # L12 r4: a signed number is not a formula
 
 
 def _fill(tab):
@@ -169,7 +170,8 @@ def test_names_survive_save_and_load(tab, dialogs, tmp_path, save):
     dialogs["save"] = dialogs["open"] = path
     getattr(tab, save)()
     cells = _raw_names(path)
-    assert not [c for c in cells if c.startswith(STARTS)]       # nothing a spreadsheet would run
+    assert not [c for c in cells if c.startswith(STARTS)        # nothing a spreadsheet would run
+                and not re.fullmatch(r"[+-][\d.]+", c)]           # (a signed number is just a number)
     assert "'=WT" in cells and "''=WT" in cells and "'WT" in cells
     tab._samples, tab._plates, tab._dirty = [], [], False
     tab._load_study()
