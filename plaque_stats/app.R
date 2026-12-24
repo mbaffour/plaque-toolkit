@@ -321,6 +321,20 @@ figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n
 # so a comma is never taken for a thousands separator, and every file this cannot use ends in
 # a plain message (a "plaque_data_problem" condition), never a raw R error or a dead session.
 # ---------------------------------------------------------------------------------------------
+# L12 SEC-S2: sample names are written to CSVs; one starting with = + - @ must not run as a formula in a
+# spreadsheet. Text cells and headers only (numbers, and the data behind the figure, are untouched).
+csv_safe <- function(df) {
+  fix <- function(v) {
+    v <- as.character(v)
+    bad <- !is.na(v) & grepl("^[=+@\t\r-]", v) & is.na(suppressWarnings(as.numeric(v)))
+    v[bad] <- paste0("'", v[bad])
+    v
+  }
+  df <- as.data.frame(df, check.names = FALSE)
+  for (i in seq_along(df)) if (is.character(df[[i]]) || is.factor(df[[i]])) df[[i]] <- fix(df[[i]])
+  if (length(df)) names(df) <- fix(names(df))
+  df
+}
 stop_data <- function(...) stop(structure(class = c("plaque_data_problem", "error", "condition"),
                                           list(message = paste0(...), call = NULL)))
 NUM_RE <- "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][+-]?[0-9]+)?$"
@@ -2442,7 +2456,7 @@ server <- function(input, output, session) {
       st <- stats(); con <- file(f, open = "w", encoding = "UTF-8"); on.exit(close(con))
       section <- function(title, df) {
         writeLines(paste0("# ", title), con)
-        utils::write.csv(df, con, row.names = FALSE, na = "")
+        utils::write.csv(csv_safe(df), con, row.names = FALSE, na = "")
         writeLines("", con)
       }
       section("Omnibus test", data.frame(
@@ -2455,9 +2469,9 @@ server <- function(input, output, session) {
       if (length(c(st$notes, st$warnings))) writeLines(paste0("# NOTE: ", c(st$notes, st$warnings)), con)
     }, error = failed("statistics CSV")))
   output$dl_sumg <- downloadHandler("summary_by_group.csv",
-    content = function(f) write_csv(summ_group_full(), f))
+    content = function(f) write_csv(csv_safe(summ_group_full()), f))
   output$dl_sumr <- downloadHandler("summary_by_replicate.csv",
-    content = function(f) write_csv(if (!is.null(stats()$rm)) rep_means() else data.frame(), f))
+    content = function(f) write_csv(csv_safe(if (!is.null(stats()$rm)) rep_means() else data.frame()), f))
 }
 
 shinyApp(ui, server)

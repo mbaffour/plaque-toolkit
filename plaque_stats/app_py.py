@@ -223,11 +223,24 @@ _PANDAS_TEXT = re.compile(r"tokenizing|C error|Expected \d+ fields|ParserError|c
                           re.I)
 
 
+MAX_UPLOAD_MB = 20                      # L12 SEC-S4: one big upload stalled every other visitor
+
+
+def input_entry_name(src_name):
+    """The ZIP entry of the uploaded data: the file name only, never path parts (L12 SEC-S16)."""
+    return "input_" + os.path.basename((src_name or "data.csv").replace("\\", "/"))
+
+
 def read_upload(path, name=None):
     """(DataFrame, parse info) with the engine's reader: delimiter sniffed (comma, semicolon,
     tab), decimal commas, labels kept as typed; a file that parses to ONE column is refused
     (CT-R1 F4). Raises StatsError with a plain message."""
     name = name or os.path.basename(str(path))
+    size = os.path.getsize(path)
+    if size > MAX_UPLOAD_MB * 1024 * 1024:
+        raise ps.StatsError("%s is %.0f MB and this app reads files up to %d MB. Delete columns you do not "
+                            "need, or analyse it with the command line (plaque_stats.py)."
+                            % (name, size / (1024.0 * 1024.0), MAX_UPLOAD_MB))
     not_csv = ("could not read %s: this does not look like a CSV table (is it an Excel or binary file "
                "saved with a .csv name?)" % name)
     try:
@@ -704,7 +717,7 @@ def zip_bytes(df, a, sel, src_name=None, src_bytes=None):
                 else:
                     z.write(os.path.join(outdir, fn), fn)
             if src_bytes is not None:                 # the input data itself (F23)
-                z.writestr("input_" + os.path.basename(src_name or "data.csv"), src_bytes)
+                z.writestr(input_entry_name(src_name), src_bytes)
         return buf.getvalue()
 
 
@@ -1210,17 +1223,17 @@ def server(input, output, session):
 
     @render.download(filename=lambda: "summary_by_group_%s.csv" % ps._safe(analysis()["metric"]))
     def dl_sumg():
-        yield analysis()["summ"].to_csv(index=False)
+        yield ps.csv_text(analysis()["summ"])
 
     @render.download(filename=lambda: "summary_by_replicate_%s.csv" % ps._safe(analysis()["metric"]))
     def dl_sumr():
         a = analysis()
         rm = ps._plate_means_gs(a["d"]) if a["mode"] == "grouped" else ps.replicate_means(a["d"])
-        yield (rm.to_csv(index=False) if rm is not None else "note,no replicate column\n")
+        yield (ps.csv_text(rm) if rm is not None else "note,no replicate column\n")
 
     @render.download(filename=lambda: "pairwise_tests_%s.csv" % ps._safe(analysis()["metric"]))
     def dl_pairwise():
-        yield _pairwise_df(analysis()).to_csv(index=False)
+        yield ps.csv_text(_pairwise_df(analysis()))
 
     @render.download(filename=lambda: "plaque_stats_all.zip")
     def dl_all():

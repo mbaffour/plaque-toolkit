@@ -86,6 +86,36 @@ def _toolkit_version():
     return "plaque_stats v%s" % __version__
 
 
+def _formula_like(v):
+    """A text cell a spreadsheet would run as a formula (L12 SEC-S2). Plain numbers are not."""
+    if not (isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r")):
+        return False
+    try:
+        float(v)
+    except ValueError:
+        return True
+    return False
+
+
+def csv_safe(df):
+    """A copy of a table for writing to CSV: text cells and headers that would run as a formula get a
+    leading apostrophe. Numbers, and the caller's table (figure names, sentences), are untouched."""
+    def fix(v):
+        return "'" + v if _formula_like(v) else v
+    out = df.copy()
+    for i in range(out.shape[1]):
+        col = out.iloc[:, i]
+        if not pd.api.types.is_numeric_dtype(col.dtype):
+            out.isetitem(i, col.astype(object).map(fix))
+    out.columns = [fix(c) for c in out.columns]
+    return out
+
+
+def csv_text(df):
+    """The CSV text of a table, safe to open in a spreadsheet (web downloads)."""
+    return csv_safe(df).to_csv(index=False)
+
+
 def _stamp(args):
     """The report timestamp: the caller's, or the real time when none (or an empty one) is passed."""
     return (args or {}).get("_stamp") or datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -3696,9 +3726,9 @@ def run_grouped(args):
     sw = size_warning(df["value"].values, metric)            # CT-R3 F8
     if sw:
         info["warnings"].insert(0, sw)
-    summ.to_csv(os.path.join(out, "grouped_summary_%s.csv" % mt), index=False)
+    csv_safe(summ).to_csv(os.path.join(out, "grouped_summary_%s.csv" % mt), index=False)
     if len(comp):
-        comp.to_csv(os.path.join(out, "control_comparisons_%s.csv" % mt), index=False)
+        csv_safe(comp).to_csv(os.path.join(out, "control_comparisons_%s.csv" % mt), index=False)
 
     opts = dict(args); opts["_sublabel"] = args.get("_sublabel") or args["subgroup"]
     fig = plot_grouped(df, group_order, sub_order, control, opts, metric, comp)
@@ -3778,9 +3808,9 @@ def run(args):
         omni["warnings"].insert(0, sw)
     summ = group_summary(df, order, unit=unit)
     rep = replicate_means(df)
-    summ.to_csv(os.path.join(out, f"summary_by_group_{mt}.csv"), index=False)
+    csv_safe(summ).to_csv(os.path.join(out, f"summary_by_group_{mt}.csv"), index=False)
     if rep is not None:
-        rep.to_csv(os.path.join(out, f"summary_by_replicate_{mt}.csv"), index=False)
+        csv_safe(rep).to_csv(os.path.join(out, f"summary_by_replicate_{mt}.csv"), index=False)
     # group means on the analysis unit (plate means when unit=replicate) — the "magnitude" of differences
     src = rep if (unit == "replicate" and rep is not None) else df
     unit_means = src.groupby("group")["value"].mean().to_dict()
@@ -3791,7 +3821,7 @@ def run(args):
                            "posthoc": omni.get("posthoc") or "", "equal_var": omni.get("equal_var"),
                            "effect": ek or "", "effect_value": eff.get(ek, float("nan")) if ek else float("nan"),
                            "sd_ratio": omni.get("sd_ratio"), "n_warnings": len(omni.get("warnings", []))}])
-    tests.to_csv(os.path.join(out, f"omnibus_test_{mt}.csv"), index=False)
+    csv_safe(tests).to_csv(os.path.join(out, f"omnibus_test_{mt}.csv"), index=False)
     pw = omni.get("pairwise") or []
     extra = {(r["group_a"], r["group_b"]): r for r in pw}
     pw_df = pd.DataFrame()
@@ -3806,7 +3836,7 @@ def run(args):
                 row.setdefault(k, v)
             rows.append(row)
         pw_df = pd.DataFrame(rows)
-        pw_df.to_csv(os.path.join(out, f"pairwise_tests_{mt}.csv"), index=False)
+        csv_safe(pw_df).to_csv(os.path.join(out, f"pairwise_tests_{mt}.csv"), index=False)
 
     fig = plot_violin(df, order, args, metric, posthoc)
     base = os.path.join(out, f"violin_{mt}")

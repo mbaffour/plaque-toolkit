@@ -1,13 +1,16 @@
 """L12 (2026-12 loop), lane "stats": the statistics engine, its web app and the R app.
 """
 import contextlib
+import csv
 import io
+import json
 import math
 import os
 import shutil
 import subprocess
 import sys
 
+import pandas as pd
 import pytest
 from scipy import stats as st
 
@@ -132,3 +135,117 @@ def test_S8_version_in_the_toolkit_is_unchanged():
     with open(os.path.join(ROOT, "_version.py"), encoding="utf-8") as fh:
         want = fh.read().split('__version__ = "')[1].split('"')[0]
     assert ps._toolkit_version() == "Plaque Toolkit " + want
+
+
+# --------------------------------------------------------------------------- SEC-S2 / S16 / S4
+EVIL = ["=1+1", "+SUM(A1)", "@SUM(1)", "-2+3"]
+
+
+def _evil_frame():
+    rows = [{"group": g, "replicate": "=p%d" % p, "value": -1.5 - 0.1 * p - 0.02 * k - i}
+            for i, g in enumerate(EVIL) for p in range(3) for k in range(4)]
+    return pd.DataFrame(rows)
+
+
+def _formula_cells(text):
+    bad = []
+    for row in csv.reader(io.StringIO(text)):
+        for cell in row:
+            if cell[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                try:
+                    float(cell)
+                except ValueError:
+                    bad.append(cell)
+    return bad
+
+
+@pytest.mark.parametrize("subgroup", [False, True])
+def test_S2_csvs_written_by_the_engine_carry_no_formula(tmp_path, subgroup):
+    df = _evil_frame()
+    a = dict(ps.DEFAULTS, data=df, group="group", value="value", replicate="replicate",
+             out=str(tmp_path), formats=["png"], _stamp="", dpi=40, legend_key=False)
+    if subgroup:
+        df["strain"] = ["=ctl", "@mut"] * (len(df) // 2)
+        a.update(subgroup="strain", control="=ctl")
+    with contextlib.redirect_stdout(io.StringIO()):
+        res = ps.run(a)
+    files = [f for f in os.listdir(str(tmp_path)) if f.endswith(".csv")]
+    assert files
+    seen = ""
+    for f in files:
+        with open(os.path.join(str(tmp_path), f), newline="", encoding="utf-8") as fh:
+            text = fh.read()
+        assert _formula_cells(text) == [], f
+        seen += text
+    assert "'=1+1" in seen and "'@SUM(1)" in seen
+    assert not subgroup or "'@mut" in seen
+    # numbers keep their sign, the figure and the sentence keep the names as typed
+    assert ",-" in seen and "'-1.5" not in seen
+    assert "=1+1" in res["paste_sentence"] and "'=1+1" not in res["paste_sentence"]
+
+
+def test_S2_csv_safe_leaves_the_caller_and_numbers_alone():
+    df = pd.DataFrame({"group": pd.Categorical(["=a", "b"]), "=name": ["-3.5", None], "v": [-1.0, 2.0]})
+    out = ps.csv_safe(df)
+    assert list(out["group"]) == ["'=a", "b"] and list(out.columns) == ["group", "'=name", "v"]
+    assert list(out["'=name"]) == ["-3.5", None] and list(out["v"]) == [-1.0, 2.0]
+    assert list(df["group"]) == ["=a", "b"] and "=name" in df.columns
+
+
+def test_S2_web_downloads_and_zip(tmp_path):
+    import app_py
+    text = ps.csv_text(app_py_frame())
+    assert _formula_cells(text) == [] and "'=1+1" in text
+    src = open(os.path.join(APP, "app_py.py"), encoding="utf-8").read()
+    assert ".to_csv(" not in src                     # every CSV download goes through ps.csv_text
+
+
+def app_py_frame():
+    return pd.DataFrame({"group_a": ["=1+1"], "p": [0.5]})
+
+
+def test_S16_zip_entry_name_has_no_path_parts():
+    import app_py
+    assert app_py.input_entry_name("..\\..\\evil\\a b.csv") == "input_a b.csv"
+    assert app_py.input_entry_name("/x/y/d.csv") == "input_d.csv"
+    assert app_py.input_entry_name(None) == "input_data.csv"
+
+
+def test_S4_a_large_upload_is_refused_in_plain_words(tmp_path):
+    import app_py
+    big = tmp_path / "big.csv"
+    with open(str(big), "w") as fh:
+        fh.write("group,diameter_mm\n" + "T4,1.0\n" * (21 * 1024 * 1024 // 7))
+    with pytest.raises(ps.StatsError) as e:
+        app_py.read_upload(str(big), "big.csv")
+    assert "big.csv is 21 MB" in e.value.message and "20 MB" in e.value.message
+    small = tmp_path / "small.csv"
+    small.write_text("group,diameter_mm\nT4,1.0\nT4,1.2\n")
+    assert len(app_py.read_upload(str(small), "small.csv")[0]) == 2
+
+
+# --------------------------------------------------------------------------- the R app
+def r_eval(code):
+    """Source app.R (cwd = plaque_stats/, nothing written there), run `code`, return the JSON it prints."""
+    exe = shutil.which("Rscript")
+    if not exe:
+        pytest.skip("R not installed")
+    pre = ('Sys.setenv(CFU_PAPER_STYLE = file.path(tempdir(), "no_paper_style.json")); '
+           'suppressMessages(suppressWarnings(source("app.R", chdir = TRUE)))\n')
+    r = subprocess.run([exe, "-e", "exprs <- parse(file('stdin')); for (x in exprs) eval(x, globalenv())"],
+                       input=pre + code, cwd=APP, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_S2_r_csv_downloads_carry_no_formula():
+    got = r_eval(
+        'd <- data.frame(group = factor(c("=1+1", "@b", "ok")), t = c("-3.5", "+x", NA), v = c(-1, 2, 3))\n'
+        'o <- csv_safe(d)\n'
+        'cat(jsonlite::toJSON(list(g = as.character(o$group), t = o$t, v = o$v, orig = as.character(d$group)),'
+        ' na = "null", digits = NA), "\\n")\n')
+    assert got["g"] == ["'=1+1", "'@b", "ok"] and got["t"] == ["-3.5", "'+x", None]
+    assert got["v"] == [-1, 2, 3] and got["orig"] == ["=1+1", "@b", "ok"]
+    src = open(os.path.join(APP, "app.R"), encoding="utf-8").read()
+    assert "utils::write.csv(csv_safe(df), con" in src
+    assert "write_csv(csv_safe(summ_group_full()), f)" in src and "write_csv(csv_safe(" in src
