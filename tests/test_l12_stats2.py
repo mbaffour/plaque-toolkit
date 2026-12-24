@@ -1,7 +1,13 @@
 """L12 lane "stats2": speed with identical outputs (SP-2, SP-5, SP-6), the installed app's guide
 (DOC-D13) and the journal figure-size presets (UXA-2)."""
 import os
+import shutil
+import socket
+import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 
 import numpy as np
 import pandas as pd
@@ -232,3 +238,59 @@ def test_sp6_run_reads_the_size_from_the_png_it_wrote(monkeypatch, tmp_path, mod
     res2 = ps.run(dict(data=df, value="diameter_mm", out=str(tmp_path / "svg"), dpi=90, formats=["svg"],
                        stats_table=False, legend_key=False, **kw))
     assert saves.count("memory") == 1 and res2["figure_size_in_final"] == res["figure_size_in_final"]
+
+
+# ----------------------------------------------------------------------- DOC-D13
+def _serve(tmp_path, folder, prefix):
+    """The app imported from `folder` with sys.prefix = `prefix`, served on a port of this lane."""
+    code = ("import sys; sys.path.insert(0, %r); sys.prefix = %r\n"
+            "import app_py, uvicorn; assert app_py.HERE == %r\n"
+            "uvicorn.run(app_py.app, host='127.0.0.1', port=int(sys.argv[1]), log_level='error')\n"
+            % (str(folder), str(prefix), os.path.realpath(str(folder))))
+    for port in range(9360, 9380):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)) != 0:
+                break
+    log = open(str(tmp_path / "server.log"), "w")
+    proc = subprocess.Popen([sys.executable, "-B", "-c", code, str(port)], cwd=str(tmp_path),
+                            stdout=log, stderr=log)
+
+    def get(path):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/%s" % (port, path), timeout=30) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, b""
+    end = time.time() + 240
+    while True:
+        try:
+            get("guide/GUIDE.html")
+            return proc, get
+        except OSError:
+            if proc.poll() is not None or time.time() > end:
+                proc.kill()
+                raise AssertionError(open(str(tmp_path / "server.log")).read())
+            time.sleep(0.5)
+
+
+@pytest.mark.parametrize("layout", ["repo", "installed"])
+def test_docd13_the_guide_is_served_and_nothing_else_of_its_folder(tmp_path, layout):
+    site = tmp_path / ("plaque_stats" if layout == "repo" else "site-packages")
+    prefix = tmp_path / "prefix"
+    site.mkdir()
+    for f in ("app_py.py", "plaque_stats.py", "legend_key.py"):
+        shutil.copy(os.path.join(STATS, f), str(site / f))
+    guide_at = site if layout == "repo" else prefix / "share" / "plaque_stats"
+    guide_at.mkdir(parents=True, exist_ok=True)
+    shutil.copy(os.path.join(STATS, "GUIDE.html"), str(guide_at / "GUIDE.html"))
+    (site / "other_package_secret.txt").write_text("not for the web")
+    proc, get = _serve(tmp_path, os.path.realpath(str(site)), prefix)
+    try:
+        status, body = get("guide/GUIDE.html")
+        with open(os.path.join(STATS, "GUIDE.html"), "rb") as fh:
+            assert status == 200 and body == fh.read()
+        for other in ("app_py.py", "other_package_secret.txt", "plaque_stats.py"):
+            assert get("guide/" + other)[0] == 404, other
+    finally:
+        proc.terminate()
+        proc.wait(timeout=30)

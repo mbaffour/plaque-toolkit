@@ -10,12 +10,14 @@
 # Same tidy data format as the CLI / R app (see README.md):
 #   WIDE: group,replicate,diameter_mm,area_mm2,turbidity   |   LONG: group,replicate,metric,value
 # ---------------------------------------------------------------------------------------------
+import atexit
 import base64
 import copy
 import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import zipfile
@@ -1323,4 +1325,25 @@ def server(input, output, session):
         yield _zip_all()
 
 
-app = App(app_ui, server, static_assets={"/guide": HERE})   # serves GUIDE.html + its assets at /guide/
+def _guide_dir():
+    """Where GUIDE.html is: beside this file (the repo, an editable install) or in the install
+    prefix's share/plaque_stats (the wheel's data-files) (L12 DOC-D13)."""
+    for d in (HERE, os.path.join(sys.prefix, "share", "plaque_stats")):
+        if os.path.isfile(os.path.join(d, "GUIDE.html")):
+            return d
+    return HERE
+
+
+def _guide_static():
+    """The folder served at /guide/: a private one holding only the guide (it is self-contained).
+    Serving the folder it was found in would publish a whole site-packages folder of an installed
+    app, or this app's own source (L12 DOC-D13)."""
+    d = tempfile.mkdtemp(prefix="plaque_stats_guide_")
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    src = os.path.join(_guide_dir(), "GUIDE.html")
+    if os.path.isfile(src):
+        shutil.copy(src, d)
+    return d
+
+
+app = App(app_ui, server, static_assets={"/guide": _guide_static()})
