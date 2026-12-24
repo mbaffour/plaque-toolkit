@@ -228,3 +228,46 @@ def test_vcli10_legend_text_describes_the_mark_in_the_key(tmp_path):
     text = (tmp_path / "fig_legend_text.txt").read_text()
     assert "WT (orange, filled rectangles with black outline)" in text
     assert "filled violin" not in text
+
+
+# --------------------------------------------------------------------------- #
+#  V-security-1: the size tool does not write through symbolic links
+# --------------------------------------------------------------------------- #
+def _one_plate(tmp_path):
+    import shutil
+    (tmp_path / "in").mkdir()
+    shutil.copy(os.path.join(ROOT, "Test_plates", "large", "Plate_10.tif"), tmp_path / "in")
+    return ["-d", "in", "-p", "90"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need privileges on Windows")
+@pytest.mark.parametrize("name", [
+    "data-green-Plate_10.csv", "out_Plate_10.tif", "out_Plate_10_legend_key.tif",
+    "out_Plate_10_legend_key.png", "out_Plate_10_legend_text.txt", "run_metadata.json"])
+def test_vsec1_a_linked_output_file_is_refused_before_measuring(name, tmp_path):
+    args = _one_plate(tmp_path)
+    (tmp_path / "out").mkdir()
+    victim = tmp_path / "victim"
+    victim.write_text("keep me")
+    os.symlink(victim, tmp_path / "out" / name)
+    r = _cli("plaque_size_tool.py", *args, cwd=tmp_path)
+    assert r.returncode == 1
+    assert r.stderr.strip() == (
+        "ERROR: ./out/%s is a symbolic link, so writing there would change the file it points to; "
+        "remove the link or choose another folder with -o." % name)
+    assert "Processing" not in r.stdout and victim.read_text() == "keep me"
+    assert os.listdir(tmp_path / "out") == [name]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need privileges on Windows")
+def test_vsec1_a_dangling_link_is_refused_and_a_linked_out_folder_is_not(tmp_path):
+    args = _one_plate(tmp_path)
+    (tmp_path / "real").mkdir()
+    os.symlink(tmp_path / "real", tmp_path / "out")             # the folder the user chose
+    os.symlink(tmp_path / "nowhere", tmp_path / "real" / "run_metadata.json")
+    assert _cli("plaque_size_tool.py", *args, cwd=tmp_path).returncode == 1
+    assert not (tmp_path / "nowhere").exists()
+    os.remove(tmp_path / "real" / "run_metadata.json")          # inside pytest's tmp_path
+    r = _cli("plaque_size_tool.py", *args, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "real" / "data-green-Plate_10.csv").is_file()

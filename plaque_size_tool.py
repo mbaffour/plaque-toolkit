@@ -213,6 +213,29 @@ def check_out_dir(path):
                  % (path, exc.strerror or exc))
 
 
+def overlay_ext(image_path):
+    """The extension of an image's annotated copy."""
+    ext = os.path.splitext(image_path)[1]
+    return '.png' if ext.lower() in ('.heic', '.heif') else ext   # OpenCV cannot write HEIC
+
+
+def check_out_links(out_dir, image_paths):
+    """L12 V-security-1: stop BEFORE measuring when a file this run writes (or replaces) is a
+    symbolic link: writing through it overwrites the file it points at, anywhere on the disk.
+    The output folder itself may be a link: that is the folder the user chose."""
+    names = ["run_metadata.json"]
+    for image_path in image_paths:
+        stem, ext = output_stem(image_path), overlay_ext(image_path)
+        names += ["data-green-%s.csv" % stem, "out_%s%s" % (stem, ext),
+                  "out_%s_legend_key%s" % (stem, ext), "out_%s_legend_key.png" % stem,
+                  "out_%s_legend_text.txt" % stem]
+    for name in names:
+        path = os.path.join(out_dir, name)
+        if os.path.islink(path):
+            sys.exit("ERROR: %s is a symbolic link, so writing there would change the file it "
+                     "points to; remove the link or choose another folder with -o." % path)
+
+
 def debug_info(file_path, img):
     if debug_mode:
         cv2.imwrite(file_path, img)
@@ -590,10 +613,7 @@ def imwrite_checked(path, img):
 
 def write_images(out_dir, output_image, binary_image, high_contrast_image, image_path):
     stem = output_stem(image_path)
-    ext = os.path.splitext(image_path)[1]
-    if ext.lower() in ('.heic', '.heif'):   # OpenCV cannot write HEIC
-        ext = '.png'
-    overlay_path = f'{out_dir}/out_{stem}{ext}'
+    overlay_path = f'{out_dir}/out_{stem}{overlay_ext(image_path)}'
     imwrite_checked(overlay_path, output_image)
     # cv2.imwrite(f'{out_dir}/out_red-{os.path.split(image_path)[1]}', output_image_red)
     #cv2.imwrite(f'{out_dir}/contrast-{os.path.split(image_path)[1]}', high_contrast_image)
@@ -1012,6 +1032,7 @@ def main():
                  ".heif)" % args['directory'])
     check_out_dir(out_dir_path)
     assign_output_stems(image_paths, args['directory'])
+    check_out_links(out_dir_path, image_paths)
     plate_size = args['plate_size']
 
     global small_plaques
