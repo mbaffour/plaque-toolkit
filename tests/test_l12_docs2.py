@@ -68,8 +68,9 @@ def test_regression_slope_is_quoted_to_three_decimals():
 def test_editor_controls_are_where_the_docs_say():
     web = _plain("docs/guide.html")
     assert "Click Select all button" not in web and "Dropdown in the toolbar" not in web
+    # the editor builds its own toolbar and More menu since L12 canvas2 (app/plaque_canvas.py)
     for label in ("Labels on the plaques", "Scale bar length", "Select all plaques"):
-        assert label in _read("app/ui.py")
+        assert label in _read("app/ui.py") + _read("app/plaque_canvas.py"), label
     assert "More ▾" in _plain("docs/TOOL_ATLAS.html") and "Scale bar + Colour" not in _plain("docs/TOOL_ATLAS.html")
     assert "F key or the Fit button" not in web          # the key is 0 (or Home)
     assert "Qt.Key_0, Qt.Key_Home" in _read("app/plaque_canvas.py")
@@ -99,13 +100,31 @@ def _quoted_flags(text):
     return {f for s in spans for f in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", s)}
 
 
+def _shell_scripts():
+    """Every *.sh of the repository. Not a recursive glob: that follows symbolic links, and a
+    working copy can hold scratch folders with links to anywhere (a run of this file in the
+    main clone walked for two hours on 2026-12-24). os.walk does not follow links; hidden
+    folders and the ignored research scratch are left out."""
+    out = []
+    for root, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if not d.startswith(".")
+                   and d not in ("_research", "build", "dist", "__pycache__", "node_modules")]
+        out += [os.path.join(root, f) for f in files if f.endswith(".sh")]
+    return sorted(out)
+
+
+def test_shell_scripts_are_found_without_following_links():
+    found = {os.path.relpath(p, ROOT) for p in _shell_scripts()}
+    assert {"setup.sh", "build_macos.sh", os.path.join("releases", "v1.1.0", "run_baseline.sh")} <= found
+
+
 def test_every_quoted_flag_exists_somewhere():
     sources = [os.path.relpath(p, ROOT) for pat in
                ("*.py", "app/*.py", "precise/*.py", "plaque_stats/*.py", "plaque_stats/agreement/*.py",
                 "labelling/*.py", "validation/**/*.py", "_research/clf/*.py", "training_data/*.py")
                for p in glob.glob(os.path.join(ROOT, pat), recursive=True)]
     known = _flags(*sources) | OUTSIDE
-    for p in glob.glob(os.path.join(ROOT, "**", "*.sh"), recursive=True):
+    for p in _shell_scripts():
         known |= set(re.findall(r"--[a-z][a-z-]+", _read(os.path.relpath(p, ROOT))))
     bad = {rel: sorted(_quoted_flags(_read(rel)) - known) for rel in _docs() if rel.endswith(".md")}
     assert {k: v for k, v in bad.items() if v} == {}
