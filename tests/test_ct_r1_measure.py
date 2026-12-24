@@ -105,9 +105,12 @@ def window(qtbot, dialogs):
     return win
 
 
-def _open(tab, qtbot, dialogs, path, mode="current", dish=90.0):
-    """Open `path` through the real Open button (file dialog patched) and wait for it."""
+def _open(tab, qtbot, dialogs, path, mode="current", dish=90.0, scale=None):
+    """Open `path` through the real Open button (file dialog patched) and wait for it.
+    ``scale`` picks the Plaque size through the real box (None = the app's default)."""
     tab.mode.setCurrentIndex(_mode_index(mode))
+    if scale:
+        tab.scale_box.set_scale(scale)
     tab.plate.setValue(dish)
     dialogs.open_path = str(path)
     tab.det = None
@@ -151,7 +154,7 @@ def test_f6_f7_every_export_uses_the_results_own_engine_and_matches_the_screen(
     Sensitive and equal the on-screen table."""
     tab = window.measure_tab
     img = _copy(SAMPLE_TIF, tmp_path / "s1")
-    ed = _open(tab, qtbot, dialogs, img, mode="sensitive", dish=100.0)
+    ed = _open(tab, qtbot, dialogs, img, mode="sensitive", dish=100.0, scale="auto")
     n = len(ed.plaques)
     assert tab.det["sensitive"] is True and n > 0
     on_screen = pd.to_numeric(tab.model.dataframe()["DIAMETER_MM"]).to_numpy()
@@ -166,7 +169,7 @@ def test_f6_f7_every_export_uses_the_results_own_engine_and_matches_the_screen(
     meta = json.load(open(os.path.join(out, "run_metadata.json")))
     assert meta["engine"] == "Sensitive"
     st = meta["settings"]
-    # CT-R1 detection D1: Sensitive runs the Auto plaque size, not forced -small
+    # CT-R1 detection D1: Sensitive runs the plaque size picked (Auto here), not forced -small
     assert st["sensitive"] is True and st["small_plaque"] is False and st["published"] is False
     assert st["plaque_size"] == "auto"
     assert st["watershed"] is False

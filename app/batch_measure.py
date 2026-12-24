@@ -202,7 +202,8 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     Returns
     -------
-    dict with keys: summary_df, all_df, out_dir, n_images, errors.
+    dict with keys: summary_df, all_df, out_dir, n_images, errors, plaque_size (the plaque size
+    that ran; None for Precise).
     """
     # Imported here (not at module top) so importing this module stays cheap and
     # never drags in cv2 / the engine just to call find_images.
@@ -449,6 +450,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         "out_dir": out_dir,
         "n_images": N,
         "errors": errors,
+        "plaque_size": scale_used,      # what ran (None for Precise): the tab's no-plaque hint
     }
 
 

@@ -288,7 +288,7 @@ def test_batch_numbers_plaques_top_to_bottom_like_the_measure_tab(neutral_plate_
     folder = tmp_path / "f"
     folder.mkdir()
     shutil.copy(neutral_plate_tif, folder / "P.tif")
-    # the Batch tab's Current = the Auto plaque size (CT-R1 detection D1)
+    # the same plaque size on both sides: Auto, picked explicitly
     det = engine_api.detect_single(str(folder / "P.tif"), plate_mm=90, scale="auto")
     centres = [tuple(p["center"]) for p in det["plaques"]]
     ordered = sorted(det["plaques"], key=lambda p: (p["center"][1], p["center"][0]))
@@ -297,7 +297,7 @@ def test_batch_numbers_plaques_top_to_bottom_like_the_measure_tab(neutral_plate_
     assert engine_api.reading_order(det["plaques"]) == ordered
     assert [tuple(p["center"]) for p in det["plaques"]] == centres       # input left untouched
 
-    res = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current")
+    res = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current", scale="auto")
     want = engine_api.measure_table(ordered, det["orig_bgr"], det["pxl_per_mm"], det["lawn_gray"],
                                     published=False, plate=det.get("plate"))
     allp = pd.read_csv(os.path.join(res["out_dir"], "all_plaques.csv"))
@@ -332,9 +332,9 @@ def test_batch_csv_has_whole_counts_flag_counts_and_only_applied_options(neutral
     meta = json.load(open(os.path.join(res["out_dir"], "run_metadata.json")))
     assert meta["settings"]["watershed"] is False and meta["settings"]["small"] is False
     res2 = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current", watershed=True,
-                                       out_dir=str(tmp_path / "o2"))
+                                       scale="auto", out_dir=str(tmp_path / "o2"))
     meta2 = json.load(open(os.path.join(res2["out_dir"], "run_metadata.json")))
-    # CT-R1 detection D1: Current runs the Auto plaque size, not forced -small
+    # CT-R1 detection D1: Current runs the plaque size it is given (Auto here), not forced -small
     assert meta2["settings"]["watershed"] is True and meta2["settings"]["small"] is False
     assert meta2["settings"]["plaque_size"] == "auto"
 
@@ -806,10 +806,13 @@ def test_batch_options_follow_the_engine_and_only_applied_ones_are_recorded(wind
 
     # CT-R1 detection D1: "Plaque size" replaced the "Small plaques" box
     tab.mode.setCurrentIndex(_mode_index("current"))
-    assert state() == (True, False, True, "auto")         # Auto (both scales) by default
+    from app import engine_api
+    dflt = engine_api.DEFAULT_PLAQUE_SIZE
+    assert state() == (True, False, True, dflt)           # the app's default Plaque size
+    tab.scale_box.set_scale("auto")                       # pick Auto through the real control
     tab.watershed.setChecked(True)
     tab.mode.setCurrentIndex(_mode_index("sensitive"))
-    assert state() == (True, True, True, "auto")
+    assert state() == (True, True, True, "auto")          # the pick is kept across Current/Sensitive
     tab.mode.setCurrentIndex(_mode_index("precise"))
     assert tab.scale_box.isEnabled() is False and tab.scale_box.scale() is None
     tab.mode.setCurrentIndex(_mode_index("published"))

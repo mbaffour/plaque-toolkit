@@ -79,9 +79,11 @@ def test_measure_tab_detects_and_fills_the_table(window, qtbot, neutral_plate_ti
     tab.det = None
     tab.redetect()
     qtbot.waitUntil(lambda: tab.det is not None and not tab.busy, timeout=TIMEOUT)
-    # CT-R1 detection D1: Current runs the Auto plaque size (both scales), not forced -small
+    # CT-R1 detection D1: Current runs the tab's Plaque size (the app default, not forced -small)
+    from app import engine_api
+    assert tab.scale_box.scale() == engine_api.DEFAULT_PLAQUE_SIZE
     assert tab.det["published"] is False and tab.det["small"] is False
-    assert tab.det["scale"] == "auto"
+    assert tab.det["scale"] == engine_api.DEFAULT_PLAQUE_SIZE
 
 
 def test_measure_tab_is_not_left_busy_when_the_editor_fails(window, monkeypatch):

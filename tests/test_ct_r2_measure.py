@@ -165,7 +165,7 @@ def test_n8_batch_overlay_ships_its_key_text_and_honours_place_key_on_figure(neu
     det = engine_api.detect_single(str(folder / "neutral_plate.tif"), plate_mm=90, scale="auto")
     key = pgui.plate_key(engine_api.reading_order(det["plaques"]))
 
-    off = batch_measure.batch_measure(str(folder), plate_mm=90, out_dir=str(tmp_path / "off"))
+    off = batch_measure.batch_measure(str(folder), plate_mm=90, scale="auto", out_dir=str(tmp_path / "off"))
     d = os.path.join(off["out_dir"], "neutral_plate")
     for f in ("out_neutral_plate_legend_key.tif", "out_neutral_plate_legend_key.png"):
         assert os.path.getsize(os.path.join(d, f)) > 500, f
@@ -176,7 +176,7 @@ def test_n8_batch_overlay_ships_its_key_text_and_honours_place_key_on_figure(neu
     shape = det["orig_bgr"].shape
     assert not np.array_equal(_key_region(img_off, patch, shape), patch)
 
-    on = batch_measure.batch_measure(str(folder), plate_mm=90, out_dir=str(tmp_path / "on"),
+    on = batch_measure.batch_measure(str(folder), plate_mm=90, scale="auto", out_dir=str(tmp_path / "on"),
                                      key_on_figure=True)
     img_on = cv2.imread(os.path.join(on["out_dir"], "neutral_plate", "out_neutral_plate.tif"))
     assert np.array_equal(_key_region(img_on, patch, shape), patch)
@@ -339,8 +339,9 @@ def test_n1_qc_note_never_passes_a_plate_with_no_plaques():
     note = appui.compare_qc_note(q, titer=True, scale="standard",
                                  flags=["OK", "CORE?", "OK", "SPLIT|NO_SIZE"])
     assert "QC passed" not in note
-    assert ("⚠ 0 plaques: T4_10. If this plate has plaques, run again with Plaque size Small "
-            "(plaques under ~2.5 mm) or Auto (both scales), and check the Dish size.") in note
+    # the one no-plaque sentence (plaque_qc.zero_plaque_sentence, the same on every tab)
+    assert ("⚠ 0 plaques: T4_10. No plaques found with Plaque size: Standard. If the plate has small "
+            "plaques, choose Small or Auto and detect again. Also check the Dish size.") in note
     assert ("Sizes and turbidity from 2 of 4 plaques (1 plaque outlined at the dark centre only and 1 "
             "split piece whose size is not reliable are counted, and in the titer, but left out "
             "of the summaries and plots).") in note
@@ -362,7 +363,7 @@ def test_n1_compare_tab_has_the_plaque_size_box_and_a_sized_column(window, qtbot
     assert not [d for d in dialogs.seen if d[0] == "critical"]
     hdr, rows = _table(tab.plate_table)
     assert hdr[:4] == ["Plate", "Phage", "Plaques", "Sized"]
-    b = batch_measure.batch_measure(str(folder), plate_mm=55, out_dir=str(tmp_path / "b"))
+    b = batch_measure.batch_measure(str(folder), plate_mm=55, scale="auto", out_dir=str(tmp_path / "b"))
     assert rows[0][2:4] == [str(b["summary_df"]["n_plaques"][0]), str(b["summary_df"]["n_sized"][0])]
     assert json.load(open(folder / "out_turbidity" / "run_metadata.json"))["args"]["plaque_size"] == "auto"
 
@@ -371,26 +372,26 @@ def test_n1_compare_tab_has_the_plaque_size_box_and_a_sized_column(window, qtbot
 def test_one_default_plaque_size_for_every_tab_and_table(qtbot, monkeypatch, neutral_plate_tif, tmp_path):
     import re
     from app import validate
-    monkeypatch.setattr(engine_api, "DEFAULT_PLAQUE_SIZE", "standard")
+    monkeypatch.setattr(engine_api, "DEFAULT_PLAQUE_SIZE", "small")     # not the real default
     win = appui.MainWindow()
     qtbot.addWidget(win)
-    assert win.measure_tab.scale_box.scale() == "standard"
-    assert _batch_tab(win).scale_box.scale() == "standard"
-    assert _compare_tab(win).scale_box.scale() == "standard"
+    assert win.measure_tab.scale_box.scale() == "small"
+    assert _batch_tab(win).scale_box.scale() == "small"
+    assert _compare_tab(win).scale_box.scale() == "small"
     seen = []
     real = engine_api.detect_single
     monkeypatch.setattr(engine_api, "detect_single", lambda *a, **k: seen.append(k.get("scale")) or real(*a, **k))
     folder = tmp_path / "p"
     _copy(neutral_plate_tif, folder)
     r = batch_measure.batch_measure(str(folder), plate_mm=90, mode="current", out_dir=str(tmp_path / "o"))
-    assert seen[-1] == "standard"
-    assert json.load(open(os.path.join(r["out_dir"], "run_metadata.json")))["settings"]["plaque_size"] == "standard"
+    assert seen[-1] == "small"
+    assert json.load(open(os.path.join(r["out_dir"], "run_metadata.json")))["settings"]["plaque_size"] == "small"
     lab = tmp_path / "labels_neutral_plate.json"
     lab.write_text(json.dumps({"meta": {"image_path": str(folder / "neutral_plate.tif")},
                                "plaques": [{"x_px": 380, "y_px": 380, "r_px": 26}]}))
     seen.clear()
     validate.score_label_file(str(lab), mode="current")
-    assert seen == ["standard"]
+    assert seen == ["small"]
     # no other literal default: the mode tables carry no plaque size, the box reads the constant
     for f in ("app/batch_measure.py", "app/validate.py", "app/ui.py"):
         src = open(os.path.join(ROOT, f)).read()
@@ -750,7 +751,7 @@ def cropped_sample(tmp_path_factory):
 
 
 def test_b_no_dish_no_millimetres_in_batch_and_measure(cropped_sample, tmp_path, window, qtbot, dialogs):
-    r = batch_measure.batch_measure(os.path.dirname(cropped_sample), plate_mm=100,
+    r = batch_measure.batch_measure(os.path.dirname(cropped_sample), plate_mm=100, scale="auto",
                                     out_dir=str(tmp_path / "o"))
     row = pd.read_csv(tmp_path / "o" / "per_plate.csv").iloc[0]
     assert row["n_plaques"] > 0 and pd.isna(row["mm_per_px"])
