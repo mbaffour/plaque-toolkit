@@ -8,12 +8,15 @@ Each sample is drawn in its own colour. The pooled distribution is shown as a vi
 the black-edged white dots are the per-PLATE medians (n = replicate plates) so the
 experimental-unit-level data is visible (plate is the experimental unit, not the plaque).
 
+Beside the figure it always writes its legend key, <out>_legend_key.(png|pdf|svg), and a
+legend text starter, <out>_legend_text.txt.
+
 Usage:
     python make_figure.py                         # normal mode, diameter, y-capped at 2 mm
     python make_figure.py --mode sensitive
     python make_figure.py --metric AREA_MM2 --ymax 3 --out fig_area
-    python make_figure.py --legend-key            # also write <out>_legend_key.(png|pdf|svg) +
-                                                  # <out>_legend_text.txt (colour key + text starter)
+    python make_figure.py --legend-key            # accepted, changes nothing: the key is
+                                                  # always written
     python make_figure.py --key-on-figure         # draw the same key on the figure (outside right)
 
 Tweak the figure by editing the CONFIG block below (colours, order, fonts, size).
@@ -109,7 +112,8 @@ def main():
     ap.add_argument("--ymax", type=float, default=2.0, help="y-axis cap (mm); set 0 to show all")
     ap.add_argument("--out", default=None, help="output basename (default: <mode>_<metric>_figure)")
     ap.add_argument("--legend-key", action="store_true",
-                    help="also write <out>_legend_key.(png|pdf|svg) and <out>_legend_text.txt")
+                    help="no effect (kept for old commands): <out>_legend_key.(png|pdf|svg) and "
+                         "<out>_legend_text.txt are always written")
     ap.add_argument("--key-on-figure", action="store_true",
                     help="draw the legend key on the figure, outside the top-right corner")
     ap.add_argument("--order", default=None, help="comma-separated sample order for the x-axis / sheet order, e.g. 'WT,2-4,DTR' (default: %s; samples not listed follow, sorted)" % ",".join(ORDER))
@@ -202,7 +206,7 @@ def main():
                     (1, 1), xytext=(-4, -4), xycoords="axes fraction",
                     textcoords="offset points", ha="right", va="top", fontsize=8, color="#888")
     key = legend_key.attach(fig, figure_key(samples, colours)) if legend_key else None
-    if legend_key is None and (a.legend_key or a.key_on_figure):
+    if legend_key is None:
         print("NOTE: the legend key helper (plaque_stats/legend_key.py) was not found, so the "
               "legend key was skipped; the figure is drawn as usual.")
     if a.key_on_figure and key:
@@ -213,9 +217,13 @@ def main():
     out = out if os.path.isabs(out) else os.path.join(os.path.dirname(os.path.abspath(a.csv)) or ".", out)
     for ext in ("png", "pdf", "svg"):
         fig.savefig("%s.%s" % (out, ext), dpi=300, bbox_inches="tight")
-    if a.legend_key and key:
-        legend_key.write_key_files(key, out, ("png", "pdf", "svg"), dpi=300)
-        print("SAVED %s_legend_key.(png|pdf|svg) + %s_legend_text.txt" % (out, out))
+    if key:                                          # L12 keys5: without being asked
+        try:
+            legend_key.write_key_files(key, out, ("png", "pdf", "svg"), dpi=300)
+            print("SAVED %s_legend_key.(png|pdf|svg) + %s_legend_text.txt" % (out, out))
+        except Exception as e:                       # noqa: BLE001 -- the figure is saved
+            print("NOTE: no legend key was written (%s: %s); the figure is saved."
+                  % (type(e).__name__, e))
     print("SAVED %s.(png|pdf|svg)  | %s mode | %d samples | %d plaques%s" %
           (out, a.mode, len(samples), len(df), ("  (%d hidden > %.1f mm)" % (hidden, a.ymax)) if hidden else ""))
 

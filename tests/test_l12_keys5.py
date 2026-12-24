@@ -139,3 +139,59 @@ def test_precise_measurement_survives_a_missing_matplotlib(tmp_path, monkeypatch
     for f in ("precise_p.csv", "precise_overlay_p.jpg", "summary_p.json"):
         assert (tmp_path / f).exists()
     assert not [f for f in _files(tmp_path) if "_legend_" in f]
+
+
+# --------------------------------------------------------------------------- #
+#  3. make_figure.py: the key without a flag
+# --------------------------------------------------------------------------- #
+TIDY = "SAMPLE,PLATE,MODE,DIAMETER_MM\n" + "".join(
+    "%s,p%d,normal,%.2f\n" % (s, p, m + 0.05 * i)
+    for s, m in (("WT", 0.8), ("2-4", 1.1)) for p in range(2) for i in range(6))
+
+
+@pytest.mark.parametrize("extra", [[], ["--legend-key"], ["--key-on-figure"]])
+def test_make_figure_writes_key_and_text(tmp_path, extra):
+    (tmp_path / "t.csv").write_text(TIDY)
+    r = _run([os.path.join(ROOT, "make_figure.py"), "--csv", "t.csv", "--out",
+              str(tmp_path / "fig")] + extra, tmp_path)
+    assert r.returncode == 0, r.stderr
+    for ext in ("png", "pdf", "svg"):
+        assert (tmp_path / ("fig_legend_key." + ext)).exists(), _files(tmp_path)
+    text = (tmp_path / "fig_legend_text.txt").read_text(encoding="utf-8")
+    assert "WT (orange, filled rectangles with black outline)" in text
+    assert "2-4 (sky blue, filled rectangles with black outline)" in text
+    assert "SAVED %s_legend_key.(png|pdf|svg)" % (tmp_path / "fig") in r.stdout
+
+
+def test_make_figure_key_on_figure_is_the_standalone_key(tmp_path, monkeypatch):
+    import matplotlib.pyplot as plt
+    import make_figure as mf
+    from plaque_stats import legend_key as lk
+    (tmp_path / "t.csv").write_text(TIDY)
+    embedded = []
+    real = lk.embed
+    monkeypatch.setattr(mf.legend_key, "embed",
+                        lambda ax, key, **kw: embedded.append(real(ax, key, **kw)) or embedded[-1])
+    written = []
+    real_write = mf.legend_key.write_key_files
+    monkeypatch.setattr(mf.legend_key, "write_key_files",
+                        lambda key, *a, **k: written.append(key) or real_write(key, *a, **k))
+    monkeypatch.setattr(sys, "argv", ["make_figure.py", "--csv", str(tmp_path / "t.csv"),
+                                      "--out", str(tmp_path / "fig"), "--key-on-figure"])
+    order = list(mf.ORDER)
+    mf.main()
+    plt.close("all")
+    mf.ORDER = order
+    alone = lk.key_figure(written[0]).legends[0]
+    assert [t.get_text() for t in embedded[0].get_texts()] == [t.get_text() for t in alone.get_texts()]
+    assert ([h.get_facecolor() for h in embedded[0].get_patches()]
+            == [h.get_facecolor() for h in alone.get_patches()])
+
+
+def test_make_figure_says_so_when_the_key_helper_is_missing(tmp_path):
+    shutil.copy(os.path.join(ROOT, "make_figure.py"), str(tmp_path / "make_figure.py"))
+    (tmp_path / "t.csv").write_text(TIDY)
+    r = _run(["-I", str(tmp_path / "make_figure.py"), "--csv", "t.csv", "--out",
+              str(tmp_path / "fig")], tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "legend key was skipped" in r.stdout and (tmp_path / "fig.png").exists()
