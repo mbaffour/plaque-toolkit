@@ -62,6 +62,10 @@ def _collect_on_this_thread():
         if counts[gen] > limits[gen]:
             gc.collect(gen)
             break
+    else:
+        # the young-object counter goes down when older objects are freed, so it can hide fresh
+        # garbage (see app/main_gc.py); the youngest generation is cheap to collect every time
+        gc.collect(0)
 
 
 @pytest.fixture

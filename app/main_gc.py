@@ -11,12 +11,22 @@ before, 0 of 12 after, on the reproduction).
 ``install(app)`` switches the automatic collector off and runs the same generations, by
 Python's own thresholds, from a timer of the GUI thread. Objects freed by reference count are
 not affected.
+
+The thresholds alone are not enough (found on CI with Python 3.12, 24 December 2026): Python's
+counter of young objects goes DOWN whenever an older object is freed by reference count, so
+after a burst of garbage followed by a large release (the previous photo's editor going away)
+it reads near zero although the garbage is still there. The automatic collector acts at the
+peak; a timer only sees the value left over. So every SWEEP_TICKS ticks without a collection
+the youngest generation is collected anyway; that is cheap, and the older generations follow by
+Python's own counts.
 """
 import gc
 
 from PySide6.QtCore import QTimer
 
 _timer = None
+SWEEP_TICKS = 10                       # ticks (seconds, by default) between unconditional sweeps
+_quiet = 0                             # ticks since the last collection
 
 
 def install(app, ms=1000):
@@ -37,10 +47,17 @@ def install(app, ms=1000):
 def step():
     """What the automatic collector would do, by its own thresholds, on this (the GUI) thread.
     Returns the generation collected, or None."""
+    global _quiet
     gc.disable()                       # in case something switched it back on
     counts, limits = gc.get_count(), gc.get_threshold()
     for gen in (2, 1, 0):
         if counts[gen] > limits[gen]:
             gc.collect(gen)
+            _quiet = 0
             return gen
+    _quiet += 1
+    if _quiet >= SWEEP_TICKS:          # garbage the young-object counter no longer shows
+        gc.collect(0)
+        _quiet = 0
+        return 0
     return None

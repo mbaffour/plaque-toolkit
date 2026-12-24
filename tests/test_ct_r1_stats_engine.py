@@ -692,7 +692,8 @@ def test_S1_many_key_rows_go_below_and_the_figure_grows():
     assert ax_w > 0.55 * W                                  # the axes keep their width
     key = lk.from_figure(fig)
     alone = lk.key_figure(key).legends[0]
-    assert [t.get_text() for t in leg.get_texts()] == [t.get_text() for t in alone.get_texts()]
+    # (L12: the stand-alone key may hold empty rows that keep a section under its heading)
+    assert [t.get_text() for t in leg.get_texts()] == [t.get_text() for t in alone.get_texts() if t.get_text()]
     plt.close(fig)
     small = ps.plot_violin(_tidy(_frame()), ["T4", "T7", "lambda"], dict(ps.DEFAULTS), "d", {})
     assert small.key_placement == "right" and tuple(small.get_size_inches()) == (8.0, 5.2)

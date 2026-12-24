@@ -85,6 +85,42 @@ def test_crash_the_collector_runs_on_the_gui_thread_only(qtbot):
         main_gc._timer = None
 
 
+def test_crash_the_collector_finds_garbage_the_counter_no_longer_shows(qtbot):
+    """CI, Python 3.12, 24 December 2026: 4000 cyclic objects made on a worker were never
+    collected, because Python's young-object counter drops when older objects are freed by
+    reference count (there: deferred deletions of earlier tests) and read 3 with all the garbage
+    alive. The timer now also sweeps the youngest generation every few ticks."""
+    import gc
+    import threading
+    from PySide6.QtWidgets import QApplication
+    from app import main_gc
+    main_gc._timer = None
+    try:
+        main_gc.install(QApplication.instance(), ms=10)
+        seen = []
+
+        class Tracked:
+            def __del__(self):
+                seen.append(threading.current_thread() is threading.main_thread())
+
+        def make_garbage():
+            for _ in range(500):
+                a, b = Tracked(), Tracked()
+                a.other, b.other = b, a
+        old = [[] for _ in range(20000)]               # older objects, counted out by a collection
+        gc.collect()
+        t = threading.Thread(target=make_garbage)
+        t.start(); t.join()
+        del old                                         # freed by reference count: the counter drops
+        assert gc.get_count()[0] <= gc.get_threshold()[0] and seen == []   # the thresholds see nothing
+        qtbot.waitUntil(lambda: len(seen) == 1000, timeout=10000)
+        assert all(seen)                                # and still on the GUI thread
+    finally:
+        if main_gc._timer is not None:
+            main_gc._timer.stop()
+        main_gc._timer = None
+
+
 def test_crash_launch_installs_the_gui_thread_collector():
     src = open(os.path.join(ROOT, "app", "ui.py"), encoding="utf-8").read()
     launch = src[src.index("\ndef launch("):]

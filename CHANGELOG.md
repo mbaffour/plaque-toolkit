@@ -303,6 +303,11 @@ One drawn value does: the R app's bar and whisker under "per plaque" (next secti
   GUI thread only (`app/main_gc.py`; reproduction: 16 of 16 crashes before, 0 of 12 after).
   The unmodified app was never seen to crash this way; with a Batch running, redrawing the
   Analyze or agreement figure did hand old canvases to a worker thread (0 after the change).
+  A weakness of the first version of that collector, found on CI with Python 3.12: it followed
+  Python's young-object counter only, and that counter drops when older objects are freed, so
+  after a large release garbage could stay uncollected while the app was idle (memory only; no
+  crash, no wrong result). The collector now also sweeps the youngest generation every ten
+  seconds.
 * The training store migrates older catalogs instead of writing rows under the wrong header, and
   reports a store that cannot be written.
 
