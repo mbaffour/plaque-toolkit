@@ -420,3 +420,46 @@ def test_uxa2_r_presets_size_the_figure_text_and_key_and_custom_is_unchanged():
             assert sizes and min(sizes) >= 6.0, (name, sorted(set(sizes)))
         assert "%.2fpx" % (0.8 * base) in g["key"]           # the key in the figure's font size
         assert g["where"] in ("beside", "below")
+
+
+def test_uxa2_r_long_names_stand_upright_and_the_figure_grows():
+    got = _r_eval(
+        'ui_in <- list(group = "group", replicate = "replicate", value = "diameter_mm", order = "", unit = "auto",'
+        ' param = "auto", equal_var = "auto", show_points = TRUE, vfill = "auto", center = "mean", error = "auto",'
+        ' show_n = TRUE, frame = FALSE, show_sig = TRUE, annotate = "auto", log_y = FALSE, title = "", ylab = "",'
+        ' xlab = "", palette_name = "", palette = "", width = 8, height = 5.2, dpi = 300, place_key = TRUE,'
+        ' font_family = "sans", font_family_custom = "", base_size = 14, axis_color = "#33413c",'
+        ' axis_line_width = 0.6, size_preset = "single")\n'
+        'set.seed(1); d <- expand.grid(k = 1:6, p = paste0("p", 1:3), g = sprintf("MG1655 + phage variant %02d (long name)", 1:12))\n'
+        'out <- NULL\n'
+        'testServer(app, {\n'
+        '  raw(data.frame(group = d$g, replicate = d$p, diameter_mm = round(rnorm(nrow(d), 2, .25), 3))); do.call(session$setInputs, ui_in)\n'
+        '  g <- make_main()\n'
+        '  notes <- figure_notes()\n'
+        '  out <<- list(angle = g$theme$axis.text.x$angle, h = fig_size()$h, names = fig_size()$names_in, w = fig_size()$w)\n'
+        '  out$notes <<- notes\n'
+        '  session$setInputs(size_preset = "custom")\n'
+        '  out$custom_angle <<- make_main()$theme$axis.text.x$angle; out$custom_h <<- fig_size()$h\n'
+        '})\n'
+        'cat(jsonlite::toJSON(out, auto_unbox = TRUE, digits = NA), "\\n")\n')
+    assert got["angle"] == 90 and got["w"] * 25.4 == pytest.approx(85)
+    assert got["names"] > 1 and got["h"] * 25.4 == pytest.approx(80 + got["names"] * 25.4)
+    assert got["custom_angle"] == 45 and got["custom_h"] == 5.2
+    said = " ".join(got["notes"])
+    assert "Single column (85 mm) sets width, height, base font size (9 pt)" in said and "stood upright" in said
+
+
+def test_uxa2_the_zip_of_a_preset_has_the_column_figure_and_its_key():
+    import io
+    import zipfile
+    from PIL import Image
+    df = A.read_upload(EXAMPLE)[0]
+    sel = _sel(df, size_preset="single")
+    z = zipfile.ZipFile(io.BytesIO(A.zip_bytes(df, A.compute(df, sel), sel, "d.csv", b"x")))
+    names = z.namelist()
+    assert Image.open(io.BytesIO(z.read("violin_diameter_mm.png"))).size[0] / 300.0 * 25.4 <= 85
+    for f in ("violin_diameter_mm_legend_key.png", "violin_diameter_mm_legend_key.svg",
+              "violin_diameter_mm_legend_text.txt"):
+        assert f in names, names
+    assert json.loads(z.read("run_config_diameter_mm.json"))["size_scale"] == 0.65
+    assert min(_svg_font_sizes(z.read("violin_diameter_mm_legend_key.svg").decode() * 2)) >= 6.0

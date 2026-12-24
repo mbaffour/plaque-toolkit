@@ -1870,7 +1870,14 @@ server <- function(input, output, session) {
   })
   fig_size <- reactive({
     ps_ <- size_preset(input$size_preset)
-    if (!is.null(ps_)) return(list(w = ps_$w, h = ps_$h))
+    if (!is.null(ps_)) {
+      # L12 UXA-2: names too long to sit level are stood upright in a column width (a 45 degree name
+      # takes its margin from the plot), and the figure GROWS by their length so the plot keeps its height
+      lev <- tryCatch(levels(dat()$group), error = function(e) NULL)
+      tall <- length(lev) > 0 && (sum(nchar(lev)) * ps_$base_size / 14 > 55 || length(lev) > 8)
+      names_in <- if (tall) max(0, max(name_width_in(lev, ps_$base_size)) - 0.3) else 0
+      return(list(w = ps_$w, h = ps_$h + names_in, names_in = names_in, upright = tall))
+    }
     w <- suppressWarnings(as.numeric(input$width)); h <- suppressWarnings(as.numeric(input$height))
     list(w = if (length(w) == 1 && is.finite(w) && w > 0) w else 8,
          h = if (length(h) == 1 && is.finite(h) && h > 0) h else 5.2)
@@ -2080,7 +2087,7 @@ server <- function(input, output, session) {
   # brackets / stars, in the axis' own units) is raised so the n block sits above them
   n_headroom <- function(head, bottom) {
     if (!isTRUE(input$show_n)) return(head)
-    panel_h <- max(1.5, fig_size()$h - 1.3)
+    panel_h <- max(1.5, fig_size()$h - 1.3 - (fig_size()$names_in %||% 0))
     frac <- min(0.4, n_plan()$height_in / panel_h)
     head + (head - bottom) * frac / (1 - frac)
   }
@@ -2241,7 +2248,9 @@ server <- function(input, output, session) {
             axis.ticks = element_line(linewidth = lk$axis_line_width, color = lk$axis_color))
     # CT-R1 F17: long or many sample names are tilted instead of printed on top of each other
     # CT-R2 N2c: the left margin is sized from the sample names, so the first tilted name is never clipped
-    if (sum(nchar(levels(d$group))) * lk$base_size / 14 > 55 || nlevels(d$group) > 8)
+    if (isTRUE(fig_size()$upright))     # L12 UXA-2
+      g <- g + theme(axis.text.x = element_text(face = "bold", angle = 90, hjust = 1, vjust = 0.5))
+    else if (sum(nchar(levels(d$group))) * lk$base_size / 14 > 55 || nlevels(d$group) > 8)
       g <- g + theme(axis.text.x = element_text(face = "bold", angle = 45, hjust = 1, vjust = 1),
                  plot.margin = margin(t = 16, r = 12, b = 6,
                                       l = tilted_left_margin_pt(levels(d$group), lk$base_size, plot_w_in())))
@@ -2403,12 +2412,21 @@ server <- function(input, output, session) {
                             paste(sm$recoloured, collapse = ", "), if (length(sm$recoloured) > 1) "they were" else "it was"))
     # CT-R2 N2: long sample names at a large font eat the panel (the names are tilted and need height
     # of their own); say so instead of leaving a figure with no plot in it
-    tilted <- sum(nchar(levels(d$group))) * look()$base_size / 14 > 55 || nlevels(d$group) > 8
+    tilted <- !isTRUE(fig_size()$upright) &&
+      (sum(nchar(levels(d$group))) * look()$base_size / 14 > 55 || nlevels(d$group) > 8)
     if (tilted) {
       room <- fig_size()$h - tilted_label_height_in(levels(d$group), look()$base_size) - 4.5 * look()$base_size / 72
       if (room < 1.5)
         out <- c(out, sprintf("The sample names are long for this font size and figure size, so the plot itself is only about %.1f in tall. Make the figure taller, lower the base font size, or shorten the names.",
                               max(room, 0)))
+    }
+    ps_ <- size_preset(input$size_preset)        # L12 UXA-2: say what the preset set, and any growth
+    if (!is.null(ps_)) {
+      out <- c(out, sprintf("%s sets width, height, base font size (%g pt) and line widths: those boxes, and a paper style's font size and line width, do not apply while it is chosen.",
+                            names(SIZE_CHOICES)[SIZE_CHOICES == input$size_preset], ps_$base_size))
+      if (isTRUE(fig_size()$names_in > 0))
+        out <- c(out, sprintf("The sample names are stood upright and the figure is %.1f in taller, so that the plot keeps its height.",
+                              fig_size()$names_in))
     }
     unique(c(out, key_place()$note, look()$notes))
   })
