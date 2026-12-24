@@ -596,6 +596,8 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
             out += (", with an intraclass correlation coefficient ICC(A,1) = %s (95%% CI %s to %s): "
                     "%s agreement, graded on the interval (Koo & Li 2016)"
                     % (_plain(icc), _plain(s["icc_lo"]), _plain(s["icc_hi"]), grade))
+            if s["icc_lo"] < -1 or s["icc_hi"] > 1:     # L12 SCI-S4: printed as computed, explained
+                out += " (ANOVA-based limits can fall outside -1 to 1)"
         else:
             out += ", with an intraclass correlation coefficient ICC(A,1) = %s" % _plain(icc)
         if _finite(s.get("ccc")):
