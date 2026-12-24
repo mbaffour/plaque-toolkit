@@ -202,3 +202,21 @@ def test_web_wording_calls_precise_not_validated_as_the_readme_does(rel):
     assert "Precise is in-house and not validated" in text
     assert "validated code" not in text and "validated in-process code" not in text
     assert "In-house, not validated;" in read("README.md")
+
+
+# --------------------------------------------------------------------------- V-docs-10
+@pytest.mark.parametrize("turn", [5, 6, 7, 8])
+def test_a_quarter_turned_tiff_is_read_without_an_opencv_error_line(tmp_path, turn):
+    from PIL import Image
+    stored = (np.arange(40 * 60).reshape(40, 60) % 251).astype(np.uint16) * 257
+    path = str(tmp_path / "t.tif")
+    Image.fromarray(stored).save(path, tiffinfo={274: turn})
+    code = ("import sys, numpy as np; sys.path.insert(0, %r); import plaque_size_tool as p; "
+            "np.save(%r, p.read_image_bgr(%r))" % (ROOT, str(tmp_path / "a.npy"), path))
+    out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert "ERROR" not in out.stdout + out.stderr
+    upright = {5: lambda a: a.T, 6: lambda a: np.rot90(a, -1),
+               7: lambda a: np.rot90(a, 2).T, 8: lambda a: np.rot90(a, 1)}[turn](stored >> 8)
+    assert np.array_equal(np.load(str(tmp_path / "a.npy"))[:, :, 0], upright)

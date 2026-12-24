@@ -41,12 +41,20 @@ def read_image_bgr(path):
     if ext in ('.heic', '.heif', '.jpg', '.jpeg'):
         im = ImageOps.exif_transpose(Image.open(path).convert('RGB'))
         return cv2.cvtColor(np.array(im), cv2.COLOR_RGB2BGR)
-    img = cv2.imread(path)
+    # L12 V-docs-10: cv2.imread cannot read a TIFF tagged with a quarter turn (orientation 5-8)
+    # and prints a raw [ERROR ...] line while failing, so such a file goes straight to the reader
+    # that works; the pixels are the same
+    by_hand_first = _tiff_orientation(path) in (5, 6, 7, 8)
+    img = None if by_hand_first else cv2.imread(path)
     if img is not None:
         return _ensure_bgr(img)
     img = _read_tiff_orientation_by_hand(path)
     if img is not None:
         return img
+    if by_hand_first:                        # not readable that way either: as before
+        img = cv2.imread(path)
+        if img is not None:
+            return _ensure_bgr(img)
     im = Image.open(path)
     if im.mode.startswith('I;16'):
         # L12 ROB-F2: convert('RGB') clips 16-bit values at 255 (an all-white image); keep
@@ -60,6 +68,23 @@ def read_image_bgr(path):
 _ORIENT = {2: np.fliplr, 3: lambda a: np.rot90(a, 2), 4: np.flipud,
            5: lambda a: a.swapaxes(0, 1), 6: lambda a: np.rot90(a, -1),
            7: lambda a: np.rot90(a, 2).swapaxes(0, 1), 8: lambda a: np.rot90(a, 1)}
+
+
+def _tiff_orientation(path):
+    """The orientation tag of a classic TIFF's first page, from its header; None for any other
+    file or without the tag."""
+    with open(path, 'rb') as fh:
+        head = fh.read(8)
+        order = {b'II': 'little', b'MM': 'big'}.get(head[:2])
+        if order is None or int.from_bytes(head[2:4], order) != 42:
+            return None
+        fh.seek(int.from_bytes(head[4:8], order))
+        count = int.from_bytes(fh.read(2), order)
+        entries = fh.read(12 * count)
+    for at in range(0, len(entries) - 11, 12):
+        if int.from_bytes(entries[at:at + 2], order) == 274:
+            return int.from_bytes(entries[at + 8:at + 10], order)
+    return None
 
 
 def _read_tiff_orientation_by_hand(path):
