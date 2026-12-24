@@ -83,9 +83,10 @@ def _read_bgr(path):
     return bgr
 
 
-# The dish circle as the desktop Measure canvas draws it (app/plaque_canvas.py _draw_plate:
-# QColor(255, 165, 0), dashed). A test reads that line, so the two cannot drift apart.
-DISH_RGB, DISH_STYLE = (255, 165, 0), "dashed"
+# L12 V-web-4 (legend-key rule): the dish circle, dashed as on the desktop Measure canvas, in a
+# colour NO plaque class has. The canvas's orange (255, 165, 0) could not be told from "classic
+# detector only" (255, 170, 0) in the key. Red reads on dark and on pale lawns.
+DISH_RGB, DISH_STYLE = (228, 26, 28), "dashed"
 DISH_NAME = "dish outline used for the mm scale"
 
 
