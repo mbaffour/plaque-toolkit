@@ -10,6 +10,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
+import zipfile
 
 import pandas as pd
 import pytest
@@ -360,3 +363,103 @@ def test_UXA17_r_shows_no_server_path(monkeypatch):
         'cat(jsonlite::toJSON(list(s = paste(out, collapse = " ")), auto_unbox = TRUE), "\\n")\n'))
     assert got["s"].startswith("No paper style (looked for no_paper_style.json, named by CFU_PAPER_STYLE)"), got
     assert os.sep not in got["s"]
+
+
+# --------------------------------------------------------------------------- UXA-9 / 8: the web apps
+def _serve(cmd, cwd, port, tmp):
+    """Start a server on `port`, wait until it answers, stop it (and only it) afterwards."""
+    log = open(os.path.join(str(tmp), "server_%d.log" % port), "w")
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(600):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:%d/" % port, timeout=2)
+                break
+            except Exception:                                  # noqa: BLE001
+                assert proc.poll() is None, open(log.name).read()[-2000:]
+                time.sleep(0.2)
+        yield "http://127.0.0.1:%d/" % port
+    finally:
+        proc.terminate()
+        proc.wait(timeout=30)
+        log.close()
+
+
+@pytest.fixture(scope="module")
+def web(tmp_path_factory):
+    pytest.importorskip("shiny")
+    yield from _serve([sys.executable, "-B", "-m", "shiny", "run", "--host", "127.0.0.1", "--port", "9321",
+                       os.path.join(APP, "app_py.py")], APP, 9321, tmp_path_factory.mktemp("web"))
+
+
+@pytest.fixture(scope="module")
+def rweb(tmp_path_factory):
+    exe = shutil.which("Rscript")
+    if not exe:
+        pytest.skip("R not installed")
+    tmp = tmp_path_factory.mktemp("rweb")
+    copy = os.path.join(str(tmp), "app")
+    os.makedirs(copy)
+    for n in ("app.R", "example_data_wide.csv", "example_data_long.csv"):
+        shutil.copy(os.path.join(APP, n), copy)
+    yield from _serve([exe, "-e", "shiny::runApp('.', port = 9322, host = '127.0.0.1', launch.browser = FALSE)"],
+                      copy, 9322, tmp)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    sync = pytest.importorskip("playwright.sync_api")
+    with sync.sync_playwright() as p:
+        b = p.chromium.launch(channel="chrome")
+        yield b
+        b.close()
+
+
+def _open(browser, url, fig_selector):
+    page = browser.new_page(viewport={"width": 1440, "height": 900}, accept_downloads=True)
+    page.goto(url)
+    page.click("#load_example")
+    page.wait_for_selector(fig_selector, timeout=90000)
+    page.wait_for_timeout(2500)
+    return page
+
+
+def _renders_while_typing(page, output, box, text):
+    page.evaluate("name => { window.n = 0; $(document).on('shiny:value', e => { if (e.name === name) window.n++; }); }",
+                  output)
+    page.click(box)
+    page.keyboard.type(text, delay=400)             # slower than Shiny's 250 ms, faster than 800 ms
+    page.wait_for_timeout(5000)
+    return page.evaluate("window.n")
+
+
+def test_UXA9_web_title_redraws_once_typing_stops_and_downloads_are_current(web, browser):
+    page = _open(browser, web, "#fig_preview img")
+    assert _renders_while_typing(page, "fig_preview", "#title", "Plaques") == 1
+    page.keyboard.type(" now", delay=50)
+    with page.expect_download() as dl:              # at once: leaving the box sends the text
+        page.click("#dl_svg")
+    with open(dl.value.path(), encoding="utf-8") as fh:
+        assert "Plaques now" in fh.read()
+    page.close()
+
+
+def test_UXA8_web_result_and_downloads_are_above_the_figure(web, browser):
+    page = _open(browser, web, "#fig_preview img")
+    fig_y = page.locator("#fig_preview img").bounding_box()["y"]
+    for sel in ("#result_line", "#dl_png", "#dl_svg", "#dl_pdf", "#dl_key", "#dl_zip", "#place_key"):
+        box = page.locator(sel).bounding_box()
+        assert box and box["y"] < fig_y, (sel, box, fig_y)
+    line = page.inner_text("#result_line")
+    assert line == "one-way ANOVA, p < 0.001 · unit: plate · N = 3 plates per sample", line
+    with page.expect_download() as dl:
+        page.click("#dl_zip")
+    names = zipfile.ZipFile(dl.value.path()).namelist()
+    assert any(n.startswith("input_") for n in names) and any("legend_key" in n for n in names), names
+    page.close()
+
+
+def test_UXA9_r_title_redraws_once_typing_stops(rweb, browser):
+    page = _open(browser, rweb, "#violin img")
+    assert _renders_while_typing(page, "violin", "#title", "Plaques") == 1
+    page.close()

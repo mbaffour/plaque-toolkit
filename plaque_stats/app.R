@@ -1527,6 +1527,11 @@ n_label_plan <- function(n, plates, superplot, slot_in, base_size = 14, family =
 ui <- fluidPage(
   # CT-R2 N9: an empty icon, so the browser's /favicon.ico request does not end in a 404 in the console
   tags$head(tags$link(rel = "icon", href = "data:,")),
+  # L12 UXA-9: a text box sends its value once typing has stopped for 800 ms, not on every key; leaving
+  # the box (also to click a download) still sends it at once
+  tags$head(tags$script(HTML(paste0(
+    "(function() { var b = window.Shiny && Shiny.inputBindings.bindingNames['shiny.textInput']; ",
+    "if (b) b.binding.getRatePolicy = function() { return {policy: 'debounce', delay: 800}; }; })();")))),
   titlePanel("Plaque Stats & Violins"),
   sidebarLayout(
     sidebarPanel(

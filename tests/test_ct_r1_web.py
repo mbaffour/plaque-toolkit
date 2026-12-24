@@ -476,7 +476,7 @@ def test_a_browser_preview_equals_download_and_failed_upload(browser_page, tmp_p
     import base64
     page, srv = browser_page(os.path.join(PS_DIR, "app_py.py"), tmp_path)
     off = "() => [...document.querySelectorAll('a.shiny-download-link.ct-off')].length"
-    assert page.evaluate(off) == 8
+    assert page.evaluate(off) == 9
     page.click("#load_example"); _idle(page, 3)
     assert page.evaluate(off) == 0
     src = page.get_attribute("#fig_preview img", "src")
@@ -490,7 +490,7 @@ def test_a_browser_preview_equals_download_and_failed_upload(browser_page, tmp_p
     page.set_input_files("#file", bad); _idle(page, 2)
     assert "Could not use bad.csv" in page.inner_text("#messages")
     assert page.query_selector("#fig_preview img") is None
-    assert page.evaluate(off) == 8
+    assert page.evaluate(off) == 9
 
 
 # =========================================================================== B: agreement, the rest

@@ -622,6 +622,22 @@ def sensitivity_line(a):
     return app_words("Sensitivity: " + t) if t else ""
 
 
+def result_words(a):
+    """L12 UXA-8: the analysis in one line: test, p, statistical unit, N."""
+    unit = "plate" if a["unit"] == "replicate" else "plaque"
+    if a["mode"] == "grouped":
+        c = a["comp"]
+        nsig = int((c["p"] < 0.05).sum()) if len(c) else 0
+        ns = sorted({int(v) for col in ("n_subgroup", "n_control") if col in c for v in c[col]})
+        n = "" if not ns else " · N = %s %ss per cell" % (
+            ns[0] if len(ns) == 1 else "%d to %d" % (ns[0], ns[-1]), unit)
+        return "%d of %d comparisons with %s have p < 0.05 · unit: %s%s" % (nsig, len(c), a["control"], unit, n)
+    o = a["omni"]
+    nun = o.get("n_per_group") or {r["group"]: int(r["n_units"]) for _, r in a["summ"].iterrows()}
+    return "%s, %s · unit: %s · N = %s" % (o["test"], ps.p_text(o["p"]), unit,
+                                          ps._n_list(nun, a["unit"]))
+
+
 def detail_lines(a):
     """The short lines under the status line: test choice, then sensitivity."""
     return [x for x in (test_choice_line(a), sensitivity_line(a)) if x]
@@ -755,6 +771,12 @@ a.shiny-download-link.ct-off { pointer-events: none; opacity: .45; }
 }
 """
 JS = """
+/* L12 UXA-9: a text box sends its value once typing has stopped for 800 ms, not on every key.
+   Leaving the box (also to click a download) still sends it at once. */
+(function() {
+  var b = window.Shiny && Shiny.inputBindings.bindingNames['shiny.textInput'];
+  if (b) b.binding.getRatePolicy = function() { return {policy: 'debounce', delay: 800}; };
+})();
 /* CT-R1 F24: downloads are disabled until there is an analysis to download */
 /* CT-R2 N14: "Load example data" empties the file box (it kept the old file's name) */
 Shiny.addCustomMessageHandler('ct_clear_file', function(m) {
@@ -838,16 +860,19 @@ app_ui = ui.page_sidebar(
     ui.output_ui("messages"),
     ui.navset_tab(
         ui.nav_panel("Plot",
+                     # L12 UXA-8: the result and every download before the figure, on the first screen
+                     ui.div(ui.output_text("result_line"), class_="fw-bold my-2"),
+                     ui.div(ui.download_button("dl_png", "PNG"),
+                            ui.download_button("dl_svg", "SVG (editable)"),
+                            ui.download_button("dl_pdf", "PDF (editable)"),
+                            ui.download_button("dl_key", "Legend key (PNG + SVG + PDF)"),
+                            ui.download_button("dl_zip", "Download EVERYTHING (ZIP)", class_="btn-primary"),
+                            ui.input_checkbox("place_key", "Place key on figure", True)),
                      ui.output_ui("fig_preview"),
                      ui.div(ui.output_text("size_text"), class_="ct-status", id="size_line"),
                      ui.div(ui.output_text("status"), class_="ct-status"),
                      # CT-R3: the test choice (normality gate) and the Sensitivity line, on screen
                      ui.div(ui.output_text("detail"), class_="ct-status ct-msg", id="detail_line"),
-                     ui.div(ui.download_button("dl_png", "PNG"),
-                            ui.download_button("dl_svg", "SVG (editable)"),
-                            ui.download_button("dl_pdf", "PDF (editable)"),
-                            ui.download_button("dl_key", "Legend key (PNG + SVG + PDF)"),
-                            ui.input_checkbox("place_key", "Place key on figure", True)),
                      ui.h6("Legend text starter"),
                      ui.output_text_verbatim("key_text"),
                      ui.tags.button("Copy", class_="btn btn-sm btn-outline-secondary",
@@ -1121,6 +1146,10 @@ def server(input, output, session):
         return ui.img(src=src, alt="figure preview (the same image as the PNG download)")
 
     @render.text
+    def result_line():
+        return result_words(analysis())
+
+    @render.text
     def size_text():
         r = result()
         req("ok" in r)
@@ -1235,12 +1264,19 @@ def server(input, output, session):
     def dl_pairwise():
         yield ps.csv_text(_pairwise_df(analysis()))
 
-    @render.download(filename=lambda: "plaque_stats_all.zip")
-    def dl_all():
+    def _zip_all():
         r = result()
         req("ok" in r)
         name, data = source.get()
-        yield zip_bytes(raw.get(), r["ok"], r["sel"], name, data)
+        return zip_bytes(raw.get(), r["ok"], r["sel"], name, data)
+
+    @render.download(filename=lambda: "plaque_stats_all.zip")
+    def dl_all():
+        yield _zip_all()
+
+    @render.download(filename=lambda: "plaque_stats_all.zip")
+    def dl_zip():                                   # the same ZIP, from the top of the Plot tab
+        yield _zip_all()
 
 
 app = App(app_ui, server, static_assets={"/guide": HERE})   # serves GUIDE.html + its assets at /guide/
