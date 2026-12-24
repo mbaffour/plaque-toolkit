@@ -29,7 +29,7 @@ import numpy as np
 import cv2
 import pandas as pd
 
-from PySide6.QtCore import Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal
+from PySide6.QtCore import Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent
 from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPolygonF, QFont,
                            QTransform, QKeySequence, QShortcut, QFontDatabase)
 from PySide6.QtWidgets import (
@@ -219,6 +219,23 @@ def _pt(e):
         return e.pos()
 
 
+# L12 UX-U3: trackpad finger travel (px) that zooms as much as one mouse-wheel notch
+_PIXELS_PER_NOTCH = 60.0
+
+
+def _wheel_factor(e):
+    """Zoom factor of one wheel event, in proportion to how far it scrolled (1.0 for a sideways
+    swipe). A mouse-wheel notch (angle 120) is 1.2; a trackpad sends many small events, which
+    used to count as a whole notch each (ten of them: 6.2x)."""
+    dy, px = e.angleDelta().y(), e.pixelDelta()
+    # a trackpad has scroll phases and pixel distances; a mouse wheel has neither
+    if not px.isNull() and (e.phase() != Qt.NoScrollPhase or e.angleDelta().isNull()):
+        steps = px.y() / _PIXELS_PER_NOTCH
+    else:
+        steps = dy / 120.0
+    return 1.2 ** max(-3.0, min(3.0, steps))
+
+
 class _View(QGraphicsView):
     """Image view. Wheel / +/- = zoom-at-cursor (clamped). In Select tool: drag = pan,
     click = toggle one plaque, Shift+drag = box-select, Ctrl+drag = box-deselect. Middle-drag
@@ -249,6 +266,7 @@ class _View(QGraphicsView):
         self._sb_drag = False      # dragging the scale bar
         self._sb_last = None
         self._fitting = False
+        self._zoom_anchor = None   # (viewport pos, image point) the running zoom is centred on
 
     def _page(self):
         """The scroll area the editor's tab sits in (None outside the app)."""
@@ -269,7 +287,7 @@ class _View(QGraphicsView):
         # the PAGE, so the rows below the image stay reachable; it zooms when Ctrl is held, when
         # the image has the focus (click it first), or when the page does not scroll.
         if (e.modifiers() & Qt.ControlModifier) or self.hasFocus() or not self._page_scrolls():
-            self.zoom_by(1.2 if e.angleDelta().y() > 0 else 1.0 / 1.2)
+            self.zoom_by(_wheel_factor(e), at=e.position())
         else:
             # handed to the page's scroll bar explicitly (Qt does not pass a synthesized wheel
             # event on to the parent, and this way every wheel event behaves the same)
@@ -287,7 +305,18 @@ class _View(QGraphicsView):
             finally:
                 self._fitting = False
 
-    def zoom_by(self, f):
+    def viewportEvent(self, e):
+        # L12 UX-U3: trackpad pinch
+        if e.type() == QEvent.NativeGesture and e.gestureType() == Qt.ZoomNativeGesture:
+            self.zoom_by(max(0.5, min(2.0, 1.0 + e.value())), at=e.position())
+            e.accept()
+            return True
+        return super().viewportEvent(e)
+
+    def zoom_by(self, f, at=None):
+        """Zoom by ``f`` (clamped). ``at`` = the viewport point that stays put (the cursor)."""
+        if f == 1.0:
+            return
         self.owner._auto_fit = False
         cur = self.transform().m11()
         fit = getattr(self.owner, "_fit_scale", cur) or cur
@@ -297,8 +326,26 @@ class _View(QGraphicsView):
             f = lo / cur
         elif target > hi:
             f = hi / cur
-        if abs(f - 1.0) > 1e-3:
+        if abs(f - 1.0) <= 1e-6:            # (small pinch / trackpad steps still count)
+            return
+        if at is None:
             self.scale(f, f)
+            return
+        # remember the image point under the cursor for as long as it stays there, so the
+        # whole-pixel rounding of the scroll bars cannot add up over many small steps
+        a = self._zoom_anchor
+        if a is None or (a[0] - at).manhattanLength() > 1 or \
+                (self.viewportTransform().map(a[1]) - at).manhattanLength() > 3:
+            a = (QPointF(at), self.viewportTransform().inverted()[0].map(at))
+            self._zoom_anchor = a
+        anchor = self.transformationAnchor()
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)
+        self.scale(f, f)
+        self.setTransformationAnchor(anchor)
+        d = self.viewportTransform().map(a[1]) - at
+        h, v = self.horizontalScrollBar(), self.verticalScrollBar()
+        h.setValue(h.value() + int(round(d.x())))
+        v.setValue(v.value() + int(round(d.y())))
 
     def mousePressEvent(self, e):
         pos = _pt(e)

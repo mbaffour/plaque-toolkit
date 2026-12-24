@@ -266,3 +266,77 @@ def test_the_fiji_map_carries_the_key_when_the_switch_is_on(editor, tmp_path):
     import plaque_gui as pgui
     want, _rect = pgui.place_key(off_map, fiji_export.map_key(len(editor.plaques)))
     assert np.array_equal(on_map, want)
+
+
+# --------------------------------------------------------------------------- UX-U3 zoom
+def _wheel(view, angle=(0, 0), pixel=(0, 0), pos=None, phase=None):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+    pos = pos or QPointF(view.viewport().rect().center())
+    ev = QWheelEvent(pos, QPointF(view.viewport().mapToGlobal(pos.toPoint())), QPoint(*pixel),
+                     QPoint(*angle), Qt.NoButton, Qt.NoModifier,
+                     Qt.NoScrollPhase if phase is None else phase, False)
+    QApplication.sendEvent(view.viewport(), ev)
+
+
+def _scale(view):
+    return view.transform().m11()
+
+
+def test_u3_a_wheel_notch_zooms_as_before_and_small_deltas_zoom_in_proportion(editor):
+    view = editor.view
+    s0 = _scale(view)
+    _wheel(view, angle=(0, 120))
+    assert _scale(view) / s0 == pytest.approx(1.2)
+    _wheel(view, angle=(0, -120))
+    assert _scale(view) == pytest.approx(s0)
+    for _ in range(10):
+        _wheel(view, angle=(0, 4))                   # was 1.2**10 = 6.2x
+    assert _scale(view) / s0 == pytest.approx(1.2 ** (40 / 120.0))
+
+
+def test_u3_a_sideways_swipe_does_not_zoom(editor):
+    from PySide6.QtCore import Qt
+    s0 = _scale(editor.view)
+    _wheel(editor.view, angle=(240, 0))
+    _wheel(editor.view, angle=(40, 0), pixel=(20, 0), phase=Qt.ScrollUpdate)
+    _wheel(editor.view)
+    assert _scale(editor.view) == pytest.approx(s0)
+
+
+def test_u3_trackpad_pixels_zoom_smoothly(editor):
+    from PySide6.QtCore import Qt
+    s0 = _scale(editor.view)
+    for _ in range(30):                              # 60 px of finger travel = one notch
+        _wheel(editor.view, angle=(0, 16), pixel=(0, 2), phase=Qt.ScrollUpdate)
+    assert _scale(editor.view) / s0 == pytest.approx(1.2)
+
+
+def test_u3_zoom_stays_centred_on_the_cursor(editor):
+    from PySide6.QtCore import QPointF, Qt
+    view = editor.view
+    for _ in range(6):
+        _wheel(view, angle=(0, 120))                 # zoomed in: there is room to scroll
+    c = view.viewport().rect().center()
+    pos = QPointF(c.x() + 90, c.y() - 60)
+    under = lambda: view.viewportTransform().inverted()[0].map(pos)
+    before = under()
+    for _ in range(40):
+        _wheel(view, pixel=(0, 3), phase=Qt.ScrollUpdate, pos=pos)
+    d = (under() - before) * _scale(view)            # drift on screen, px
+    assert abs(d.x()) <= 2 and abs(d.y()) <= 2
+
+
+def test_u3_pinch_zooms(editor):
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QNativeGestureEvent, QPointingDevice
+    from PySide6.QtWidgets import QApplication
+    view = editor.view
+    s0 = _scale(view)
+    pos = QPointF(view.viewport().rect().center())
+    for value in (0.25, 0.0005):
+        QApplication.sendEvent(view.viewport(), QNativeGestureEvent(
+            Qt.ZoomNativeGesture, QPointingDevice.primaryPointingDevice(), 2, pos, pos, pos, value,
+            QPointF(0, 0)))
+    assert _scale(view) / s0 == pytest.approx(1.25 * 1.0005, rel=1e-6)
