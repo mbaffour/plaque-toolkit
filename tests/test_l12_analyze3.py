@@ -279,3 +279,18 @@ def test_the_screen_sentence_is_the_zip_reports(tab, monkeypatch, tmp_path, grou
     paste = re.search(r"## Paste-ready sentence\n+> (.*)", md).group(1).strip()
     assert paste in screen.splitlines(), (paste, screen)
     assert re.search(r"\d %s(?![²\w])" % unit, paste) and name.lower() in paste.lower() and "(%s)" % unit not in paste
+
+
+# --------------------------------------------------------------------------- 5: "ref." (pin)
+@pytest.mark.parametrize("preset", ["single", "double"])
+def test_the_ref_label_never_falls_under_6_pt_in_a_preset_figure(preset):
+    rng = np.random.default_rng(1)
+    order = ["strain %02d" % i for i in range(12)]
+    df = pd.DataFrame([(g, "p%d" % p, float(rng.normal(1 + 0.3 * i, 0.05)))
+                       for i, g in enumerate(order) for p in range(3) for _ in range(6)],
+                      columns=["group", "replicate", "value"])
+    _, posthoc, _, _ = ps.run_stats(df, order, "auto", "auto")
+    opts = dict(ps.DEFAULTS, **{k: ps.SIZE_PRESETS[preset][k] for k in ("width", "height", "size_scale")})
+    fig = ps.plot_violin(df, order, opts, "diameter_mm", posthoc)
+    refs = [t.get_fontsize() for t in fig.axes[0].texts if t.get_text() == "ref."]
+    assert len(refs) == 1 and refs[0] >= 6.0
