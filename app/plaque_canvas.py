@@ -31,7 +31,7 @@ import pandas as pd
 
 from PySide6.QtCore import Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent
 from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPolygonF, QFont,
-                           QTransform, QKeySequence, QShortcut, QFontDatabase)
+                           QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLayout, QSizePolicy, QGraphicsView,
     QGraphicsScene, QGraphicsItem, QGraphicsEllipseItem, QGraphicsRectItem, QGraphicsPolygonItem,
@@ -109,6 +109,54 @@ TOOL_REGION = "region"
 TOOL_ERASE = "erase"
 TOOL_DISH = "dish"
 TOOL_SCALE = "scale"
+
+
+# L12 UX-U16: every line-type word of pgui.PLAQUE_CLASSES and its pen, so the canvas draws
+# whatever the exports and the legend key are told to draw
+_PEN_STYLES = {"solid": Qt.SolidLine, "dashed": Qt.DashLine, "dotted": Qt.DotLine,
+               "dashdot": Qt.DashDotLine}
+
+
+def _set_line_type(pen, style):
+    if style == "longdash":
+        pen.setDashPattern([9.0, 3.0])          # in pen widths; makes it a CustomDashLine
+    else:
+        pen.setStyle(_PEN_STYLES.get(style, Qt.SolidLine))
+
+
+# L12 UX-U15: a crosshair plus a small mark per tool, so the pointer shows which tool is active
+_CURSOR_CACHE = {}
+
+
+def _tool_cursor(tool):
+    if tool == TOOL_SELECT:
+        return QCursor(Qt.OpenHandCursor)          # drag = pan, click = select
+    if tool not in _CURSOR_CACHE:
+        pm = QPixmap(32, 32)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        for colour, width in ((QColor(0, 0, 0), 3.5), (QColor(255, 255, 255), 1.5)):
+            p.setPen(QPen(colour, width, Qt.SolidLine, Qt.RoundCap))
+            for x0, y0, x1, y1 in ((11, 2, 11, 8), (11, 14, 11, 20), (2, 11, 8, 11), (14, 11, 20, 11)):
+                p.drawLine(x0, y0, x1, y1)
+            if tool == TOOL_ADD:                   # plus
+                p.drawLine(18, 25, 29, 25); p.drawLine(23, 20, 23, 30)
+            elif tool == TOOL_FREEHAND:            # a freehand stroke
+                p.drawPolyline([QPoint(17, 28), QPoint(20, 21), QPoint(24, 28), QPoint(29, 20)])
+            elif tool == TOOL_REGION:              # a box
+                p.drawRect(18, 20, 11, 9)
+            elif tool == TOOL_ERASE:               # a cross
+                p.drawLine(19, 20, 28, 29); p.drawLine(28, 20, 19, 29)
+            elif tool == TOOL_DISH:                # the dish
+                p.drawEllipse(18, 19, 11, 11)
+            else:                                  # a ruler
+                p.drawLine(17, 27, 30, 27)
+                for x in (17, 21, 26, 30):
+                    p.drawLine(x, 27, x, 22)
+        p.end()
+        _CURSOR_CACHE[tool] = QCursor(pm, 11, 11)
+    return _CURSOR_CACHE[tool]
 
 
 def _circle_from_3(p1, p2, p3):
@@ -305,6 +353,22 @@ class _View(QGraphicsView):
             finally:
                 self._fitting = False
 
+    def show_tool_cursor(self):
+        self.viewport().setCursor(_tool_cursor(self.owner.tool))
+
+    def cancel_in_progress(self):
+        """L12 UX-U15: drop whatever the tool has half done. True when there was something."""
+        o, done = self.owner, False
+        if getattr(self, "_free_item", None) is not None:
+            self.scene().removeItem(self._free_item)
+            self._free_item = None; self._free_pts = []; done = True
+        if self._temp is not None:
+            self.scene().removeItem(self._temp)
+            self._temp = None; self._box_mode = None; done = True
+        if o._dish_pts or o._scale_pts:
+            o._clear_calib_markers(); done = True
+        return done
+
     def viewportEvent(self, e):
         # L12 UX-U3: trackpad pinch
         if e.type() == QEvent.NativeGesture and e.gestureType() == Qt.ZoomNativeGesture:
@@ -354,7 +418,7 @@ class _View(QGraphicsView):
         self._moved = False
         if e.button() == Qt.MiddleButton:
             self._panning = True; self._pan_last = pos
-            self.setCursor(Qt.ClosedHandCursor); return
+            self.viewport().setCursor(Qt.ClosedHandCursor); return
         if e.button() == Qt.RightButton:
             self.owner._erase_at(self._press_scene); return
         if e.button() != Qt.LeftButton:
@@ -363,7 +427,7 @@ class _View(QGraphicsView):
         # started on it used to move the bar and mark the plate edited (CT-R2 N12)
         if self.owner.tool == TOOL_SELECT and self.owner._sb_hit(self._press_scene):
             self._sb_drag = True; self._sb_last = self._press_scene
-            self.setCursor(Qt.SizeAllCursor); return
+            self.viewport().setCursor(Qt.SizeAllCursor); return
         tool = self.owner.tool
         if tool == TOOL_SELECT:
             mods = e.modifiers()
@@ -373,7 +437,7 @@ class _View(QGraphicsView):
                 self.scene().addItem(self._temp)
                 self._temp.setRect(QRectF(self._press_scene, self._press_scene)); return
             self._panning = True; self._pan_last = pos
-            self.setCursor(Qt.ClosedHandCursor); return
+            self.viewport().setCursor(Qt.ClosedHandCursor); return
         if tool == TOOL_ERASE:
             self.owner._erase_at(self._press_scene); return
         if tool == TOOL_ADD:
@@ -424,9 +488,9 @@ class _View(QGraphicsView):
 
     def mouseReleaseEvent(self, e):
         if self._sb_drag and e.button() == Qt.LeftButton:
-            self._sb_drag = False; self.setCursor(Qt.ArrowCursor); return
+            self._sb_drag = False; self.show_tool_cursor(); return
         if self._panning and e.button() in (Qt.LeftButton, Qt.MiddleButton):
-            self._panning = False; self.setCursor(Qt.ArrowCursor)
+            self._panning = False; self.show_tool_cursor()
             if e.button() == Qt.LeftButton and not self._moved and self.owner.tool == TOOL_SELECT:
                 self.owner._toggle_select_at(self.mapToScene(_pt(e)))
             return
@@ -478,7 +542,10 @@ class _View(QGraphicsView):
         elif k in (Qt.Key_0, Qt.Key_Home):
             self.owner._reset_view()
         elif k == Qt.Key_Escape:
-            self.owner._clear_selection()
+            if self.cancel_in_progress():
+                self.owner._update_hint("cancelled")
+            else:
+                self.owner._clear_selection()
         else:
             super().keyPressEvent(e)
 
@@ -570,6 +637,7 @@ class PlaqueCanvas(QWidget):
         self.scene.addPixmap(pm)
         self.scene.setSceneRect(QRectF(pm.rect()))
         self.view = _View(self); self.view.setScene(self.scene)
+        self.view.show_tool_cursor()
         self.view.setMinimumHeight(170)
 
         lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(6)
@@ -862,6 +930,7 @@ class PlaqueCanvas(QWidget):
             self._clear_calib_markers()
         if key in self._btns:
             self._btns[key].setChecked(True)
+        self.view.show_tool_cursor()
         if key == TOOL_DISH:
             self._update_hint("Set plate: click 3 points around the dish rim; the mm scale "
                               "re-calibrates to your circle.")
@@ -1315,10 +1384,8 @@ class PlaqueCanvas(QWidget):
             # colour and line style from the one class map the exports use (pgui.PLAQUE_CLASSES)
             _name, rgb, style = pgui.PLAQUE_CLASSES[pgui.plaque_class(p, bool(p.get("overlap")))]
             pen = QPen(_SEL if sel else QColor(*rgb), 2.4 if sel else 1.4); pen.setCosmetic(True)
-            if style == "dashed" and not sel:
-                pen.setStyle(Qt.DashLine)      # dashed + pink = "overlaps a neighbour"
-            elif style == "dotted" and not sel:
-                pen.setStyle(Qt.DotLine)       # dotted = counted, size not used (CT-R2 N3)
+            if not sel:                        # dashed = overlaps a neighbour, dotted = size
+                _set_line_type(pen, style)     # not used (CT-R2 N3)
             if p["kind"] == "circle":
                 r = float(p.get("radius", math.sqrt(max(p["area_pxl"], 1) / math.pi)))
                 cx, cy = p["center"]

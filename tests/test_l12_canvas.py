@@ -340,3 +340,106 @@ def test_u3_pinch_zooms(editor):
             Qt.ZoomNativeGesture, QPointingDevice.primaryPointingDevice(), 2, pos, pos, pos, value,
             QPointF(0, 0)))
     assert _scale(view) / s0 == pytest.approx(1.25 * 1.0005, rel=1e-6)
+
+
+# --------------------------------------------------------------------------- UX-U15 cursors, Esc
+def _click(editor, x, y, qtbot):
+    from PySide6.QtCore import QPointF, Qt
+    qtbot.mouseClick(editor.view.viewport(), Qt.LeftButton,
+                     pos=editor.view.mapFromScene(QPointF(x, y)))
+
+
+def _cursor_key(editor):
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    cur = editor.view.viewport().cursor()
+    pm = cur.pixmap()
+    if pm.isNull():
+        return ("shape", int(cur.shape().value))
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.WriteOnly)
+    pm.save(buf, "PNG")
+    return ("pixmap", bytes(data))
+
+
+def test_u15_every_tool_has_its_own_cursor_and_keeps_it_after_a_drag(editor, qtbot):
+    from PySide6.QtCore import QPoint, Qt
+    from app import plaque_canvas as pc
+    seen = {}
+    for tool in (pc.TOOL_SELECT, pc.TOOL_ADD, pc.TOOL_FREEHAND, pc.TOOL_REGION, pc.TOOL_ERASE,
+                 pc.TOOL_DISH, pc.TOOL_SCALE):
+        editor._set_tool(tool)
+        seen[tool] = _cursor_key(editor)
+    assert len(set(seen.values())) == 7
+    assert ("shape", int(Qt.ArrowCursor.value)) not in seen.values()
+    editor._set_tool(pc.TOOL_ADD)                 # a middle-button pan returns to the tool's cursor
+    vp = editor.view.viewport()
+    qtbot.mousePress(vp, Qt.MiddleButton, pos=QPoint(50, 50))
+    assert vp.cursor().shape() == Qt.ClosedHandCursor
+    qtbot.mouseRelease(vp, Qt.MiddleButton, pos=QPoint(50, 50))
+    assert _cursor_key(editor) == seen[pc.TOOL_ADD]
+
+
+@pytest.mark.parametrize("tool", ["dish", "scale"])
+def test_u15_escape_drops_the_clicked_calibration_points(editor, qtbot, monkeypatch, tool):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QInputDialog
+    monkeypatch.setattr(QInputDialog, "getDouble", lambda *a, **k: pytest.fail("asked for a size"))
+    editor._set_tool(tool)
+    n_items = len(editor.scene.items())
+    _click(editor, 300, 100, qtbot)
+    assert editor._dish_pts or editor._scale_pts
+    qtbot.keyClick(editor.view, Qt.Key_Escape)
+    assert not editor._dish_pts and not editor._scale_pts
+    assert len(editor.scene.items()) == n_items              # the dots are gone too
+    assert editor.tool == tool and "cancelled" in editor.hint.text() and not editor.dirty
+
+
+@pytest.mark.parametrize("tool", ["add", "region", "freehand", "select"])
+def test_u15_escape_cancels_a_drag_in_progress(editor, qtbot, monkeypatch, tool):
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    for name in ("_add_circle", "_add_point", "_detect_region", "_add_freehand", "_box_select"):
+        monkeypatch.setattr(editor, name, lambda *a, n=name: pytest.fail(n + " ran after Esc"))
+    editor._set_tool(tool)
+    vp = editor.view.viewport()
+    mods = Qt.ShiftModifier if tool == "select" else Qt.NoModifier
+
+    def mouse(kind, x, y, held):
+        p = QPointF(editor.view.mapFromScene(QPointF(x, y)))
+        QApplication.sendEvent(vp, QMouseEvent(kind, p, QPointF(vp.mapToGlobal(p.toPoint())),
+                                               Qt.LeftButton, held, mods))
+
+    n_items = len(editor.scene.items())
+    mouse(QEvent.MouseButtonPress, 100, 100, Qt.LeftButton)
+    mouse(QEvent.MouseMove, 200, 190, Qt.LeftButton)
+    assert len(editor.scene.items()) == n_items + 1          # the rubber band
+    qtbot.keyClick(editor.view, Qt.Key_Escape)
+    assert len(editor.scene.items()) == n_items
+    mouse(QEvent.MouseMove, 260, 240, Qt.LeftButton)
+    mouse(QEvent.MouseButtonRelease, 260, 240, Qt.NoButton)
+    assert len(editor.scene.items()) == n_items and not editor.dirty
+
+
+def test_u15_escape_with_nothing_in_progress_still_clears_the_selection(editor, qtbot):
+    from PySide6.QtCore import Qt
+    editor._select_all()
+    qtbot.keyClick(editor.view, Qt.Key_Escape)
+    assert not editor.selected
+
+
+# --------------------------------------------------------------------------- UX-U16 line types
+@pytest.mark.parametrize("style,pen", [("solid", "SolidLine"), ("dashed", "DashLine"),
+                                       ("dotted", "DotLine"), ("dashdot", "DashDotLine"),
+                                       ("longdash", "CustomDashLine")])
+def test_u16_the_canvas_draws_the_line_type_the_class_map_names(editor, monkeypatch, style, pen):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsPolygonItem
+    import plaque_gui as pgui
+    monkeypatch.setattr(pgui, "PLAQUE_CLASSES",
+                        {k: (v[0], v[1], style) for k, v in pgui.PLAQUE_CLASSES.items()})
+    editor._render()
+    outlines = [i for i in editor._overlay
+                if isinstance(i, (QGraphicsEllipseItem, QGraphicsPolygonItem))]
+    assert outlines and {i.pen().style() for i in outlines} == {getattr(Qt, pen)}
