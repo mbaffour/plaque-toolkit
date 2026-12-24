@@ -11,7 +11,7 @@ import matplotlib
 matplotlib.use("QtAgg")   # set before any pyplot/canvas use (frozen-app safe)
 
 import pandas as pd
-from PySide6.QtCore import Qt, QSettings, QThreadPool, QTimer, QItemSelectionModel, QRect, QPoint, QSize
+from PySide6.QtCore import Qt, QEventLoop, QSettings, QThreadPool, QTimer, QItemSelectionModel, QRect, QPoint, QSize
 from PySide6.QtGui import (QPixmap, QIcon, QKeySequence, QShortcut, QAction, QDesktopServices,
                            QFont, QActionGroup)
 from PySide6.QtCore import QUrl
@@ -435,6 +435,38 @@ def _compact_toolbar(ed):
         more.setToolTip("Single exports, plaque labels, scale bar, select all.")
 
 
+class _EditorFiles:
+    """The editor's own file-writing code (PlaqueCanvas.save / export_all) run on a copy of what it
+    reads, so it can work off the UI thread (L12 SP-3) without a second version of it. The copy is
+    taken on the UI thread; what the code would do to widgets is only noted in `after`, for the UI
+    thread to do once the files are written."""
+    _FIELDS = ("det", "image_path", "out_dir", "ppm", "orig_bgr", "lawn_gray", "plate", "label_mode",
+               "key_on_figure", "_scalebar_mm", "_scalebar_anchor", "_scalebar_rgb",
+               "_calib_source", "_det_uids")
+
+    def __init__(self, editor):
+        self.after = []
+        for name in self._FIELDS:
+            setattr(self, name, getattr(editor, name))
+        self._plaques = [dict(p) for p in editor.plaques]
+
+    def __getattr__(self, name):               # everything else: the editor's code, on this copy
+        try:
+            found = vars(PlaqueCanvas)[name]
+        except KeyError:
+            raise AttributeError(name) from None
+        return found.__get__(self) if hasattr(found, "__get__") else found
+
+    def mark_saved(self):
+        self.after.append(("mark_saved", ()))
+
+    def _update_hint(self, msg=None):
+        self.after.append(("_update_hint", (msg,)))
+
+    def _open_folder(self, path):
+        self.after.append(("_open_folder", (path,)))
+
+
 class MeasureTab(QWidget):
     _SEL_HINT = ("Tip: click a plaque on the image to highlight its row here (and vice-versa). "
                  "Select rows and press Ctrl+C to copy them for Excel.")
@@ -485,6 +517,12 @@ class MeasureTab(QWidget):
         self._det_settings = None  # (engine key, watershed) the result on screen was made with
         self._dish_msg = None      # why a Dish action could not rescale (shown under the card)
         self._key_on = False       # "Place key on figure" for the first plate (UX-U11, UX-U18)
+        # L12 SP-3: files are written by a thread of their own, so a save never waits for a
+        # batch or a detection
+        self._save_pool = QThreadPool(self); self._save_pool.setMaxThreadCount(1)
+        self._save_pool.setStackSize(WORKER_STACK_BYTES)
+        self._save_loop = None     # the QEventLoop that is waiting for that thread
+        self._save_error = None
         self._small_msg = ""       # what the background Small pass says about this plate (ACC-3)
         self._small_stop = None    # threading.Event of the running check, set = not wanted
         self.orient_btn = QPushButton("Orient ▾")
@@ -1364,6 +1402,11 @@ class MeasureTab(QWidget):
                                    on_change=self.refresh_table,
                                    face=style.LIGHT["surface"])
         _compact_toolbar(self.editor)
+        for b in self.editor.findChildren(QPushButton, "Primary"):              # "Export all"
+            b.clicked.disconnect(); b.clicked.connect(lambda _=False: self.export_all())
+        everything = self.editor.more_menu.actions()[0]                         # its twin in More
+        everything.triggered.disconnect()
+        everything.triggered.connect(lambda _=False: self.export_all())
         self.mode_help.setVisible(False)           # its line now names the photo (UX-U4)
         self.editor.key_cb.setChecked(key_on)
         self.editor._update_hint()                 # the normal hint, not "legend key placed on"
@@ -1721,17 +1764,64 @@ class MeasureTab(QWidget):
             QMessageBox.information(self, "Saved", messages.plain(
                 f"Results written to:\n{self.editor.out_dir}"))
 
+    # -- writing files off the UI thread (L12 SP-3) --------------------------- #
+    @property
+    def saving(self):
+        return self._save_loop is not None
+
+    def _write_files(self, what):
+        """Run the editor's `what` ("save" / "export_all") in a worker and return when its files
+        are on disk; raises when that failed. Meanwhile the window repaints under a wait cursor
+        and clicks and keys wait, so the plate cannot change while it is being written."""
+        editor, job = self.editor, _EditorFiles(self.editor)
+        w = Worker(getattr(job, what))
+        self._save_error = "The files were not finished."
+        w.signals.finished.connect(self._write_done)
+        w.signals.error.connect(self._write_failed)
+        self._save_loop = QEventLoop()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self._save_pool.start(w)
+            self._save_loop.exec(QEventLoop.ExcludeUserInputEvents)
+            self._save_pool.waitForDone()          # the loop also ends when the program quits
+        finally:
+            self._save_loop = None
+            QApplication.restoreOverrideCursor()
+        if self._save_error:
+            raise RuntimeError(self._save_error)
+        for name, args in job.after:
+            getattr(editor, name)(*args)
+
+    def _write_done(self, _result=None):
+        self._save_error = None
+        if self._save_loop is not None:
+            self._save_loop.quit()
+
+    def _write_failed(self, msg):
+        self._save_error = messages.split_error(msg)[0] or "Unknown error."
+        if self._save_loop is not None:
+            self._save_loop.quit()
+
+    def export_all(self):
+        """The editor's "Export all", with its files written in the background."""
+        if self.editor is None or self.saving:
+            return
+        try:
+            self._write_files("export_all")
+        except Exception as e:                       # noqa: BLE001 -- report, never crash
+            QMessageBox.critical(self, "Export failed", messages.plain(e))
+
     def _save_results(self):
         """Write the results; True when they are on disk. A failure is always reported (and the
         edits stay unsaved), so a caller about to discard them can stop (L12 UX-U1)."""
-        if self.editor is None:
+        if self.editor is None or self.saving:
             return False
         try:
-            self.editor.save()
             # the folder the editor actually wrote to (it belongs to the image ON SCREEN; the
             # tab used to rebuild the path from a file name that could be another image, F15)
-            out_dir = self.editor.out_dir
-            self.editor._update_hint("✓ saved the results (CSV, annotated image, legend key) → 'out' folder")
+            editor, out_dir = self.editor, self.editor.out_dir
+            self._write_files("save")
+            editor._update_hint("✓ saved the results (CSV, annotated image, legend key) → 'out' folder")
             self.window().statusBar().showMessage(f"Saved to {out_dir}")
             return True
         except Exception as e:
@@ -4110,6 +4200,9 @@ class MainWindow(QMainWindow):
             self.measure_tab.save()
 
     def closeEvent(self, ev):
+        if self.measure_tab.saving:            # files half written: finish first
+            ev.ignore()
+            return
         # CT-R1 DA-F25: an unsaved Analyze study asks before the app closes (the question and
         # its wording live in StudyTab.confirm_close). L12 UX-U1: so do unsaved Measure edits.
         if not (self._confirm_running() and self.measure_tab.confirm_close()

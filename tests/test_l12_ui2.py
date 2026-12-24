@@ -564,3 +564,94 @@ def test_the_app_calls_the_editor_menu_by_its_label(window, qtbot, dialogs, neut
     assert "Export ▾" not in src and "Export →" not in src
     with open(os.path.join(ROOT, "docs", "USER_GUIDE.md"), encoding="utf-8") as fh:
         assert "**More ▾**" in fh.read()
+
+
+# =========================================================================== SP-3
+def _written(folder):
+    """{file: bytes} of an 'out' folder; the run record without its time and random id."""
+    import json
+    out = {}
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), "rb") as fh:
+            out[name] = fh.read()
+    meta = json.loads(out["run_metadata.json"])
+    out["run_metadata.json"] = {k: v for k, v in meta.items()
+                                if k not in ("timestamp_utc", "run_id", "previous_runs")}
+    return out
+
+
+@pytest.mark.parametrize("what", ["save", "export_all"])
+def test_sp3_the_files_are_the_same_and_written_off_the_ui_thread(window, qtbot, dialogs, tmp_path,
+                                                                  monkeypatch, what):
+    tab = _open(window, qtbot, dialogs, _copy(PLATE_6, tmp_path / "a"))
+    window.pool.waitForDone(); qtbot.wait(50)
+    ed = tab.editor
+    ed.select_uids([ed.plaques[3]["_uid"]]); ed._remove_selected()        # an edited plate, with
+    ed.key_cb.setChecked(True)                                            # the key on the figure
+    ed.scale_combo.setCurrentIndex(3); ed.label_combo.setCurrentIndex(1)
+    out = tmp_path / "a" / "out"
+    getattr(ed, what)()                                                   # the editor's own code
+    want, hint = _written(out), ed.hint.text()
+    shutil.rmtree(out)
+
+    ed._mark_dirty()
+    ui_thread, table_on, marked_on = threading.get_ident(), [], []
+    real_table, real_mark = engine_api.measure_table, ed.mark_saved
+    monkeypatch.setattr(engine_api, "measure_table",
+                        lambda *a, **k: table_on.append((threading.get_ident(),
+                                                         QApplication.overrideCursor() is not None)) or real_table(*a, **k))
+    monkeypatch.setattr(ed, "mark_saved", lambda: marked_on.append(threading.get_ident()) or real_mark())
+    if what == "save":
+        tab.save_btn.click()
+        assert [d[1] for d in dialogs.of("information")] == ["Saved"]
+    else:
+        next(b for b in ed.findChildren(appui.QPushButton) if "Export all" in b.text()).click()
+        assert ed.hint.text() == hint
+    assert table_on and all(t != ui_thread and waiting for t, waiting in table_on)
+    assert marked_on == [ui_thread] and not ed.dirty and not tab.saving
+    assert QApplication.overrideCursor() is None
+    got = _written(out)
+    assert sorted(got) == sorted(want) and got == want
+
+
+def test_sp3_the_window_is_alive_but_takes_no_input_while_it_saves(window, qtbot, dialogs, tmp_path,
+                                                                   neutral_plate_tif, monkeypatch):
+    import plaque_gui
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a"))
+    gate, seen, real = threading.Event(), [], plaque_gui.save_results
+    monkeypatch.setattr(plaque_gui, "save_results", lambda *a, **k: gate.wait(30) and real(*a, **k))
+
+    def during():
+        # timers run (the window repaints); a second save, a close and an edit do not get through
+        seen.append((tab.saving, tab._save_results(), window.close()))
+        gate.set()
+    QTimer.singleShot(50, during)
+    assert tab._save_results() is True and seen == [(True, False, False)]
+    assert window.isVisible() and (tmp_path / "a" / "out" / "data-green-neutral_plate.csv").exists()
+
+
+@pytest.mark.parametrize("what,title", [("save", "Save failed"), ("export_all", "Export failed")])
+def test_sp3_a_failed_write_is_reported_and_the_edits_stay_unsaved(window, qtbot, dialogs, tmp_path,
+                                                                   neutral_plate_tif, monkeypatch, what, title):
+    import plaque_gui
+    tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a"))
+
+    def full(*a, **k):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(plaque_gui, "save_results", full)
+    monkeypatch.setattr(plaque_gui, "save_figure", full)
+    tab.editor._mark_dirty()
+    getattr(tab, what)()
+    assert [d[1:] for d in dialogs.of("critical")] == [(title, "No space left on device")]
+    assert dialogs.of("information") == [] and tab.editor.dirty and QApplication.overrideCursor() is None
+
+
+def test_sp3_a_save_does_not_wait_for_a_running_batch(gated_batch, window, qtbot, tmp_path, neutral_plate_tif):
+    _tab_b, _gate, _calls, _folder = gated_batch
+    tab = window.measure_tab
+    tab.image_path = str(_copy(neutral_plate_tif, tmp_path / "m"))
+    import cv2
+    img = cv2.imread(tab.image_path)
+    tab.on_detected({"orig_bgr": img, "display_rgb": img[:, :, ::-1].copy(), "plaques": [], "n_plaques": 0})
+    assert tab._save_results() is True                         # the batch is still at its gate
+    assert (tmp_path / "m" / "out" / "data-green-neutral_plate.csv").exists()
