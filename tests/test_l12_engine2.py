@@ -132,3 +132,90 @@ def test_sp8_tables_no_longer_build_a_full_image_mask(monkeypatch, tmp_path):
     csv = pgui.save_results(plaques, image, PLATE_6, str(tmp_path), 10.0, 90.0,
                             write_provenance=False)[0]
     assert pd.read_csv(csv)["MEAN_GRAY"].tolist() == [want]
+
+
+# --------------------------------------------------------------------------- #
+#  UX-U16: "watershed split" is drawn and keyed dash-dot
+# --------------------------------------------------------------------------- #
+def _runs(line):
+    """Lengths of the lit runs of a 1-D boolean row (runs cut by either end left out)."""
+    edges = np.flatnonzero(np.diff(line.astype(np.int8))) + 1
+    return [int(b - a) for a, b in zip(edges, edges[1:]) if line[a]]
+
+
+def _square(x0, x1, y0, y1):
+    return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.int32)
+
+
+def test_u16_watershed_outline_alternates_dash_and_dot():
+    import plaque_gui as pgui
+    img = np.zeros((420, 420, 3), np.uint8)
+    name, rgb, style = pgui.PLAQUE_CLASSES["watershed"]
+    assert (name, style) == ("watershed split", "dashdot")
+    pgui.draw_outline(img, {"kind": "contour", "contour": _square(10, 400, 10, 400)},
+                      rgb, style, 2)
+    runs = _runs(img[9, 30:380].max(axis=1) > 100)            # along the top edge
+    assert len(runs) >= 8
+    long_ = [r > 7 for r in runs]
+    assert all(a != b for a, b in zip(long_, long_[1:]))                    # dash, dot, dash
+    assert max(r for r in runs if r <= 7) * 2 < min(r for r in runs if r > 7)
+    others = {k: v[2] for k, v in pgui.PLAQUE_CLASSES.items() if k != "watershed"}
+    assert others == {"auto": "solid", "manual": "solid", "region": "solid",
+                      "overlap": "dashed", "nosize": "dotted"}
+
+
+def test_u16_key_and_legend_text_say_what_is_drawn():
+    import plaque_gui as pgui
+    from plaque_stats import legend_key
+    plaques = [{"kind": "circle", "center": (60.0, 60.0), "radius": 20.0, "area_pxl": 1256.0,
+                "source": s} for s in ("manual", "watershed")]
+    plaques[1]["center"] = (200.0, 60.0)
+    key = pgui.plate_key(plaques)
+    assert [(e["label"], e["linestyle"]) for e in key["entries"]] == [
+        ("added by hand", "-"), ("watershed split", "-.")]
+    assert "watershed split (purple, dot-dash line)" in legend_key.text_starter(key)
+    image = np.full((300, 400, 3), 128, np.uint8)
+    out = pgui.annotate_plaques(image, plaques, None, labels="none", scalebar=False, key=True)
+    patch = pgui.key_image_for(image.shape, key)          # the stand-alone key picture
+    x, y, w, h = pgui.figure_with_key(image, patch)[1]     # where the figure carries it
+    assert np.array_equal(out[y:y + h, x:x + w], patch)
+
+
+def _watershed_overlay():
+    green = pd.DataFrame({"CONTOURS": [_square(20, 80, 20, 80), _square(100, 220, 20, 140)],
+                          "SOURCE": ["auto", "watershed"], "INDEX_COL": [0, 1],
+                          "DIAMETER_MM": [1.0, 2.0], "DIAMETER_PXL": [60.0, 120.0]})
+    green["HULL"] = green["CONTOURS"]
+    none = green.iloc[0:0]
+    return green, none, none, none
+
+
+def _solid_reference(green):
+    """The overlay as draw_contours made it before U16: every outline solid."""
+    ref = np.zeros((200, 260, 3), np.uint8)
+    for i, row in green.iterrows():
+        colour = pst.WATERSHED_BGR if row["SOURCE"] == "watershed" else pst.PLAQUE_BGR
+        pst.draw_one_contour(ref, row, colour)
+    return ref
+
+
+def test_u16_command_line_overlay_and_key(monkeypatch):
+    monkeypatch.setattr(pst, "debug_mode", False)
+    frames = _watershed_overlay()
+    out = pst.draw_contours(np.zeros((200, 260, 3), np.uint8), *frames)
+    ref = _solid_reference(frames[0])
+    assert np.array_equal(out[:, :90], ref[:, :90])             # the detected plaque: unchanged
+    assert len(_runs(out[140, 101:219].max(axis=1) > 0)) >= 6   # dash-dot, not one line
+    assert [s for _n, _c, s in pst.overlay_classes(*frames)] == ["solid", "dashdot"]
+    key = pst.overlay_key(*frames)
+    assert [e["linestyle"] for e in key["entries"]] == ["-", "-."]
+
+
+def test_u16_copied_without_plaque_gui_draws_and_keys_solid(monkeypatch):
+    monkeypatch.setattr(pst, "debug_mode", False)
+    monkeypatch.setitem(sys.modules, "plaque_gui", None)        # import raises ImportError
+    frames = _watershed_overlay()
+    out = pst.draw_contours(np.zeros((200, 260, 3), np.uint8), *frames)
+    assert np.array_equal(out, _solid_reference(frames[0]))
+    assert [s for _n, _c, s in pst.overlay_classes(*frames)] == ["solid", "solid"]
+    assert [e["linestyle"] for e in pst.overlay_key(*frames)["entries"]] == ["-", "-"]

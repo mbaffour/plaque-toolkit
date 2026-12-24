@@ -306,12 +306,26 @@ PLAQUE_BGR, WATERSHED_BGR = (0, 255, 0), (255, 255, 0)
 RED_BGR, OTHER_BGR, DISH_BGR = (0, 0, 255), (100, 100, 100), (0, 128, 255)
 
 
+def _watershed_outline():
+    """(line style, drawing function) of a watershed-recovered outline (L12 UX-U16). Dash-dot
+    by plaque_gui's one outline drawing; solid (function None) when this script was copied
+    without plaque_gui. Only asked for when such a plaque exists, so a default run loads no
+    app module."""
+    try:
+        from plaque_gui import draw_outline
+    except ImportError:
+        return "solid", None
+    return "dashdot", draw_outline
+
+
 def draw_contours(image, green_df, red_df, other_df, plate_df):
     image_copy = image.copy()
     for index, green in green_df.iterrows():
-        # watershed-recovered plaques in cyan, normal detections in green
-        colour = WATERSHED_BGR if green.get('SOURCE', 'auto') == 'watershed' else PLAQUE_BGR
-        draw_one_contour(image_copy, green, colour)
+        # watershed-recovered plaques in cyan (dash-dot), normal detections in green
+        colour, draw_line = PLAQUE_BGR, None
+        if green.get('SOURCE', 'auto') == 'watershed':
+            colour, draw_line = WATERSHED_BGR, _watershed_outline()[1]
+        draw_one_contour(image_copy, green, colour, draw_line)
         if debug_mode:
             for index, red in red_df.iterrows():
                 draw_one_contour(image_copy, red, RED_BGR)
@@ -324,7 +338,7 @@ def draw_contours(image, green_df, red_df, other_df, plate_df):
     return image_copy
 
 
-def draw_one_contour(image, c_df, color):
+def draw_one_contour(image, c_df, color, draw_line=None):
     m = cv2.moments(c_df['CONTOURS'])
     if m["m00"] != 0:
         cx = int((m["m10"] / m["m00"]))
@@ -334,7 +348,11 @@ def draw_one_contour(image, c_df, color):
         cy = 0
 
     pd.set_option('display.precision', 2)
-    image_w_contours = cv2.drawContours(image, [c_df['HULL']], -1, color, 1)
+    if draw_line is None:
+        image_w_contours = cv2.drawContours(image, [c_df['HULL']], -1, color, 1)
+    else:                                          # L12 UX-U16: (rgb, style, thickness)
+        draw_line(image, {"kind": "contour", "contour": c_df['HULL']}, color[::-1], "dashdot", 1)
+        image_w_contours = image
     # cv2.putText(image, f"#{c_df['INDEX_COL']}:{c_df['ENCL_DIAMETER_MM']}", (cx, cy), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
     #             color, 1)
 
@@ -362,7 +380,7 @@ def overlay_classes(green_df, red_df, other_df, plate_df):
     if (~recovered).any():
         spec.append(("detected plaque", rgb(PLAQUE_BGR), "solid"))
     if recovered.any():
-        spec.append(("plaque recovered by watershed", rgb(WATERSHED_BGR), "solid"))
+        spec.append(("plaque recovered by watershed", rgb(WATERSHED_BGR), _watershed_outline()[0]))
     if debug_mode:
         for df, name, bgr in ((red_df, "rejected: small irregular outline", RED_BGR),
                               (other_df, "rejected outline", OTHER_BGR),
@@ -393,8 +411,9 @@ def overlay_key(green_df, red_df, other_df, plate_df):
         spec = overlay_classes(green_df, red_df, other_df, plate_df)
         if not spec:
             return None
-        entries = [legend_key.entry(name, "#%02X%02X%02X" % rgb, kind="line", linestyle="-",
-                                    linewidth=2.0) for name, rgb, _style in spec]
+        entries = [legend_key.entry(name, "#%02X%02X%02X" % rgb, kind="line",
+                                    linestyle="-." if style == "dashdot" else "-",
+                                    linewidth=2.0) for name, rgb, style in spec]
         return legend_key.make_key(entries, title="Plaque outlines", fontsize=9.0, frameon=True)
     except Exception as exc:
         _no_key(exc)
