@@ -664,9 +664,10 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
 # clean rc context with explicit sizes, so another plot changing plt.rcParams cannot alter it.
 _TEAL, _AMB, _BLU, _OUT = "#0e7d5b", "#b45309", "#3f5b8c", "#d1495b"
 FIG_STYLE = {
-    "within": {"label": "within the limits of agreement", "kind": "marker", "colour": _TEAL,
+    "within": {"label": "within the limits of agreement", "kind": "marker", "marker": "o", "colour": _TEAL,
                "edge": "#ffffff", "s": 20, "alpha": 0.72, "lw": 0.4},
-    "outside": {"label": "outside the 95% limits of agreement", "kind": "marker", "colour": _OUT,
+    # L12 UXA-11: a triangle as well as another colour (colour alone is lost to colour-blind readers)
+    "outside": {"label": "outside the 95% limits of agreement", "kind": "marker", "marker": "^", "colour": _OUT,
                 "edge": "#ffffff", "s": 34, "alpha": 0.95, "lw": 0.5},
     "identity": {"label": "line of identity (y = x)", "kind": "line", "colour": "#7f8c8d",
                  "ls": "--", "lw": 1.1},
@@ -712,7 +713,7 @@ def _fix_ticks(ax):
 def _key_entry(name):
     st_ = FIG_STYLE[name]
     if st_["kind"] == "marker":
-        return _lk.entry(st_["label"], st_["colour"], kind="marker", marker="o", filled=True,
+        return _lk.entry(st_["label"], st_["colour"], kind="marker", marker=st_["marker"], filled=True,
                          edge=st_["edge"], alpha=st_["alpha"], size=math.sqrt(st_["s"]) + 1.0)
     return _lk.entry(st_["label"], st_["colour"], kind="line", linestyle=st_["ls"],
                      linewidth=st_["lw"])
@@ -749,7 +750,7 @@ def _out_split(s):
 
 def _scatter(ax, xs, ys, name):
     st_ = FIG_STYLE[name]
-    return ax.scatter(xs, ys, s=st_["s"], color=st_["colour"], alpha=st_["alpha"],
+    return ax.scatter(xs, ys, s=st_["s"], marker=st_["marker"], color=st_["colour"], alpha=st_["alpha"],
                       edgecolor=st_["edge"], linewidth=st_["lw"], zorder=4 if name == "outside" else 3)
 
 
