@@ -214,3 +214,29 @@ def test_f13_cancel_stops_between_images_and_marks_the_run_incomplete(tmp_path):
     assert not os.path.exists(os.path.join(out, "per_plate.csv"))
     assert json.load(open(os.path.join(out, "run_metadata.json")))["cancelled"] is True
     assert batch_measure.batch_measure(folder, out_dir=out)["cancelled"] is False
+
+
+# =========================================================================== ROB-F15
+def test_f15_the_command_exits_non_zero_when_an_image_failed(tmp_path):
+    folder = _folder(tmp_path, "a.tif")
+    assert batch_measure.main([folder, "--out", str(tmp_path / "ok")]) == 0
+    open(os.path.join(folder, "broken.png"), "w").write("x")
+    assert batch_measure.main([folder, "--out", str(tmp_path / "bad")]) == 1
+    assert batch_measure.run_status(str(tmp_path / "bad")) is True       # it did go through all
+
+
+def test_f15_no_future_warning_from_blank_and_uncalibrated_plates(tmp_path):
+    import warnings
+    folder = _folder(tmp_path, "a.tif")
+    img = cv2.imread(SAMPLE)
+    h, w = img.shape[:2]
+    cv2.imwrite(os.path.join(folder, "b_crop.png"), img[h // 4:3 * h // 4, w // 4:3 * w // 4])
+    cv2.imwrite(os.path.join(folder, "c_blank.png"), np.full((600, 600, 3), 120, np.uint8))
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", category=FutureWarning, message=".*DataFrame concatenation.*")
+        res = batch_measure.batch_measure(folder, out_dir=str(tmp_path / "o"))
+    df = res["all_df"]
+    assert res["errors"] == [] and list(df.columns)[:3] == ["IMAGE", "INDEX", "AREA_PXL"]
+    crop = df[df["IMAGE"] == "b_crop.png"]
+    assert len(crop) and crop["DIAMETER_MM"].isna().all()      # no dish: the mm cells stay empty
+    assert df[df["IMAGE"] == "a.tif"]["DIAMETER_MM"].notna().all()

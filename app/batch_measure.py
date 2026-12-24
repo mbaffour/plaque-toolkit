@@ -588,7 +588,12 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         summary_df[col] = pd.array(summary_df[col].tolist(), dtype="Int64")
 
     if all_frames:
-        all_df = pd.concat(all_frames, ignore_index=True)
+        # pandas deprecates letting empty frames (a plate with no plaques) and all-empty
+        # columns (mm without a dish) take part in a concat; they are left out and the
+        # columns restored, which writes the same CSV (L12 ROB-F15)
+        full = [f.dropna(axis=1, how="all") for f in all_frames if len(f)]
+        all_df = (pd.concat(full, ignore_index=True).reindex(columns=all_frames[0].columns)
+                  if full else all_frames[0])
     else:
         # empty frame with the expected columns so downstream code never KeyErrors
         all_df = pd.DataFrame(columns=[
@@ -686,7 +691,7 @@ def main(argv=None):
         print(res["skipped_note"])
     print("images: %d   errors: %d   out_dir: %s"
           % (res["n_images"], len(res["errors"]), res["out_dir"]))
-    return 0
+    return 1 if res["errors"] else 0          # L12 ROB-F15: a script must see a failure
 
 
 if __name__ == "__main__":
