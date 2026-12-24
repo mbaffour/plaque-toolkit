@@ -1183,9 +1183,12 @@ class MeasureTab(QWidget):
         det["orientation"] = list(self._orient_ops)
 
     def _mount_editor(self):
-        # L12 UX-U11: "Place key on figure" starts ON on every tab; a user who switched it off
-        # keeps it off for the next image too (each detection makes a new editor)
-        key_on = True
+        # L12 UX-U11: the user's "Place key on figure" choice carries over to the next image (each
+        # detection makes a new editor). It starts OFF here and in Batch, as before: on the plate
+        # photo the key takes a margin that draws the plate smaller, and whether the photo tabs
+        # should start with it on is the owner's decision. The stand-alone key and the legend
+        # text are always there either way.
+        key_on = False
         if self.editor is not None:
             key_on = self.editor.key_cb.isChecked()
             self.editor.setParent(None)
@@ -2726,7 +2729,7 @@ class BatchTab(QWidget):
                               "cropping a plaque keeps the scale for a scale bar.")
         # CT-R2 N8 (standing figure rule): every annotated image gets its legend key + legend
         # text beside it; this switch also draws the key ON each annotated image
-        self.key_cb = QCheckBox("Place key on figure"); self.key_cb.setChecked(True)
+        self.key_cb = QCheckBox("Place key on figure"); self.key_cb.setChecked(False)
         self.key_cb.setToolTip("Draw the legend key (what each outline colour and line means) on "
                                "every annotated image of the next run. The stand-alone key and the "
                                "legend text are saved beside each annotated image either way "

@@ -268,19 +268,22 @@ def test_u11_the_batch_key_never_outlives_its_run(window, qtbot, dialogs, tmp_pa
     assert tab.key_text.text() == "" and not tab.key_btn.isEnabled()
 
 
-def test_u11_key_switch_starts_on_everywhere_and_is_remembered(window, qtbot, dialogs, tmp_path,
-                                                               neutral_plate_tif):
-    assert _tab(window, appui.BatchTab).key_cb.isChecked()
+def test_u11_key_switch_default_per_tab_and_choice_is_remembered(window, qtbot, dialogs, tmp_path,
+                                                                 neutral_plate_tif):
+    # figure tabs start with the key on the figure; the two plate-photo tabs start with it off
+    # (the pre-existing defaults: flipping them is the owner's decision)
     assert _tab(window, appui.CompareTab).key_cb.isChecked()
     assert _tab(window, appui.AgreementTab).key_cb.isChecked()
     assert window.study_tab.legend_cb.isChecked()
+    assert not _tab(window, appui.BatchTab).key_cb.isChecked()
     tab = _open(window, qtbot, dialogs, _copy(neutral_plate_tif, tmp_path / "a"))
-    assert tab.editor.key_cb.isChecked() and tab.editor.key_on_figure
-    assert tab.editor._key_item is not None and not tab.editor.dirty
-    tab.editor.key_cb.setChecked(False)
+    assert not tab.editor.key_cb.isChecked() and not tab.editor.key_on_figure
+    assert tab.editor._key_item is None and not tab.editor.dirty
+    tab.editor.key_cb.setChecked(True)             # the user's choice ...
+    assert tab.editor._key_item is not None
     tab.redetect_btn.click()
     qtbot.waitUntil(lambda: not tab.busy, timeout=TIMEOUT)
-    assert not tab.editor.key_cb.isChecked() and tab.editor._key_item is None
+    assert tab.editor.key_cb.isChecked() and tab.editor._key_item is not None   # ... is kept
 
 
 # =========================================================================== UX-U6, UX-U9
