@@ -12,6 +12,10 @@ The figures in [VALIDATION_RESULTS.md](VALIDATION_RESULTS.md) are a local record
 100-plaque Fiji comparison is about **size** of plaques already found, not about counting.
 
 ## Labelling protocol (proposed)
+Proposed by an internal review: the plate design, the blank lawns, double labelling from scratch, the
+label file beside the photo, consensus with agreement between labellers, and per-cell scores. The
+rest is practical detail added here. It has not yet been carried out.
+
 1. **Plates:** 12–16 plates covering small/large plaques × sparse/dense × with/without halo (a 2×2×2
    design, at least one plate per cell, preferably two), plus 4 blank lawns.
 2. **Freeze first:** photograph all plates and fix the toolkit version, engine and Plaque size before

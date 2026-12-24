@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 try:
     import tomllib                      # Python 3.11+
 except ImportError:
@@ -78,6 +80,7 @@ def _copy_tree_for_build(tmp_path):
 
 def test_d2_built_modules_can_make_a_legend_key(tmp_path):
     """Build what setup.py lists into a temp folder and make a key using only that folder."""
+    pytest.importorskip("setuptools")          # often absent on 3.12; the list test still guards
     src = _copy_tree_for_build(tmp_path)
     lib = tmp_path / "lib"
     subprocess.check_call([sys.executable, "-B", "setup.py", "-q", "build_py", "--build-lib", str(lib)],
@@ -132,25 +135,24 @@ def test_d3_documented_auto_rule_matches_the_engine():
 
 
 def test_d3_the_engine_follows_that_rule():
-    """8 plates, normal but very unequal spread -> parametric; 8 plates, skewed -> rank."""
-    sys.path.insert(0, os.path.join(ROOT, "plaque_stats"))
-    try:
-        import numpy as np
-        import pandas as pd
-        import plaque_stats as ps
-
-        def run(samples):
-            df = pd.DataFrame([{"group": g, "replicate": "%s%d" % (g, i), "value": float(v)}
-                               for g, vals in samples.items() for i, v in enumerate(vals)])
-            return ps.run_stats(df, list(samples), "auto", "auto")[0]
-
-        z = np.array([-1.5, -1.0, -0.6, -0.2, 0.2, 0.6, 1.0, 1.5])
-        spread = run({"a": 10 + 0.1 * z, "b": 12 + 3 * z, "c": 14 + 0.1 * z})
-        skewed = run({"a": [1, 1, 1, 1.1, 1.1, 1.2, 1.2, 30], "b": 2 + z, "c": 3 + z})
-    finally:
-        sys.path.remove(os.path.join(ROOT, "plaque_stats"))
-    assert (spread["parametric_used"], spread["test"]) == (True, "Welch ANOVA")
-    assert (skewed["parametric_used"], skewed["test"]) == (False, "Kruskal–Wallis")
+    """8 plates, normal but very unequal spread -> parametric; 8 plates, skewed -> rank.
+    A pin, not a regression test. Run in a subprocess: the flat `plaque_stats` module must not
+    meet the `plaque_stats` folder other tests import in the same process."""
+    code = """
+import sys; sys.path.insert(0, sys.argv[1])
+import numpy as np, pandas as pd, plaque_stats as ps
+def run(samples):
+    df = pd.DataFrame([{"group": g, "replicate": "%s%d" % (g, i), "value": float(v)}
+                       for g, vals in samples.items() for i, v in enumerate(vals)])
+    o = ps.run_stats(df, list(samples), "auto", "auto")[0]
+    print(o["parametric_used"], o["test"].replace("\u2013", "-"))
+z = np.array([-1.5, -1.0, -0.6, -0.2, 0.2, 0.6, 1.0, 1.5])
+run({"a": 10 + 0.1 * z, "b": 12 + 3 * z, "c": 14 + 0.1 * z})
+run({"a": [1, 1, 1, 1.1, 1.1, 1.2, 1.2, 30], "b": 2 + z, "c": 3 + z})
+"""
+    out = subprocess.check_output([sys.executable, "-B", "-c", code,
+                                   os.path.join(ROOT, "plaque_stats")], universal_newlines=True)
+    assert out.splitlines() == ["True Welch ANOVA", "False Kruskal-Wallis"]
 
 
 def test_d4_plaque_size_choices_and_default_are_documented():

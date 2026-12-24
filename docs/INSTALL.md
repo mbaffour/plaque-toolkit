@@ -48,8 +48,8 @@ All of these create a conda env named **`plaque`** from `environment.yml`
 (Python 3.9, PySide6, OpenCV, pandas, matplotlib, SciPy, pillow-heif, imutils, numpy<2).
 
 SciPy is needed by the **Analyze** tab (statistics and violin plot) and the **Fiji agreement** tab.
-Without it, Analyze can still compile samples but runs no statistics, and Fiji agreement fails with
-`No module named 'scipy'`; the other tabs do not use it. If you created the environment before SciPy
+Without it, Analyze can still compile samples but runs no statistics, and Fiji agreement fails (a reviewer saw
+`No module named 'scipy'`). If you created the environment before SciPy
 was listed, add it with `conda run -n plaque pip install "scipy>=1.11"`.
 
 ### Installing with pip instead

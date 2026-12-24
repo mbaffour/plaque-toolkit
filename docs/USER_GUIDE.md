@@ -100,7 +100,7 @@ GitHub and inside the app's own **Help → User guide** viewer.
 
 ### Step 1 — Open the app; you land on the Measure tab
 Drag a plaque photo onto the drop‑zone (or click **Open image…**), set the **Dish** size
-(85 mm = agar base, 100 mm = lid), pick an **Engine** and a **Plaque size** — **Precise** is the best all‑round
+(85 mm = agar base, 100 mm = lid), and pick an **Engine** — **Precise** is the best all‑round
 detector. The toolbar wraps to fit your window, so every control stays reachable.
 
 ![The Measure tab before an image is loaded](atlas_img/measure_empty.png)
@@ -307,7 +307,7 @@ Once an image is detected, the **Measure** tab's editor lets you correct and mea
 **Measuring irregular shapes.** `DIAMETER_MM` is the area‑equivalent `2·√(A/π)`. For plaques found
 by the Published / Current / Sensitive detectors or traced with a click, `A` is the area of the
 outline's **convex hull**, so notches and concave edges are filled in (a slight upper bound). For a
-**Draw shape** outline, `A` is the area inside the line you drew. The **`CIRCULARITY`** column (1 = round, lower = irregular) flags comet/elongated
+**Draw shape** outline or a drawn circle, `A` is the area inside the line you drew. The **`CIRCULARITY`** column (1 = round, lower = irregular) flags comet/elongated
 plaques. For shapes the auto‑trace can't follow, use **Draw shape**.
 
 **Overlapping plaques.** Confluent/touching plaques can't be sized reliably. The app flags them:
@@ -523,15 +523,16 @@ relative `TRANSMITTANCE` (qualitative).
 
 Read the columns with these limits:
 
-- **`TRANSMITTANCE` is two different quantities.** With `--blank` it is I/I₀ (plaque against clear
-  agar). Without `--blank` it is I/I_lawn (plaque against the lawn; above 1 means clearer than the
+- **`TRANSMITTANCE` is two different quantities.** With `--blank`, on a plate where the dish is found, it is
+  I/I₀ (plaque against clear agar). Otherwise it is I/I_lawn (plaque against the lawn; above 1 means clearer than the
   lawn), and `OD`, `TURBIDITY` and `CLARITY` are empty. `ABSOLUTE_OD` in `qc.csv` says which. Do not
   combine the two.
 - **`OD` is an apparent optical density and depends on exposure.** Keep exposure the same for the
   blank and every plate. In a reviewer's synthetic test with the blank held fixed, a ±10 % exposure
   change in the plate image changed `OD` by about ±40 %.
 - **`--flat` without `--dark` does not remove a dark offset** (the camera's signal with no light).
-  Give `--dark` as well.
+  A reviewer's test found `OD` off by up to 0.22 without `--dark`, and `--flat` alone changing nothing
+  when the blank and plate dishes are in the same place. Give `--dark` as well.
 - **`CLARITY` cuts are this tool's defaults,** not a published standard: clear below 0.33,
   intermediate 0.33 to 0.66, turbid above 0.66 (`TURBIDITY`).
 
