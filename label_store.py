@@ -4,7 +4,8 @@ Files a label set (from the desktop app's "Ground-truth labels" export, from a F
 Results.csv, or from any labels_*.json) into a growing training-data store, with enriched
 metadata, so labels accumulate into a dataset ready for retraining the classifier.
 
-Stdlib-only (json/csv/hashlib/shutil) so it is dependency-light and PyInstaller bundles it
+Importing it loads only the stdlib; reading or writing a CSV cell that needs the formula mark
+also imports summarize_plates (and so pandas) for the one helper. PyInstaller bundles it
 automatically (it is a plain top-level import from app/plaque_canvas.py).
 
 Store layout (default: <repo>/training_data/ from source, else ~/Plaque Toolkit Training Data;
@@ -113,7 +114,9 @@ def csv_cell(v):
 
 def csv_name(v):
     """A cell read from a CSV file, without the apostrophe csv_cell put in front."""
-    return v[1:] if _would_be_read_as_marked(v) and v.startswith("'") else v
+    if not (isinstance(v, str) and v.startswith("'")):    # ordinary cells: nothing to import
+        return v
+    return v[1:] if _would_be_read_as_marked(v) else v
 
 
 class LabelStoreError(ValueError):
