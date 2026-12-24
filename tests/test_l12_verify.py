@@ -68,3 +68,24 @@ def test_crash_launch_installs_the_gui_thread_collector():
     src = open(os.path.join(ROOT, "app", "ui.py"), encoding="utf-8").read()
     launch = src[src.index("\ndef launch("):]
     assert "main_gc.install(app)" in launch[:launch.index("MainWindow(")]
+
+
+def test_leak_a_table_context_menu_is_released(qtbot, monkeypatch):
+    """leak3: every right-click on a table left its menu alive as a child of the table."""
+    import pandas as pd
+    from PySide6.QtCore import QCoreApplication, QEvent, QPoint
+    from PySide6.QtWidgets import QMenu
+    import app.widgets as W
+    from app.widgets import CopyableTableView, PandasTableModel
+
+    class QuietMenu(QMenu):                 # the real exec() waits for a click
+        def exec(self, *a, **k):
+            return None
+    monkeypatch.setattr(W, "QMenu", QuietMenu)
+    view = CopyableTableView(); qtbot.addWidget(view)
+    model = PandasTableModel(); model.set_dataframe(pd.DataFrame({"a": [1, 2], "b": [3, 4]}))
+    view.setModel(model)
+    for _ in range(5):
+        view._context_menu(QPoint(2, 2))
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert view.findChildren(QMenu) == []
