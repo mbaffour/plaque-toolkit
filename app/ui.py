@@ -5,6 +5,7 @@ The validated engine is reached only through app.engine_api."""
 import os
 import sys
 import tempfile
+import threading
 
 import matplotlib
 matplotlib.use("QtAgg")   # set before any pyplot/canvas use (frozen-app safe)
@@ -283,6 +284,34 @@ def _clear_status_on_hide(widget):
             win.statusBar().clearMessage()
     except RuntimeError:                       # window already being destroyed
         pass
+
+
+def _ask_other_folder(parent, sentence):
+    """One question for a results folder that cannot be written: True = choose another one."""
+    box = QMessageBox(QMessageBox.Warning, "Results cannot be saved there", "", QMessageBox.Cancel,
+                      parent)
+    box.setTextFormat(Qt.PlainText)
+    box.setText(sentence)
+    other = box.addButton("Choose another folder…", QMessageBox.AcceptRole)
+    box.setDefaultButton(other)
+    box.exec()
+    return box.clickedButton() is other
+
+
+def _writable_folder(parent, out_dir):
+    """`out_dir`, or a folder the user picks when nothing can be written there (photos on a
+    read-only stick or share; L12 ROB-F13). None = the user gave up. Checked before the run
+    starts: it used to fail with a traceback."""
+    while True:
+        try:
+            batch_measure.check_output_folder(out_dir)
+            return out_dir
+        except batch_measure.OutputFolderError as e:
+            if not _ask_other_folder(parent, str(e)):
+                return None
+        out_dir = QFileDialog.getExistingDirectory(parent, "Folder for the results")
+        if not out_dir:
+            return None
 
 
 # --------------------------------------------------------------------------- #
@@ -1914,6 +1943,7 @@ class CompareTab(QWidget):
     def __init__(self, pool):
         super().__init__()
         self.pool = pool
+        self.busy = False
         self.last_out = None       # output folder of the last finished run
         self._last_df = None       # its plaque table (re-drawn when the key switch changes)
         self._figures = []         # records of the figures the last run wrote (and nothing else)
@@ -2131,6 +2161,10 @@ class CompareTab(QWidget):
         if checked is None:
             return
         directory, kw = checked
+        out_dir = _writable_folder(self, kw["out_dir"])
+        if out_dir is None:
+            return
+        kw["out_dir"] = out_dir
         self._run_dir = directory
         self._set_busy(True)
         self.window().statusBar().showMessage("Running turbidity comparison…")
@@ -2140,6 +2174,7 @@ class CompareTab(QWidget):
         self.pool.start(w)
 
     def _set_busy(self, on):
+        self.busy = bool(on)
         self.run_btn.setEnabled(not on)
         self.scale_box.setEnabled(not on)
         self.key_cb.setEnabled(not on)
@@ -2760,6 +2795,13 @@ class BatchTab(QWidget):
         self.open_btn.setToolTip("Open the folder with the batch results (enabled after a run).")
         self.progress = QProgressBar(); self.progress.setRange(0, 0); self.progress.setVisible(False)
         self.progress.setMaximumWidth(220)
+        # L12 UX-U8: stop between two plates; the event is all the worker thread ever sees
+        self._stop = threading.Event()
+        self._run_folder, self._n_run = "", 0
+        self.cancel_btn = QPushButton("Cancel"); self.cancel_btn.setVisible(False)
+        self.cancel_btn.setToolTip("Stop after the plate being measured now. The plates already "
+                                   "measured keep their files.")
+        self.cancel_btn.clicked.connect(self.cancel)
         self.status = QLabel("Pick a folder of plate photos (one plate per image). Writes a per-plate "
                              "CSV, an all-plaques CSV and an annotated image for each.")
         self.status.setTextFormat(Qt.PlainText)
@@ -2789,7 +2831,7 @@ class BatchTab(QWidget):
         gl.addLayout(sz, 4, 1)
 
         runrow = QHBoxLayout(); runrow.addWidget(self.run_btn); runrow.addWidget(self.open_btn)
-        runrow.addStretch(); runrow.addWidget(self.progress)
+        runrow.addStretch(); runrow.addWidget(self.progress); runrow.addWidget(self.cancel_btn)
 
         card = QFrame(); card.setObjectName("Card"); cl = QVBoxLayout(card); cl.setContentsMargins(12, 10, 12, 12)
         cap = QLabel("Per-plate summary"); cap.setObjectName("SummaryHeading")
@@ -2887,22 +2929,57 @@ class BatchTab(QWidget):
             QMessageBox.information(self, "Heads-up",
                                     "Precise runs the deep model on every image (~1 min each). "
                                     "For a large folder, Current is far faster.")
+        out_dir = _writable_folder(self, os.path.join(folder, "out_batch"))
+        if out_dir is None:
+            self.status.setText("Nothing was measured: the results need a folder that can be written to.")
+            return
+        self._stop.clear()
+        self._run_folder, self._n_run = folder, len(batch_measure.find_images(folder))
         self._all_df = None                    # the previous run's keys do not describe this one
         self._run_precise = key == "precise"
         self._refresh_key()
         self._set_busy(True); self.window().statusBar().showMessage("Batch running…")
+        self.progress.setRange(0, max(1, self._n_run)); self.progress.setValue(0)
+        self.status.setText("Measuring plate 1 of %d…" % self._n_run)
         # only what applies to this engine is passed on (and so recorded in run_metadata.json)
         w = Worker(batch_measure.batch_measure, folder, plate_mm=self.plate.value(), mode=key,
                    watershed=watershed, crops=self.crops.isChecked(), scale=scale,
-                   key_on_figure=self.key_cb.isChecked())
+                   key_on_figure=self.key_cb.isChecked(), out_dir=out_dir,
+                   should_cancel=self._stop.is_set)
         w.kwargs["progress"] = w.signals.progress.emit
-        w.signals.progress.connect(self.status.setText)
+        w.signals.progress.connect(self._on_progress)
         w.signals.finished.connect(self._done); w.signals.error.connect(self._err)
         self.pool.start(w)
+
+    @property
+    def busy(self):
+        return self._busy
+
+    def cancel(self):
+        """Ask the running batch to stop before its next plate."""
+        if not self._busy:
+            return
+        self._stop.set()
+        self.cancel_btn.setEnabled(False)
+        self.status.setText("Stopping after the plate being measured now…")
+
+    def _on_progress(self, line):
+        """One plate is finished: `line` = "2/6 Plate_2: 44 plaques" (batch_measure)."""
+        head, _sep, rest = line.partition(" ")
+        k = head.partition("/")[0]
+        if not k.isdigit():
+            self.status.setText(line)
+            return
+        k, n = int(k), self._n_run
+        self.progress.setValue(k)
+        now = ("Stopping…" if self._stop.is_set() else
+               "Measuring plate %d of %d…" % (k + 1, n) if k < n else "Writing the tables…")
+        self.status.setText("%s   (plate %d of %d done: %s)" % (now, k, n, rest))
 
     def _set_busy(self, on):
         self._busy = bool(on)
         self.progress.setVisible(on)
+        self.cancel_btn.setVisible(on); self.cancel_btn.setEnabled(on)
         for x in (self.run_btn, self.mode, self.plate, self.crops, self.key_cb):
             x.setEnabled(not on)
         self._sync_options()                 # the two engine-dependent boxes
@@ -2930,9 +3007,13 @@ class BatchTab(QWidget):
         self.last_out = res["out_dir"]; self.open_btn.setEnabled(True)
         n, bad = int(res["n_images"]), len(res.get("errors") or [])
         if n == 0:
-            msg = "No images found in %s — nothing was measured." % self.folder.text().strip()
+            msg = "No images found in %s — nothing was measured." % self._run_folder
         else:
-            msg = "%d image%s measured → %s" % (n - bad, "" if n - bad == 1 else "s", res["out_dir"])
+            if res.get("cancelled"):
+                msg = ("Stopped: %d of %d images measured; the combined tables were not written → %s"
+                       % (len(res["summary_df"]), n, res["out_dir"]))
+            else:
+                msg = "%d image%s measured → %s" % (n - bad, "" if n - bad == 1 else "s", res["out_dir"])
             if bad:
                 msg += ("   ⚠ %d could not be measured (see the Problem column)" % bad)
             # a plate with no plaques at all: the one sentence every tab says (Plaque size run)
@@ -2945,9 +3026,10 @@ class BatchTab(QWidget):
                 published=MODES[self.mode.currentIndex()][1] == "published") if zero else ""
             if zero_msg:
                 msg += "   ⚠ " + zero_msg
-        sub = batch_measure.subfolder_note(self.folder.text().strip())      # CT-R2 N11
-        if sub:
-            msg += "   " + sub
+        # CT-R2 N11 sub-folders; L12 ROB-F10 pictures that are not measured
+        for extra in (batch_measure.subfolder_note(self._run_folder), res.get("skipped_note")):
+            if extra:
+                msg += "   " + extra
         self.status.setText(msg); self.window().statusBar().showMessage(msg)
 
     # -- legend key of the annotated images (L12 UX-U11) ---------------------- #
@@ -2990,6 +3072,7 @@ class BatchTab(QWidget):
 
     def _err(self, m):
         self._set_busy(False)
+        self.status.setText("The batch did not finish.")
         messages.show_error(self, "Batch failed", *messages.job_error(m, "The batch"))
         self.window().statusBar().showMessage("Batch failed.")
 
@@ -3596,8 +3679,9 @@ class MainWindow(QMainWindow):
         # vertically and horizontally, on screens smaller than the content (see _scrollable).
         self.measure_tab = MeasureTab(self.pool)
         self.tabs.addTab(_scrollable(self.measure_tab, grow=False), "  Measure  ")
-        self.tabs.addTab(_scrollable(BatchTab(self.pool)), "  Batch  ")
-        self.tabs.addTab(_scrollable(CompareTab(self.pool)), "  Compare turbidity  ")
+        self.batch_tab, self.compare_tab = BatchTab(self.pool), CompareTab(self.pool)
+        self.tabs.addTab(_scrollable(self.batch_tab), "  Batch  ")
+        self.tabs.addTab(_scrollable(self.compare_tab), "  Compare turbidity  ")
         self.study_tab = StudyTab(self.measure_tab)
         # grow=False so the scroll area does NOT stretch the tab (its figure pins its own size)
         self.tabs.addTab(_scrollable(self.study_tab, grow=False), "  Analyze  ")
@@ -3684,10 +3768,28 @@ class MainWindow(QMainWindow):
     def closeEvent(self, ev):
         # CT-R1 DA-F25: an unsaved Analyze study asks before the app closes (the question and
         # its wording live in StudyTab.confirm_close). L12 UX-U1: so do unsaved Measure edits.
-        if not (self.measure_tab.confirm_close() and self.study_tab.confirm_close()):
+        if not (self._confirm_running() and self.measure_tab.confirm_close()
+                and self.study_tab.confirm_close()):
             ev.ignore()
             return
+        self.batch_tab.cancel()
         super().closeEvent(ev)
+
+    def _confirm_running(self):
+        """L12 UX-U8: closing during a Batch or Compare run asks first. True = close."""
+        if not self.isVisible():
+            return True
+        if self.batch_tab.busy:
+            text = ("A batch is still running. If you close now it stops after the plate being "
+                    "measured: the plates already done keep their files, and the combined tables "
+                    "are not written.")
+        elif self.compare_tab.busy:
+            text = ("A comparison is still running and cannot be stopped part way. If you close "
+                    "now, the window closes and the program finishes the comparison before it ends.")
+        else:
+            return True
+        return QMessageBox.question(self, "Still running", text + "\n\nClose anyway?",
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
 
 
 def launch():
@@ -3718,7 +3820,9 @@ def launch():
     if splash is not None:
         splash.finish(win)
     win.show()
-    return app.exec()
+    code = app.exec()
+    win.pool.waitForDone()                 # closed during a run: let the current plate finish
+    return code
 
 
 def uitest():
