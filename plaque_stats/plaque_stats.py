@@ -850,6 +850,8 @@ def _two_sided_t_power_by_integral(tc, dfree, nc):
     half = dfree / 2.0
     lconst = -half * math.log(2.0) - special.gammaln(half)
     lo, hi = float(st.chi2.ppf(1e-17, dfree)), float(st.chi2.isf(1e-17, dfree))
+    if nc - tc * math.sqrt(hi / dfree) > 9.0:
+        return 1.0       # Phi is 1 to 1e-19 over the whole chi-square mass: the quadrature adds only error
 
     def f(v):
         if v <= 0:
