@@ -984,15 +984,17 @@ def _to_number(col):
     return num.astype(float), False
 
 
-def read_paired(path_or_text, name=None):
+def read_paired(path_or_text, name=None, is_text=None):
     """(DataFrame, note) for a CSV / TSV / TXT / XLSX of paired measurements, or for the TEXT of
     one (a string with line breaks that is not a file): the delimiter is detected from the
     header (comma, semicolon, tab, pipe), European decimal commas are read as numbers, lines
     starting with # are skipped, and a file that parses to one column is refused with a plain
     ValueError. Rows with a missing / non-numeric value are kept here and counted by
-    :func:`pair_values`."""
-    is_text = (isinstance(path_or_text, str) and ("\n" in path_or_text or "\r" in path_or_text)
-               and not os.path.exists(path_or_text))
+    :func:`pair_values`. ``is_text=True`` never opens a file, whatever the string looks like
+    (text typed by a visitor of the web app, L12 UXA-16)."""
+    if is_text is None:
+        is_text = (isinstance(path_or_text, str) and ("\n" in path_or_text or "\r" in path_or_text)
+                   and not os.path.exists(path_or_text))
     name = name or ("the pasted text" if is_text else os.path.basename(str(path_or_text)))
     if not is_text and str(name).lower().endswith((".xlsx", ".xls")):
         try:

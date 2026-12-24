@@ -46,6 +46,54 @@ def check_size(n_bytes):
                          % (n_bytes / (1024.0 * 1024.0), MAX_UPLOAD_MB))
 
 
+PASTE_NAME = "pasted_values.txt"
+
+
+def read_pasted(text):
+    """L12 UXA-16: (DataFrame, note) for two columns pasted into the text box, parsed by the
+    file reader (ag.read_paired). A paste with no header line keeps its first pair: the columns
+    are named tool (first) and reference (second). The text is never taken as a file name."""
+    check_size(len((text or "").encode("utf-8")))
+    lines = [ln for ln in (text or "").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    if not lines:
+        raise ValueError("nothing was pasted. Paste two columns, one plaque per line.")
+
+    def number(c):
+        try:
+            float(c.strip().replace(",", ".", 1))
+            return True
+        except ValueError:
+            return False
+
+    first = lines[0]
+    if "\t" in first or ";" in first:
+        sep = "\t" if "\t" in first else ";"
+    else:
+        words = [ln.split() for ln in lines]
+        if all(len(w) > 1 and not any(c.endswith(",") for c in w) for w in words) \
+                and all(number(c) for w in words[1:] for c in w):
+            sep, lines = "\t", ["\t".join(w) for w in words]       # columns separated by spaces
+            first = lines[0]
+        else:
+            sep = ","
+    cells = first.split(sep)
+    filled = [c for c in cells if c.strip() and c.strip().lower() not in ("na", "n/a", "nan", "-")]
+    added = ""
+    if filled and all(number(c) for c in filled):                  # no header line
+        if sep == "," and len(cells) > 1 and not any("." in ln for ln in lines) \
+                and not any(", " in ln for ln in lines):
+            raise ValueError("the commas could be decimal commas or column separators. Add a first "
+                             "line naming the two columns (tool,reference), or paste from a "
+                             "spreadsheet (tab-separated).")
+        names = ["tool", "reference"] if len(cells) == 2 else \
+                ["column_%d" % (i + 1) for i in range(len(cells))]
+        lines = [sep.join(names)] + lines
+        added = (" No header line: the columns were named %s, in the order pasted."
+                 % ", ".join(names))
+    df, note = read_paired("\n".join(lines) + "\n", "the pasted text", is_text=True)
+    return df, note + added
+
+
 def input_entry_name(src_name):
     """L12 SEC-S16: the ZIP entry of the input file carries no folder part of the uploaded name."""
     return "input_" + (os.path.basename((src_name or "data.csv").replace("\\", "/")) or "data.csv")
@@ -581,6 +629,10 @@ app_ui = ui.page_sidebar(
         ui.input_file("file", "Paired data (CSV / TSV / XLSX)",
                       accept=[".csv", ".tsv", ".txt", ".xlsx", ".xls"]),
         ui.input_action_button("load_example", "Load example data", class_="btn-sm"),
+        # L12 UXA-16: as the desktop tab, the two columns can be pasted
+        ui.input_text_area("paste", "…or paste two columns (tool, then reference), one plaque per line",
+                           rows=5, placeholder="1.24\t1.27\n0.98\t0.96", spellcheck="false"),
+        ui.input_action_button("load_paste", "Use pasted values", class_="btn-sm"),
         ui.hr(),
         ui.output_ui("col_pickers"),
         ui.output_ui("compared_line"),                  # CT-R2 N1: what is being compared
@@ -661,6 +713,19 @@ def server(input, output, session):
         _set(df, nt, name, data)
 
     @reactive.effect
+    @reactive.event(input.load_paste)
+    async def _load_paste():
+        await session.send_custom_message("ct_clear_file", {"id": "file"})
+        text = input.paste()
+        try:
+            df, nt = read_pasted(text)
+        except Exception as e:                                    # noqa: BLE001
+            raw.set(None); note.set(""); source.set((None, None))
+            load_error.set("Could not use the pasted values: %s" % e)
+            return
+        _set(df, nt, PASTE_NAME, text.encode("utf-8"))
+
+    @reactive.effect
     @reactive.event(input.load_example)
     async def _load_example():
         await session.send_custom_message("ct_clear_file", {"id": "file"})
@@ -680,7 +745,8 @@ def server(input, output, session):
     def col_pickers():
         df = raw.get()
         if df is None:
-            return ui.p("Upload a paired CSV (tool + manual columns), or click “Load example data”.")
+            return ui.p("Upload a paired CSV (tool + manual columns), paste the two columns above and "
+                        "click “Use pasted values”, or click “Load example data”.")
         num = numeric_cols(df)
         if len(num) < 2:
             return ui.p("This file has %s numeric column%s (%s); agreement needs two: the tool's "
@@ -797,7 +863,8 @@ def server(input, output, session):
                     class_="alert alert-warning ct-msg small"))
             for w in column_warnings(raw.get(), _in("tool"), _in("manual"), input.convert_area()):
                 out.append(ui.div(w, class_="alert alert-warning ct-msg small"))
-            line = "File: %s %d pairs used" % (note.get(), s["n"])
+            where = "Pasted values" if source.get()[0] == PASTE_NAME else "File"
+            line = "%s: %s %d pairs used" % (where, note.get(), s["n"])
             if s.get("_dropped"):
                 line += "; " + ag.drop_text(s["_dropped"], s["_rows"])
             out.append(ui.div(line + ".", class_="alert alert-light ct-msg small"))
