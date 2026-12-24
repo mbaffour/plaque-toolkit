@@ -31,7 +31,7 @@ import pandas as pd
 
 from PySide6.QtCore import Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent
 from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPolygonF, QFont,
-                           QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor)
+                           QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor, QActionGroup)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLayout, QSizePolicy, QGraphicsView,
     QGraphicsScene, QGraphicsItem, QGraphicsEllipseItem, QGraphicsRectItem, QGraphicsPolygonItem,
@@ -97,6 +97,71 @@ class FlowLayout(QLayout):
                 it.setGeometry(QRect(QPoint(x, y), it.sizeHint()))
             x = nx; line_h = max(line_h, h)
         return y + line_h - rect.y()
+
+
+class _Toolbar(QWidget):
+    """L12 UX-U4: the editor's toolbar, two rows also in a small window (1024x700 took three, and
+    the plate paid for them). Where the full-size buttons do not fit in two rows, their padding and
+    two long captions get shorter; no button goes away."""
+
+    def __init__(self, full_qss, small_qss):
+        super().__init__()
+        self._qss = (full_qss, full_qss + small_qss)
+        self._captions = []        # (widget, full text, short text)
+        self._fixed = []           # (widget, full width, small width)
+        self._full_widths = None   # of the items at full size; None = measure them
+        self._small = self._switching = False
+        self.setStyleSheet(full_qss)
+
+    def short_caption(self, widget, short):
+        self._captions.append((widget, widget.text(), short))
+
+    def fixed_width(self, widget, full, small):
+        widget.setFixedWidth(full)
+        self._fixed.append((widget, full, small))
+
+    def _set_small(self, small):
+        if small != self._small:
+            self._small = small
+            self._switching = True
+            try:
+                self.setStyleSheet(self._qss[small])
+                for w, full, short in self._captions:
+                    w.setText(short if small else full)
+                for w, full, less in self._fixed:
+                    w.setFixedWidth(less if small else full)
+            finally:
+                self._switching = False
+
+    def _fit(self):
+        flow = self.layout()
+        if flow is None or not self.isVisible():
+            return
+        if self._full_widths is None:
+            self._set_small(False)
+            self._full_widths = [flow.itemAt(i).sizeHint().width() for i in range(flow.count())]
+        rows, x = 1, 0
+        for w in self._full_widths:
+            if x and x + w > self.width():
+                rows, x = rows + 1, 0
+            x += w + flow._hspace
+        self._set_small(rows > 2)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._fit()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        # another text size or theme: the widths are measured again
+        if e.type() in (QEvent.StyleChange, QEvent.FontChange) and not self._switching:
+            self._full_widths = None
+            self._fit()
+
 
 import plaque_gui as pgui
 import scalebar as sbmod
@@ -226,6 +291,8 @@ _BTN_QSS = (
     "font-weight:800;padding:6px 18px;font-size:13px;} "
     "QPushButton#Primary:hover{background:#19c258;} "
     "QPushButton#Primary::menu-indicator{width:0px;} QComboBox{padding:3px 6px;}")
+_SMALL_BTN_QSS = ("QPushButton{padding:5px 3px;} QPushButton#Primary{padding:6px 6px;} "
+                  "QSpinBox{padding-left:4px;padding-right:0px;}")
 _HELP = ("Wheel or + / − = zoom (when the page scrolls, the wheel scrolls it: click the image "
          "first or hold Ctrl to zoom) · drag = pan · click = select · Shift/Ctrl+drag = box select / "
          "deselect · right-click = erase · Ctrl+Z / Ctrl+Shift+Z = undo / redo · drag the scale "
@@ -263,6 +330,18 @@ def _rgb_to_pixmap(rgb):
     h, w = rgb.shape[:2]
     img = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888)
     return QPixmap.fromImage(img.copy())
+
+
+def _combo_submenu(menu, title, combo, again=lambda _i: None):
+    """`combo`'s choices as a submenu that sets it. `again(i)` runs when the current one is picked
+    once more (the scale bar's "Custom…" then asks again; the box itself would say nothing)."""
+    sub = menu.addMenu(title)
+    group = QActionGroup(sub)
+    for i in range(combo.count()):
+        a = sub.addAction(combo.itemText(i)); a.setCheckable(True); group.addAction(a)
+        a.triggered.connect(lambda _=False, i=i: again(i) if i == combo.currentIndex()
+                            else combo.setCurrentIndex(i))
+    sub.aboutToShow.connect(lambda: sub.actions()[combo.currentIndex()].setChecked(True))
 
 
 def _pt(e):
@@ -786,10 +865,9 @@ class PlaqueCanvas(QWidget):
 
     # ---- toolbar ----------------------------------------------------------- #
     def _build_toolbar(self):
-        bar = QWidget()
+        bar = _Toolbar(_BTN_QSS, _SMALL_BTN_QSS)
         pol = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         pol.setHeightForWidth(True); bar.setSizePolicy(pol)
-        bar.setStyleSheet(_BTN_QSS)
         flow = FlowLayout(bar, margin=0, hspace=6, vspace=6)
         self._btns = {}
         group = QButtonGroup(self); group.setExclusive(True)
@@ -821,9 +899,11 @@ class PlaqueCanvas(QWidget):
                 "two sides of the dish), then type the real distance in mm. Use it when no dish "
                 "was found or the photo shows a ruler.")
 
-        flow.addWidget(QLabel(" Trace tol:"))
+        tol_cap = QLabel(" Trace tol:"); flow.addWidget(tol_cap)
+        bar.short_caption(tol_cap, "Tol:")
+        bar.short_caption(self._btns[TOOL_SELECT], "Select")
         self.trace_tol = QSpinBox(); self.trace_tol.setRange(1, 100); self.trace_tol.setValue(20)
-        self.trace_tol.setFixedWidth(58)
+        bar.fixed_width(self.trace_tol, 66, 54)
         self.trace_tol.setToolTip("Auto-trace sensitivity for the Add tool (flood-fill tolerance). "
                                   "Higher grabs fainter / larger boundaries; lower stays tighter. "
                                   "Default 20.")
@@ -833,8 +913,6 @@ class PlaqueCanvas(QWidget):
             b = QPushButton(text); b.setToolTip(tip); b.clicked.connect(slot)
             flow.addWidget(b); return b
 
-        actbtn("Select all", self._select_all, "Select every plaque (Ctrl+A).")
-        actbtn("Deselect all", self._clear_selection, "Clear the selection (Esc).")
         self.rm_btn = actbtn("Remove selected", self._remove_selected,
                              "Delete every selected (red) plaque. Shortcut: Delete.")
         self.undo_btn = actbtn("Undo", self._undo_last,
@@ -842,32 +920,23 @@ class PlaqueCanvas(QWidget):
                                "calibrations (Ctrl+Z, or u).")
         self.redo_btn = actbtn("Redo", self._redo_last, "Redo what you just undid (Ctrl+Shift+Z).")
 
-        zout = QPushButton("–"); zout.setFixedWidth(34); zout.setToolTip("Zoom out (– / wheel)")
+        zout = QPushButton("–"); bar.fixed_width(zout, 34, 26); zout.setToolTip("Zoom out (– / wheel)")
         zout.clicked.connect(lambda: self.view.zoom_by(1.0 / 1.25)); flow.addWidget(zout)
         zfit = QPushButton("Fit"); zfit.setToolTip("Zoom to fit the whole plate (0).")
         zfit.clicked.connect(self._reset_view); flow.addWidget(zfit)
-        zin = QPushButton("+"); zin.setFixedWidth(34); zin.setToolTip("Zoom in (+ / wheel)")
+        zin = QPushButton("+"); bar.fixed_width(zin, 34, 26); zin.setToolTip("Zoom in (+ / wheel)")
         zin.clicked.connect(lambda: self.view.zoom_by(1.25)); flow.addWidget(zin)
 
-        flow.addWidget(QLabel(" Labels:"))
-        self.label_combo = QComboBox()
+        # L12 UX-U4: what is set once or rarely is in "More" (_fill_more_menu), not in the row.
+        # The two boxes hold the choice and are never shown.
+        self.label_combo = QComboBox(bar); self.label_combo.hide()
         for mode in pgui.LABEL_MODES:
             self.label_combo.addItem(mode, mode)
-        self.label_combo.setToolTip("What is written beside each plaque, here AND in every exported "
-                                    "image: its number, its number and diameter, or nothing.")
         self.label_combo.currentIndexChanged.connect(self._label_mode_changed)
-        flow.addWidget(self.label_combo)
-
-        flow.addWidget(QLabel(" Scale bar:"))
-        self.scale_combo = QComboBox()
+        self.scale_combo = QComboBox(bar); self.scale_combo.hide()
         for label, val in _SCALE_OPTIONS:
             self.scale_combo.addItem(label, val)
-        self.scale_combo.setToolTip("Scale-bar length. 'Auto' picks a nice round value; or pick "
-                                    "a fixed length. Drag the bar on the image to reposition it.")
         self.scale_combo.currentIndexChanged.connect(self._scale_changed)
-        flow.addWidget(self.scale_combo)
-        col_btn = QPushButton("Colour"); col_btn.setToolTip("Pick the scale-bar colour.")
-        col_btn.clicked.connect(self._pick_scalebar_color); flow.addWidget(col_btn)
 
         exp = QPushButton("⬇  Export all"); exp.setObjectName("Primary")
         exp.setToolTip("One click: save the data table (CSV), the annotated figure and its legend "
@@ -876,7 +945,7 @@ class PlaqueCanvas(QWidget):
         flow.addWidget(exp)
 
         more = QPushButton("More ▾")
-        more.setToolTip("More export options — individual files.")
+        more.setToolTip("Single exports, plaque labels, scale bar, select all.")
         menu = QMenu(more)
         menu.addAction("Everything (CSV + annotated figure + legend key)", self.export_all)
         menu.addSeparator()
@@ -888,12 +957,31 @@ class PlaqueCanvas(QWidget):
         menu.addAction("Cropped plate for Fiji (calibrated TIFF)…", self.export_plate_crop)
         menu.addAction("Fiji registration bundle (crop + ROIs + map)…", self.export_fiji_bundle)
         menu.addAction("Ground-truth labels…", self.export_groundtruth)
+        menu.aboutToShow.connect(self._fill_more_menu)
         more.setMenu(menu)
         self.more_menu = menu
         flow.addWidget(more)
 
         self._btns[TOOL_SELECT].setChecked(True)
         return bar
+
+    def _fill_more_menu(self):
+        """The settings part of More, once. Only what is missing is added, when the editor is put
+        in its tab: app/ui.py's own _compact_toolbar may have put the two submenus there already."""
+        menu = self.more_menu
+        have = {a.text() for a in menu.actions()}
+        labels, length = "Labels on the plaques", "Scale bar length"
+        if labels not in have and length not in have:
+            menu.addSeparator()
+        if labels not in have:
+            _combo_submenu(menu, labels, self.label_combo)
+        if length not in have:
+            _combo_submenu(menu, length, self.scale_combo, self._scale_changed)
+        for text, slot in (("Scale bar colour…", self._pick_scalebar_color),
+                           ("Select all plaques", self._select_all),
+                           ("Deselect all", self._clear_selection)):
+            if text not in have:
+                menu.addAction(text, slot)
 
     def _build_key_row(self):
         """The legend key of the plate figure (the standing figure rule): one text box with the
@@ -1766,8 +1854,15 @@ class PlaqueCanvas(QWidget):
         self._auto_fit = True
         self._fit_to_scene()
 
+    def event(self, e):
+        if (e.type() == QEvent.ParentChange and self.parentWidget() is not None
+                and hasattr(self, "more_menu")):
+            self._fill_more_menu()
+        return super().event(e)
+
     def showEvent(self, e):
         super().showEvent(e)
+        self._fill_more_menu()                  # (an editor used on its own)
         if self._auto_fit:
             self._fit_to_scene()
 

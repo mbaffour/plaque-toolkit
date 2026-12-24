@@ -219,3 +219,64 @@ def test_key_the_stand_alone_key_comes_in_every_format_of_the_figure(tab, tmp_pa
                         staticmethod(lambda *a, **k: asked.append(a[3]) or (path, "")))
     assert ed.export_legend_key() == path and os.path.getsize(path) > 500
     assert asked == [ed._FIG_FILTER] and ext in ed._FIG_FILTER
+
+
+# =========================================================================== the toolbar
+def _bar(ed):
+    return ed._btns[plaque_canvas.TOOL_SELECT].parentWidget()
+
+
+def _rows(ed):
+    flow = _bar(ed).layout()
+    boxes = [flow.itemAt(i).widget().geometry() for i in range(flow.count())]
+    rows = []
+    for g in boxes:                                     # a new row starts at the left edge
+        if g.x() == boxes[0].x():
+            rows.append([])
+        rows[-1].append(g)
+    assert all(g.right() <= _bar(ed).width() for g in boxes)          # nothing is cut off
+    return len(rows)
+
+
+@pytest.mark.parametrize("size,small", [((1320, 880), False), ((1024, 700), True)])
+def test_u4_the_toolbar_has_two_rows_and_every_action(tab, window, qtbot, themed, size, small):
+    ed = tab.editor
+    window.resize(*size)
+    qtbot.wait(300)
+    assert _rows(ed) == 2
+    names = [b.text() for b in _bar(ed).findChildren(QPushButton) if b.isVisible()]
+    assert names == ["Select" if small else "Select / pan", "Add", "Draw shape", "Detect area", "Erase",
+                     "Set plate", "Ruler", "Remove selected", "Undo", "Redo", "–", "Fit", "+",
+                     "⬇  Export all", "More ▾"]
+    assert ed.trace_tol.isVisible() and _bar(ed).findChild(QPushButton, "Primary").text() == "⬇  Export all"
+    assert not ed.label_combo.isVisible() and not ed.scale_combo.isVisible()
+    window.resize(1320, 880)                            # back to full size when there is room again
+    qtbot.wait(300)
+    assert ed._btns["select"].text() == "Select / pan" and _rows(ed) == 2
+
+
+MORE = ["Labels on the plaques", "Scale bar length", "Scale bar colour…", "Select all plaques", "Deselect all"]
+
+
+@pytest.mark.parametrize("adapter", [True, False])
+def test_u4_the_editor_builds_its_more_menu_with_or_without_the_adapter_in_ui(
+        window, qtbot, monkeypatch, neutral_plate_tif, adapter):
+    """app/ui.py still runs _compact_toolbar on the finished editor; with or without it each entry
+    is there once and the row holds what it held."""
+    if hasattr(appui, "_compact_toolbar") and not adapter:
+        monkeypatch.setattr(appui, "_compact_toolbar", lambda ed: None)
+    ed = _open(window, qtbot, monkeypatch, neutral_plate_tif).editor
+    qtbot.wait(50)
+    n = _bar(ed).layout().count()
+    ed.more_menu.aboutToShow.emit()                    # opening it again adds nothing
+    names = [a.text() for a in ed.more_menu.actions() if not a.isSeparator()]
+    assert names[0].startswith("Everything") and names[-5:] == MORE
+    assert len(names) == len(set(names)) and n == 17
+    acts = {a.text(): a for a in ed.more_menu.actions()}
+    acts["Labels on the plaques"].menu().actions()[2].trigger()
+    acts["Scale bar length"].menu().actions()[3].trigger()
+    assert ed.label_mode == "none" and ed._scalebar_mm == 2.0
+    acts["Select all plaques"].trigger()
+    assert len(ed.selected) == len(ed.plaques) > 0
+    acts["Deselect all"].trigger()
+    assert not ed.selected
