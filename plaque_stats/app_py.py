@@ -366,7 +366,7 @@ def palette_choice(name, custom, needed):
         return None, note
     if name and name in ps.PALETTES:
         hint = ("The custom palette is not used while a colour theme is chosen; set the theme "
-                "to “(custom below)” to use it." if custom else "")
+                "to “Okabe-Ito (default)” to use it." if custom else "")
         return list(ps.PALETTES[name]), hint
     if custom:
         return ps.clean_palette(custom, needed=needed), ""
@@ -622,6 +622,16 @@ def sensitivity_line(a):
     return app_words("Sensitivity: " + t) if t else ""
 
 
+PAIRWISE_HEADS = {
+    "group_a": "Sample A", "group_b": "Sample B", "mean_a": "Mean A", "mean_b": "Mean B",
+    "mean_diff": "Difference of means (A − B)", "p_adj": "Adjusted p", "signif": "Stars", "n_a": "n A",
+    "n_b": "n B", "diff_ci95_lo": "95 % CI of difference, low", "diff_ci95_hi": "95 % CI of difference, high",
+    "ci_method": "CI method", "median_diff": "Difference of medians (A − B)", "cohens_d": "Cohen's d",
+    "hedges_g": "Hedges' g", "tost_p": "Equivalence p", "equivalence": "Equivalence",
+    "group": "Sample", "subgroup": "Subgroup", "control": "Control", "mean_control": "Control mean",
+    "mean_subgroup": "Subgroup mean", "change_pct": "Change (%)", "test": "Test", "p": "p", "note": "Note"}
+
+
 def result_words(a):
     """L12 UXA-8: the analysis in one line: test, p, statistical unit, N."""
     unit = "plate" if a["unit"] == "replicate" else "plaque"
@@ -761,6 +771,11 @@ pre.shiny-text-output, .shiny-text-output { white-space: pre-wrap; word-break: b
 .ct-msg { white-space: pre-wrap; }
 .ct-status { font-size: .9em; color: #33413c; margin: .4em 0 .6em; }
 a.shiny-download-link.ct-off { pointer-events: none; opacity: .45; }
+/* L12 UXA-15: the pairwise table wraps its headers instead of being cut off */
+.ct-pairwise { overflow-x: auto; font-size: .8rem; }
+.ct-pairwise table { width: 100%; }
+.ct-pairwise th { white-space: normal; text-align: left !important; vertical-align: bottom; }
+.ct-pairwise td, .ct-pairwise th { padding: .25em .3em !important; }
 /* CT-R1 F20: on a phone the data controls come first, above the results */
 @media (max-width: 575.98px) {
   h1.bslib-page-title { white-space: normal; font-size: 1.15rem; }
@@ -837,9 +852,9 @@ app_ui = ui.page_sidebar(
                         {"auto": "significant pairs", "all": "all pairs", "adjacent": "neighbours",
                          "letters": "letters (compact letter display)", "none": "none"}),
         ui.input_select("palette_name", "Colour theme",
-                        {"": "(custom below)", "okabe": "Okabe-Ito", "set2": "Set2",
+                        {"": "Okabe-Ito (default)", "okabe": "Okabe-Ito", "set2": "Set2",
                          "tab10": "Tab10", "warm": "Warm", "cool": "Cool", "grays": "Grays"}),
-        ui.input_text("palette_custom", "Custom palette (hex, comma-separated)", ""),
+        ui.input_text("palette_custom", "Custom palette (hex, comma-separated; replaces the default)", ""),
         ui.input_checkbox("show_points", "Show plaque points", True),
         ui.input_checkbox("show_n", "Show n on top", True),
         ui.input_checkbox("show_value", "Show value (mean/median)", True),
@@ -881,7 +896,7 @@ app_ui = ui.page_sidebar(
         ui.nav_panel("Statistics",
                      ui.h5("Omnibus test"), ui.output_text_verbatim("omni"),
                      ui.h5("Pairwise comparisons (on the statistical unit)"),
-                     ui.output_data_frame("pairwise"),
+                     ui.div(ui.output_ui("pairwise"), class_="ct-pairwise"),
                      ui.download_button("dl_pairwise", "Download pairwise CSV"),
                      ui.h5("Paste-ready sentence"), ui.output_text_verbatim("sentence")),
         ui.nav_panel("Summaries",
@@ -1186,13 +1201,16 @@ def server(input, output, session):
             return pd.DataFrame({"note": ["need ≥2 samples"]})
         return pd.DataFrame(pw)
 
-    @render.data_frame
+    @render.ui
     def pairwise():
         df = _pairwise_df(analysis()).copy()
-        for c in ("p", "p_adj"):
+        for c in ("p", "p_adj", "tost_p"):
             if c in df.columns:
                 df[c] = df[c].map(ps.fmt_p)
-        return df.round(4)
+        # L12 UXA-15: plain column names on screen (the CSV download keeps the column names)
+        # to_html escapes the sample names (render.table would need jinja2, which is not a requirement)
+        return ui.HTML(df.round(4).rename(columns=PAIRWISE_HEADS).to_html(
+            index=False, border=0, classes="table table-sm", na_rep=""))
 
     @render.text
     def omni():

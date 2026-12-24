@@ -463,3 +463,39 @@ def test_UXA9_r_title_redraws_once_typing_stops(rweb, browser):
     page = _open(browser, rweb, "#violin img")
     assert _renders_while_typing(page, "violin", "#title", "Plaques") == 1
     page.close()
+
+
+# --------------------------------------------------------------------------- UXA-4 / 12 / 15
+def test_UXA4_r_sidebar_scrolls_by_itself(rweb, browser):
+    page = _open(browser, rweb, "#violin img")
+    page.locator("#title").scroll_into_view_if_needed()
+    page.wait_for_timeout(500)
+    box, fig = page.locator("#title").bounding_box(), page.locator("#violin img").bounding_box()
+    assert 0 <= box["y"] < 900, box
+    assert page.evaluate("window.scrollY") < 200, page.evaluate("window.scrollY")
+    assert fig["y"] < 700 and fig["y"] + fig["height"] > 200, fig       # the figure is still on screen
+    page.close()
+
+
+def test_UXA12_default_theme_is_named_in_both_web_apps(web, rweb, browser):
+    for url, fig in ((web, "#fig_preview img"), (rweb, "#violin img")):
+        page = _open(browser, url, fig)
+        got = page.evaluate("() => { const s = document.getElementById('palette_name'); "
+                            "const o = s.selectize ? s.selectize.getOption(s.selectize.getValue())[0] "
+                            ": s.options[s.selectedIndex]; return [s.value, o.textContent.trim()]; }")
+        assert got == ["", "Okabe-Ito (default)"], (url, got)
+        assert "custom below" not in page.content()
+        page.close()
+
+
+def test_UXA15_web_pairwise_table_has_plain_names_and_fits(web, browser):
+    page = _open(browser, web, "#fig_preview img")
+    page.get_by_role("tab", name="Statistics").click()
+    page.wait_for_selector("#pairwise table", timeout=30000)
+    heads = [h.strip() for h in page.locator("#pairwise table th").all_inner_texts()]
+    assert heads[:2] == ["Sample A", "Sample B"] and "Adjusted p" in heads and "95 % CI of difference, low" in heads
+    assert not [h for h in heads if "_" in h], heads
+    over = page.evaluate("() => [...document.querySelectorAll('#pairwise, #pairwise *')]"
+                         ".filter(e => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0).map(e => e.tagName)")
+    assert over == [], over
+    page.close()

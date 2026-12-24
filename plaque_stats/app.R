@@ -59,7 +59,8 @@ PALETTES <- list(
   warm  = c("#B4451F", "#D98032", "#E9B44C", "#9B2226", "#CA6702", "#BB3E03", "#AE2012", "#EE9B00"),
   cool  = c("#3D5A80", "#5E8B9E", "#98C1D9", "#293241", "#4C6E9C", "#6AAA9E", "#5C7AA0", "#7FB3C9"),
   grays = c("#4d4d4d", "#7f7f7f", "#a6a6a6", "#c9c9c9", "#2b2b2b", "#8f8f8f", "#606060", "#b8b8b8"))
-THEME_CHOICES <- c("(custom hex below)" = "", "Okabe-Ito" = "okabe", "Set2" = "set2",
+# L12 UXA-12: "" draws with Okabe-Ito unless the custom box below holds colours
+THEME_CHOICES <- c("Okabe-Ito (default)" = "", "Okabe-Ito" = "okabe", "Set2" = "set2",
                    "Tab10" = "tab10", "Warm" = "warm", "Cool" = "cool", "Grays" = "grays")
 # the ranges the look inputs accept (typed values and paper-style values are clamped to them)
 BASE_SIZE_RANGE <- c(4, 40)
@@ -1532,6 +1533,11 @@ ui <- fluidPage(
   tags$head(tags$script(HTML(paste0(
     "(function() { var b = window.Shiny && Shiny.inputBindings.bindingNames['shiny.textInput']; ",
     "if (b) b.binding.getRatePolicy = function() { return {policy: 'debounce', delay: 800}; }; })();")))),
+  # L12 UXA-4: on a wide screen the sidebar scrolls by itself, so a control low in it and the figure
+  # are on screen together
+  tags$head(tags$style(HTML(paste0(
+    "@media (min-width: 768px) { .container-fluid > .row > .col-sm-3 { position: sticky; top: 0; ",
+    "max-height: 100vh; overflow-y: auto; } }")))),
   titlePanel("Plaque Stats & Violins"),
   sidebarLayout(
     sidebarPanel(
@@ -1570,8 +1576,9 @@ ui <- fluidPage(
       textInput("ylab", "Y-axis label", ""),
       textInput("xlab", "X-axis label", ""),
       textInput("order", "Group order (comma-sep, optional)", ""),
-      selectInput("palette_name", "Colour theme", THEME_CHOICES),
-      textInput("palette", "Custom palette (comma-sep hex)", ""),
+      # (a plain select: selectize shows an empty-valued choice as a blank box)
+      selectInput("palette_name", "Colour theme", THEME_CHOICES, selectize = FALSE),
+      textInput("palette", "Custom palette (comma-sep hex; replaces the default)", ""),
       tags$small(textOutput("palette_status")),
       selectInput("font_family", "Font",
                   c("Default sans" = "sans", "Arial", "Helvetica", "Times New Roman",
