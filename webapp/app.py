@@ -287,6 +287,10 @@ validated code as the desktop app (PST detector + PlaqSeg YOLO + a ResNet precis
 </div>
 """
 
+# L12 V-web-6: the page title does not wrap by default, so on a 390 px phone it was cut off and
+# the whole page scrolled sideways
+TITLE_CSS = ".bslib-page-title{white-space:normal;min-width:0;overflow-wrap:anywhere}"
+
 app_ui = ui.page_sidebar(
     ui.sidebar(
         ui.input_file("image", "Plate photo", accept=["image/*", ".tif", ".tiff", ".jpg", ".jpeg", ".png", ".bmp"]),
@@ -296,6 +300,7 @@ app_ui = ui.page_sidebar(
         ui.output_ui("status"),
         width=320,
     ),
+    ui.head_content(ui.tags.style(TITLE_CSS)),
     ui.p(INTRO),
     ui.navset_tab(
         ui.nav_panel("Result",

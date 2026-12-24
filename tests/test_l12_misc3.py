@@ -46,3 +46,13 @@ def test_the_key_colour_words_differ_pairwise_and_the_dish_is_drawn(web, tmp_pat
     assert words[-1] == "red" and key["entries"][-1]["label"] == web.DISH_NAME
     assert np.all(written[0] == np.array(web.DISH_RGB[::-1], np.uint8), axis=-1).sum() > 500
     assert "%s (red, dashed line)" % web.DISH_NAME in web._key_text(key)
+
+
+# ------------------------------------------------------------ V-web-6: nothing sideways at 390 px
+def test_the_page_title_may_wrap_on_a_narrow_screen(web):
+    # measured in Chrome at 390 px: the one element wider than the page was the title (19 px)
+    from htmltools import TagList
+    page = TagList(web.app_ui).render()
+    head = "".join(str(d.head) for d in page["dependencies"] if d.head is not None) + page["html"]
+    assert ".bslib-page-title{white-space:normal" in head
+    assert "bslib-page-title" in page["html"]
