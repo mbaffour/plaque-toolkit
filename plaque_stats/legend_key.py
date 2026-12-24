@@ -91,6 +91,10 @@ SHIPPED_COLOUR_WORDS = {
     # the command-line overlay's plaque outline (plaque_size_tool.PLAQUE_BGR): pure green, which the
     # nearest-name search would call "yellow-green" (L12 ROB-F18)
     "#00FF00": "green",
+    # plate outlines on a photo: the dish circle and the "classic detector only" class are two
+    # near-identical oranges that the nearest-name search called "gold" / "light gold" / "dark
+    # gold"; they are told apart by line type, and named apart here (L12 web app lane)
+    "#FFA500": "orange", "#FFAA00": "amber",
     # plate palette (plaque_stats.REP_PALETTE)
     "#4C6E9C": "steel blue", "#E0A458": "light orange", "#6AAA64": "green", "#B65C5C": "muted red",
     "#8A78B0": "purple", "#4FA3A5": "teal", "#C77CB5": "pink", "#9A8C6B": "olive brown",
