@@ -444,7 +444,7 @@ def test_f9_desktop_file_without_plate_column(st, dialogs, tmp_path):
     msg = st.err.text()
     assert ("this file has no plate (replicate) column: each sample was loaded as ONE plate, so no "
             "test can be run on plate means") in msg, msg
-    assert "Add a plate column, or analyse per plaque in the command line / web app" in msg
+    assert "Add a plate column, or set Statistical unit to Per plaque" in msg
     st.analyse_btn.click()
     rep = st.report.toPlainText()
     assert "fewer than 8" not in rep and "(n/a (" not in rep and "; p = n/a)" not in rep, rep
