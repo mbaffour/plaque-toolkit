@@ -37,12 +37,15 @@ from __future__ import annotations
 import argparse
 import copy
 import inspect
+import io
 import itertools
 import json
 import math
 import os
 import re
 import sys
+import textwrap
+import zipfile
 from datetime import datetime
 
 import numpy as np
@@ -54,6 +57,8 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import PathPatch
 
+# L12 stats3: every figure and table is drawn and saved under matplotlib's settings as they were when
+# it was imported (a matplotlibrc file still counts) plus _FIG_RC / _TABLE_RC -- see _own_rc().
 # Text stays EDITABLE in vector exports (Illustrator / Inkscape): every figure and table is drawn
 # and saved inside matplotlib.rc_context(_FIG_RC / _TABLE_RC). Nothing is set globally: the old
 # module-level rcParams.update changed every later figure of the process (CT-R2 group 8 d).
@@ -114,15 +119,30 @@ def _sentence_name(metric):
     return known[1], (" " + known[2]) if known[2] else ""
 
 
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
 def _formula_like(v):
-    """A text cell a spreadsheet would run as a formula (L12 SEC-S2). Plain numbers are not."""
-    if not (isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r")):
+    """A text cell that is written with a leading apostrophe (L12 SEC-S2): one a spreadsheet would
+    run as a formula -- plain numbers are not -- and, so that reading takes off only the mark that
+    was added, one that already is apostrophes followed by such a start (a name "'=WT")."""
+    if not (isinstance(v, str) and v.lstrip("'").startswith(_FORMULA_STARTS)):
         return False
+    if v.startswith("'"):
+        return True
     try:
         float(v)
     except ValueError:
         return True
     return False
+
+
+def _unmark(v):
+    """Undo that one apostrophe on reading (L12 stats3: the desktop app and this engine write it,
+    and a sample called "+phage" used to come back as "'+phage")."""
+    if isinstance(v, str) and v.startswith("'") and v.lstrip("'").startswith(_FORMULA_STARTS):
+        return v[1:]
+    return v
 
 
 def csv_safe(df):
@@ -355,6 +375,23 @@ def _sniff_delimiter(header, default):
     return best if counts[best] else default
 
 
+XLSX_MAX_UNPACKED_MB = 200      # L12 V-security-7: an .xlsx is a zip; a few KB can unpack to gigabytes
+
+
+def _check_workbook_size(path):
+    """Refuse a workbook whose parts declare more than XLSX_MAX_UNPACKED_MB unpacked, before any of
+    it is parsed. (The zip reader never hands out more than a part declares.)"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            total = sum(i.file_size for i in z.infolist())
+    except Exception:                                      # noqa: BLE001 -- not a zip: the reader says so
+        return
+    if total > XLSX_MAX_UNPACKED_MB * 1024 * 1024:
+        raise StatsError("%s unpacks to %.0f MB and workbooks are read up to %d MB; save the columns you "
+                         "need as a CSV file and use that." % (os.path.basename(str(path)),
+                                                               total / (1024.0 * 1024.0), XLSX_MAX_UNPACKED_MB))
+
+
 def read_table(path, return_info=False, *, text_columns=None):
     """Read a CSV / TSV / TXT / XLSX table the way a person typed it (CT-R1 SM-F1, SM-F2, web F4).
 
@@ -381,6 +418,7 @@ def read_table(path, return_info=False, *, text_columns=None):
     base = os.path.basename(str(path))
     if ext in (".xlsx", ".xls"):
         # CT-R2: a file named .xlsx that is not a workbook (or an unreadable one) gave a traceback
+        _check_workbook_size(path)
         try:
             raw = pd.read_excel(path, dtype=object, keep_default_na=False, na_values=[""])
         except Exception as e:                                         # noqa: BLE001
@@ -426,7 +464,12 @@ def read_table(path, return_info=False, *, text_columns=None):
                 "%s was read as ONE column (%r). Expected a comma-, semicolon- or tab-separated "
                 "table with a header row, e.g. group,replicate,diameter_mm."
                 % (os.path.basename(str(path)), str(raw.columns[0]) if raw.shape[1] else ""))
-    raw.columns = [str(c).strip() for c in raw.columns]
+    columns = [_unmark(str(c).strip()) for c in raw.columns]
+    raw.columns = range(len(columns))              # by position: two columns may share a name
+    for i in raw.columns:
+        if raw[i].dtype == object:
+            raw[i] = raw[i].map(_unmark)
+    raw.columns = columns
     keep_all = isinstance(text_columns, str) and text_columns == "all"
     named = None if (text_columns is None or keep_all) else {str(c) for c in text_columns if c}
     df = raw.copy()
@@ -1651,6 +1694,20 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
 # rcParams of every figure drawn here. They are applied with matplotlib.rc_context inside each
 # plotting function, so nothing leaks into the caller's other figures (CT-R1 DA-F18: after one
 # Analyze run the Fiji agreement figure changed size and font).
+# L12 stats3: a figure must not depend on what else the process did. figure.dpi, text hinting or
+# savefig.pad_inches set elsewhere in it changed the saved size. These settings are about the process,
+# not about how a figure looks, and stay as they are:
+_PROCESS_SETTINGS = ("backend", "interactive", "toolbar", "svg.hashsalt", "webagg.", "savefig.directory",
+                     "docstring.", "date.", "timezone", "_")
+_IMPORT_RC = {k: dict.__getitem__(matplotlib.rcParamsOrig, k) for k in list(matplotlib.rcParamsOrig)
+              if not k.startswith(_PROCESS_SETTINGS)}
+
+
+def _own_rc(extra):
+    """The rc context a figure of this module is drawn and saved in."""
+    return dict(_IMPORT_RC, **extra)
+
+
 _FIG_RC = {"svg.fonttype": "none", "pdf.fonttype": 42, "ps.fonttype": 42,
            "font.size": 12, "font.family": "sans-serif", "axes.linewidth": 0.9}
 # marker shapes for plates: all circles until the palette runs out of colours, then the next
@@ -1890,6 +1947,81 @@ SIZE_PRESETS = {
 }
 
 
+# L12 stats3: a preset figure is never saved wider than its column, whatever the names and however
+# wide this matplotlib draws the text (3.11 draws it about 2 % longer than 3.9: 174.6 mm in a 174 mm
+# column). A figure that fits is left exactly as drawn; one that does not is drawn AGAIN, from
+# scratch: a little narrower, or first with `_tight_fit` (names upright, long key names broken into
+# lines) when the excess is too large to take off the width.
+FIT_NARROW_MAX_MM = 6.0        # a larger excess is not taken off the width before the names are folded
+FIT_SPARE_MM = 0.5             # drawn this much under the column when it had to be drawn again
+FIT_ROUNDS = 6
+
+
+def _column_mm(opts):
+    """The column of the size preset these options were made with (None: no preset)."""
+    for p in SIZE_PRESETS.values():
+        if opts.get("size_scale") == p["size_scale"] and abs(float(opts.get("width") or 0) - p["width"]) < 1e-9:
+            return p["column_mm"]
+    return None
+
+
+def _widest_mm(fig, dpi):
+    """The width of the widest file save_figure_file() would write: the PNG at the export dpi and
+    at the usual 300 dpi, and the vector file (their text widths differ by a few tenths of a mm)."""
+    import struct
+    widths = []
+    for fmt, d in dict.fromkeys([("png", FINAL_SIZE_DPI), ("png", int(dpi)), ("svg", int(dpi))]):
+        buf = io.BytesIO()
+        with matplotlib.rc_context(_own_rc(_FIG_RC)):
+            fig.savefig(buf, format=fmt, dpi=d, bbox_inches="tight", facecolor="white")
+        if fmt == "png":
+            w, h = struct.unpack(">II", buf.getvalue()[16:24])
+            widths.append(w / float(d) * MM_PER_IN)
+            if d == FINAL_SIZE_DPI:                      # the size is now known: not rendered twice
+                fig.final_size_in = (round(w / float(d), 2), round(h / float(d), 2))
+        else:
+            pt = re.search(rb'<svg[^>]*?width="([\d.]+)pt"', buf.getvalue())
+            widths.append(float(pt.group(1)) / 72.0 * MM_PER_IN)
+    return max(widths)
+
+
+def _fit_column(draw, opts):
+    """draw(opts), drawn again until a preset figure is no wider than its column."""
+    fig = draw(opts)
+    column = _column_mm(opts)
+    if column is None:
+        return fig
+    o, last = opts, None
+    for _ in range(FIT_ROUNDS):
+        over = _widest_mm(fig, o.get("dpi") or FINAL_SIZE_DPI) - column
+        if over <= 0:
+            break
+        stuck = last is not None and over > last - 0.1
+        if not o.get("_tight_fit") and (over > FIT_NARROW_MAX_MM or stuck):
+            o, last = dict(o, _tight_fit=True), None
+        else:
+            o, last = dict(o, width=o["width"] - (over + FIT_SPARE_MM) / MM_PER_IN), over
+        fig = draw(o)
+    fig._column_mm = column
+    return fig
+
+
+def single_column_hint(preset, n_violins, grouped=False, show_value=True, value_control="center value"):
+    """What the single column cannot hold, for the apps to say beside their size control ("" when
+    there is nothing to say; the figure is drawn all the same). At 12 violins the n labels reach the
+    y axis; with a 2nd factor and 6 or more violins the value labels sit on the neighbouring violin.
+    `value_control` is the calling app's name for its value-label box. (L12 analyze3, stats3)"""
+    if preset != "single":
+        return ""
+    if n_violins >= 12:
+        return "%d %s do not fit a single column: use the double column." % (
+            n_violins, "violins" if grouped else "samples")
+    if grouped and n_violins >= 6 and show_value:
+        return ("In a single column the value labels crowd the neighbouring violin: use the double "
+                "column, or untick '%s'." % value_control)
+    return ""
+
+
 def _pt(opts, size):
     """A font size in points under the size preset in `opts` (unchanged without one)."""
     k = opts.get("size_scale")
@@ -2033,7 +2165,7 @@ def short_labels(names, limit=TICK_SHORT_MAX):
     return out if len(set(out)) == len(set(names)) else names
 
 
-def _fit_xticklabels(fig, ax, can_shorten=False):
+def _fit_xticklabels(fig, ax, can_shorten=False, upright=False):
     """Rotate the x tick labels (right-aligned) when they would run into each other (CT-R1
     DA-F10, web F14): 30° when that separates them, else 45°, else 90°; long names get a smaller
     font. CT-R2 (h): 12 long names took 60 % of the figure height. In order: (1) a label is
@@ -2041,15 +2173,17 @@ def _fit_xticklabels(fig, ax, can_shorten=False):
     chosen for the two-line height, so wrapped labels do not collide); (2) with `can_shorten`
     (the key on the figure names every sample) labels longer than 22 characters get an ellipsis
     in the middle (fig._ticks_shortened = True: the caption says the full names are in the key);
-    (3) _keep_axes_share() then grows the figure if the axes still have < 45 % of its height."""
+    (3) _keep_axes_share() then grows the figure if the axes still have < 45 % of its height.
+    `upright` (L12 stats3, a preset figure wider than its column): a label that does not fit its
+    slot stands at 90 degrees, also a single one, and the figure grows by its length."""
     labs = [t for t in ax.get_xticklabels() if t.get_text()]
     fig._ticks_shortened = False
-    if len(labs) < 2:
+    if len(labs) < (1 if upright else 2):
         return False
     try:
         r = _renderer(fig)
         xs = sorted(ax.transData.transform((t.get_position()[0], 0))[0] for t in labs)
-        gap = min(b - a for a, b in zip(xs, xs[1:]))
+        gap = min((b - a for a, b in zip(xs, xs[1:])), default=ax.get_window_extent(r).width)
     except Exception:                                    # noqa: BLE001
         return False
 
@@ -2071,6 +2205,30 @@ def _fit_xticklabels(fig, ax, can_shorten=False):
     w, h = size()
     if w <= 0.92 * gap:
         return False
+    if upright:
+        names = [t.get_text() for t in labs]
+        fs = min(labs[0].get_fontsize(), 9.5)
+        if can_shorten and max(len(x) for x in names) > TICK_SHORT_MAX:
+            names = short_labels(names)
+            fig._ticks_shortened = True
+        put(names)
+        for t in labs:
+            t.set_fontsize(max(MIN_PT, fs))
+        # broken into lines under its own violin while a line holds some letters; else upright
+        per = int(max(len(x) for x in names) * 0.92 * gap / size()[0])
+        while per >= 8:
+            put(["\n".join(textwrap.wrap(x, per, break_long_words=True)) or x for x in names])
+            if size()[0] <= 0.92 * gap:
+                break
+            per -= 1
+        if per < 8:
+            put(names)
+            for t in labs:
+                t.set_rotation(90)
+        for t in labs:
+            t.set_ha("center"); t.set_rotation_mode("default")
+        _grow(fig, size()[1] / fig.dpi)                   # tight_layout needs the room first
+        return True
     if max(len(t.get_text()) for t in labs) > 18:
         fs = labs[0].get_fontsize()
         for t in labs:
@@ -2114,7 +2272,13 @@ def _keep_axes_share(fig, ax, share=AXES_MIN_SHARE):
     ah = _axes_in(fig, ax)[1]
     if ah >= share * H - 1e-6:
         return False
-    d = (share * H - ah) / (1.0 - share)
+    _grow(fig, (share * H - ah) / (1.0 - share))
+    return True
+
+
+def _grow(fig, d):
+    """The figure `d` inches taller."""
+    W, H = fig.get_size_inches()
     fig.set_size_inches(W, H + d)
     kb = float(getattr(fig, "_key_below_in", 0.0) or 0.0)
     if kb > 0:                                          # the key strip keeps its height in inches
@@ -2122,7 +2286,6 @@ def _keep_axes_share(fig, ax, share=AXES_MIN_SHARE):
             leg = a.get_legend()
             if leg is not None:
                 leg.set_bbox_to_anchor((0.5, KEY_CAPTION_IN / (H + d)), transform=fig.transFigure)
-    return True
 
 
 def _wrap_title(fig, ax, opts):
@@ -2130,7 +2293,6 @@ def _wrap_title(fig, ax, opts):
     title = opts.get("title")
     if not title:
         return
-    import textwrap
     kw = dict(fontsize=_pt(opts, 14), fontweight="bold")
     txt = _lk.safe_text(str(title))
     aw, _ = _axes_in(fig, ax)
@@ -2146,7 +2308,6 @@ def _caption(fig, bits, opts=None):
     bits = [b for b in bits if b]
     if not bits:
         return None
-    import textwrap
     txt = " · ".join(bits) + "."
     # CT-R2 group 8 a: wrapped to the MEASURED width of the figure as it is now (after any growth
     # for a key below), not to a character estimate that long names overran
@@ -2175,7 +2336,7 @@ def _final_size(fig, dpi=FINAL_SIZE_DPI):
     import struct
     try:
         buf = io.BytesIO()
-        with matplotlib.rc_context(_FIG_RC):
+        with matplotlib.rc_context(_own_rc(_FIG_RC)):
             fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight", facecolor="white")
         w, h = struct.unpack(">II", buf.getvalue()[16:24])
         return (round(w / float(dpi), 2), round(h / float(dpi), 2))
@@ -2279,7 +2440,20 @@ KEY_RIGHT_MAX_FRAC = 0.28      # the embedded key stays at the right only while 
 KEY_CAPTION_IN = 0.20          # inches kept for one caption line under a key placed below
 
 
-def _place_key(fig, ax, key, **kw):
+def _wrap_key(fig, leg, width_in):
+    """L12 stats3: a key row wider than a preset figure is broken into lines. The names, colours
+    and markers are the key's; only the line breaks differ from the stand-alone key."""
+    r = _renderer(fig)
+    texts = leg.get_texts() + [leg.get_title()]
+    full = [t.get_text() for t in texts]
+    per = max(len(x) for x in full)
+    while per > 8 and leg.get_window_extent(r).width / fig.dpi > width_in:
+        per = max(8, int(per * 0.9))
+        for t, x in zip(texts, full):
+            t.set_text("\n".join(textwrap.wrap(x, per, break_long_words=True)) or x)
+
+
+def _place_key(fig, ax, key, wrap=False, **kw):
     """Put the figure's key ON the figure (CT-R1 follow-up S1). At the right of the axes, in one
     column, while it takes at most 28 % of the figure width and fits its height; otherwise BELOW
     the axes in as many columns as fit the figure width, and the figure grows by the key's height
@@ -2308,6 +2482,9 @@ def _place_key(fig, ax, key, **kw):
         if bb.width / fig.dpi <= 0.98 * W or ncol == 1:
             break
         leg.remove(); ncol -= 1
+    if wrap:
+        _wrap_key(fig, leg, 0.97 * W)
+        bb = leg.get_window_extent(r)
     leg.set_in_layout(False)
     cap_in = KEY_CAPTION_IN                        # room for the caption line under the key
     hk = bb.height / fig.dpi
@@ -2554,7 +2731,8 @@ def violin_key(order, gcol, rcol, reps, neutral, have_rep, opts):
             if not neutral:
                 entries.append(_lk.entry(g, c, kind="patch", edge=_darken(c),
                                          alpha=min(1.0, 0.22 * afac), linewidth=0.9,
-                                         shape="violin", section="sample", extra_marker=em,
+                                         # the text starter names the mark the KEY draws, a rectangle
+                                         shape="rectangles", section="sample", extra_marker=em,
                                          hatch=REPEAT_HATCHES[cyc[g] % len(REPEAT_HATCHES)]))
             else:
                 entries.append(_lk.entry(g, c, kind="marker", marker=mk, edge="none", alpha=0.42,
@@ -2579,8 +2757,8 @@ def plot_violin(df, order, opts, metric_name, posthoc):
     the plaques (choose --center median --error iqr for a median/IQR bar).
     Runs inside matplotlib.rc_context: the caller's rcParams are left as they were."""
     o = _plot_opts(opts)
-    with matplotlib.rc_context(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])})):
-        return _plot_violin(df, list(order), o, metric_name, posthoc or {})
+    with matplotlib.rc_context(_own_rc(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])}))):
+        return _fit_column(lambda oo: _plot_violin(df, list(order), oo, metric_name, posthoc or {}), o)
 
 
 def _plot_violin(df, order, opts, metric_name, posthoc):
@@ -2708,7 +2886,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
     fig.key_placement = "off"
     if opts.get("legend", True):                 # "Place key on figure": the SAME key
         fig.key_placement = "right"
-        _place_key(fig, ax, key, handletextpad=0.3, borderaxespad=0.2)
+        _place_key(fig, ax, key, wrap=opts.get("_tight_fit"), handletextpad=0.3, borderaxespad=0.2)
 
     caption_bits = [log_note]
     if opts.get("show_value", True) and not show_val:
@@ -2719,7 +2897,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
     _wrap_title(fig, ax, opts)
     _tight(fig)                                  # first pass: the axes get their real size
     key_names = fig.key_placement != "off" and any(e.get("section") == "sample" for e in key.get("entries", []))
-    if _fit_xticklabels(fig, ax, can_shorten=key_names):
+    if _fit_xticklabels(fig, ax, can_shorten=key_names, upright=opts.get("_tight_fit")):
         _tight(fig)
     if _keep_axes_share(fig, ax):
         _tight(fig)
@@ -3279,7 +3457,7 @@ def save_stats_table(summ, base, metric, unit, formats=("png",)):
     """Render the descriptive-statistics table in each requested format (PNG + editable SVG/PDF).
     The per-plaque columns are unchanged; when the summary carries the unit columns
     (group_summary), 'N' and the unit mean ± SEM are added (CT-R1 SM-F7)."""
-    with matplotlib.rc_context(_TABLE_RC):                 # CT-R1 DA-F18: no rcParams leak
+    with matplotlib.rc_context(_own_rc(_TABLE_RC)):                 # CT-R1 DA-F18: no rcParams leak
         cols = ["group", "n", "n_replicates", "mean", "sd", "sem", "ci95_lo", "ci95_hi",
                 "median", "iqr", "cv_pct"]
         disp = summ[cols].copy()
@@ -3320,7 +3498,7 @@ def save_stats_table(summ, base, metric, unit, formats=("png",)):
 
 def _save_all(fig, base, formats):
     """Save a figure to every requested format (SVG/PDF keep text editable for Inkscape)."""
-    with matplotlib.rc_context(_TABLE_RC):
+    with matplotlib.rc_context(_own_rc(_TABLE_RC)):
         for fmt in formats:
             kw = {"dpi": 200, "bbox_inches": "tight", "facecolor": "white"}
             if fmt in ("tif", "tiff"):
@@ -3347,7 +3525,7 @@ def save_pairwise_table(unit_means, posthoc, base, metric, unit, formats=("png",
     if pairwise is not None:
         cols += ["95 % CI of Δ", "Hedges' g"]
     disp = pd.DataFrame(rows, columns=cols + ["p (adj)", "signif"])
-    with matplotlib.rc_context(_TABLE_RC):
+    with matplotlib.rc_context(_own_rc(_TABLE_RC)):
         nrow = len(disp)
         fig, ax = _new_figure((min(14, 2.2 + 0.95 * len(disp.columns)), 0.75 + 0.32 * (nrow + 1)))
         ax.axis("off")
@@ -3531,9 +3709,9 @@ def plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     subgroup vs the control (within its group). Legend marks the control.
     Runs inside matplotlib.rc_context (CT-R1 DA-F18)."""
     o = _plot_opts(opts)
-    with matplotlib.rc_context(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])})):
-        return _plot_grouped(df, list(group_order), list(sub_order), control, o,
-                             metric_name, comp if comp is not None else pd.DataFrame())
+    with matplotlib.rc_context(_own_rc(dict(_FIG_RC, **{"font.size": _pt(o, _FIG_RC["font.size"])}))):
+        return _fit_column(lambda oo: _plot_grouped(df, list(group_order), list(sub_order), control, oo,
+                                                    metric_name, comp if comp is not None else pd.DataFrame()), o)
 
 
 def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
@@ -3629,11 +3807,11 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     fig.key_placement = "off"
     if opts.get("legend", True):                 # "Place key on figure"
         fig.key_placement = "right"
-        _place_key(fig, ax, key)
+        _place_key(fig, ax, key, wrap=opts.get("_tight_fit"))
     caption_bits = [log_note]
     _wrap_title(fig, ax, opts)
     _tight(fig)
-    if _fit_xticklabels(fig, ax):
+    if _fit_xticklabels(fig, ax, upright=opts.get("_tight_fit")):
         _tight(fig)
     if _keep_axes_share(fig, ax):                  # CT-R2 (h)
         _tight(fig)
@@ -3811,8 +3989,17 @@ def save_figure_file(fig, path, dpi):
     kw = {"dpi": dpi, "bbox_inches": "tight", "facecolor": "white"}
     if os.path.splitext(path)[1].lower() in (".tif", ".tiff"):
         kw["pil_kwargs"] = {"compression": "tiff_lzw"}
-    with matplotlib.rc_context(_FIG_RC):
+    with matplotlib.rc_context(_own_rc(_FIG_RC)):
         fig.savefig(path, **kw)
+        # L12 stats3: a preset figure saved at another dpi than it was fitted for can come out a
+        # hair over its column (text is rounded to pixels): the excess comes off the white margin
+        column = getattr(fig, "_column_mm", None)
+        if column and os.path.splitext(path)[1].lower() in (".png", ".tif", ".tiff", ".jpg", ".jpeg"):
+            from PIL import Image
+            with Image.open(path) as im:
+                over = im.size[0] / float(dpi) - column / MM_PER_IN
+            if over > 0:
+                fig.savefig(path, pad_inches=max(0.0, 0.1 - over / 2.0 - 1.0 / dpi), **kw)
 
 
 def saved_size_in(fig, dpi):
@@ -3932,7 +4119,8 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     base = os.path.join(out, "grouped_%s" % mt)
     (save_figure or _save_fig)(fig, base, args)
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
-        _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
+        with matplotlib.rc_context(_own_rc(_FIG_RC)):
+            _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     final_size = _written_size(fig, base, args)           # the size of the files just written
 
     rn = palette_repeat_note(sub_order, o, "subgroup level", "a different marker")
@@ -4043,7 +4231,8 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     base = os.path.join(out, f"violin_{mt}")
     (save_figure or _save_fig)(fig, base, args)
     if args.get("legend_key", True):             # the figure's legend key + text starter, beside it
-        _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
+        with matplotlib.rc_context(_own_rc(_FIG_RC)):
+            _lk.write_key_files(_lk.from_figure(fig), base, args["formats"], dpi=args["dpi"])
     ann = getattr(fig, "annotation_note", "")
     final_size = _written_size(fig, base, args)           # the size of the files just written
 

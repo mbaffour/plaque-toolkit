@@ -353,7 +353,9 @@ sentence_name <- function(metric) {       # list(name opening a sentence, " mm" 
 csv_safe <- function(df) {
   fix <- function(v) {
     v <- as.character(v)
-    bad <- !is.na(v) & grepl("^[=+@\t\r-]", v) & is.na(suppressWarnings(as.numeric(v)))
+    # L12 stats3: also a name that already is apostrophes plus such a start ("'=WT"), so that
+    # unmark() takes off only the mark added here
+    bad <- !is.na(v) & grepl("^'*[=+@\t\r-]", v) & (startsWith(v, "'") | is.na(suppressWarnings(as.numeric(v))))
     v[bad] <- paste0("'", v[bad])
     v
   }
@@ -361,6 +363,12 @@ csv_safe <- function(df) {
   for (i in seq_along(df)) if (is.character(df[[i]]) || is.factor(df[[i]])) df[[i]] <- fix(df[[i]])
   if (length(df)) names(df) <- fix(names(df))
   df
+}
+# L12 stats3: the one apostrophe csv_safe() and the desktop app add is taken off again on reading
+unmark <- function(v) {
+  hit <- !is.na(v) & grepl("^'+[=+@\t\r-]", v)
+  v[hit] <- substring(v[hit], 2)
+  v
 }
 stop_data <- function(...) stop(structure(class = c("plaque_data_problem", "error", "condition"),
                                           list(message = paste0(...), call = NULL)))
@@ -425,8 +433,8 @@ read_plaque_table <- function(path, name = basename(path)) {
   if (is.null(df))
     stop_data("'", name, "' could not be read as a table. Save it as CSV (comma delimited) and upload that file.")
   df <- as.data.frame(df, stringsAsFactors = FALSE, check.names = FALSE)
-  names(df) <- trimws(names(df))
-  for (j in seq_along(df)) { df[[j]][is.na(df[[j]])] <- ""; df[[j]] <- trimws(df[[j]]) }
+  names(df) <- unmark(trimws(names(df)))
+  for (j in seq_along(df)) { df[[j]][is.na(df[[j]])] <- ""; df[[j]] <- unmark(trimws(df[[j]])) }
   empty_col <- vapply(df, function(x) all(!nzchar(x)), TRUE) & grepl("^\\.\\.\\.[0-9]+$", names(df))
   df <- df[, !empty_col, drop = FALSE]                         # trailing delimiters from Excel
   if (ncol(df)) df <- df[rowSums(as.data.frame(lapply(df, nzchar))) > 0, , drop = FALSE]
@@ -1308,7 +1316,8 @@ text_starter <- function(e, annotation = "", figure_note = "") {
   shape_word <- function(s) { w <- SHAPE_WORDS[as.character(s)]; if (is.na(w)) "markers" else unname(w) }
   desc <- vapply(seq_len(nrow(e)), function(i) {
     if (e$kind[i] == "patch")
-      return(paste0(words[i], ", filled violin", if (isTRUE(e$extra[i])) " and filled circles" else ""))
+      # the text starter names the mark the key draws, a rectangle (L12 stats3)
+      return(paste0(words[i], ", filled rectangles", if (isTRUE(e$extra[i])) " and filled circles" else ""))
     out <- paste0(words[i], ", filled ", shape_word(e$shape[i]))
     if (!is.na(e$edge[i]) && e$edge[i] != e$colour[i] && !grepl(colour_name(e$edge[i]), words[i], fixed = TRUE))
       out <- paste0(out, " with ", colour_name(e$edge[i]), " outline")

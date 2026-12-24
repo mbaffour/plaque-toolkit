@@ -25,12 +25,17 @@ import zipfile
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 
 from shiny import App, ui, render, reactive, req
 from shiny.types import SilentException
 
-import plaque_stats as ps          # the shared engine (same code as the CLI)
+# the shared engine (same code as the CLI). L12 stats3: `plaque_stats` is the FILE when this folder is
+# first on the path and the FOLDER when the repo root is (or something imported it so): ask for the
+# engine module inside the folder first, so both give the engine
+try:
+    from plaque_stats import plaque_stats as ps
+except ImportError:
+    import plaque_stats as ps
 import legend_key                  # the figure's legend key (image + text starter), shared helper
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -556,7 +561,7 @@ def make_figure(a):
 
 def fig_bytes(fig, fmt, dpi=300):
     buf = io.BytesIO()
-    with matplotlib.rc_context(ps._FIG_RC):
+    with matplotlib.rc_context(ps._own_rc(ps._FIG_RC)):
         fig.savefig(buf, format=fmt, dpi=dpi, bbox_inches="tight", facecolor="white")
     return buf.getvalue()
 
@@ -617,6 +622,14 @@ def size_line(size, sel):
         why.append("the empty white margin around the figure is trimmed when it is saved, so the file is "
                    "a little smaller than the Width x Height sliders (%.1f x %.1f in)" % (sw, sh))
     return line + (": " + "; ".join(why) if why else "")
+
+
+def column_hint(a, sel):
+    """The engine's single-column hint for the analysis on screen (the desktop tab's words)."""
+    grouped = a["mode"] == "grouped"
+    n = len(a["group_order"]) * len(a["sub_order"]) if grouped else len(a["order"])
+    return ps.single_column_hint(sel.get("size_preset"), n, grouped, a["opts"].get("show_value"),
+                                 value_control="Show value (mean/median)")
 
 
 def status_line(a):
@@ -724,8 +737,9 @@ def table_image(df, base, title, formats=("png", "svg", "pdf")):
     for c in disp.columns:
         if pd.api.types.is_float_dtype(disp[c]):
             disp[c] = disp[c].map(lambda x: "" if x != x else "%.3g" % x)
-    with matplotlib.rc_context({"svg.fonttype": "none", "pdf.fonttype": 42}):
-        fig, ax = plt.subplots(figsize=(min(16, 1.6 + 1.05 * len(disp.columns)), 0.6 + 0.32 * (len(disp) + 1)))
+    with matplotlib.rc_context(ps._own_rc(ps._TABLE_RC)):
+        # L12 stats3: no pyplot, so no figure list shared between the sessions of this server
+        fig, ax = ps._new_figure((min(16, 1.6 + 1.05 * len(disp.columns)), 0.6 + 0.32 * (len(disp) + 1)))
         ax.axis("off")
         ax.set_title(legend_key.safe_text(title), fontsize=11, fontweight="bold", loc="left")
         t = ax.table(cellText=[[legend_key.safe_text(str(v)) for v in r] for r in disp.values.tolist()],
@@ -734,7 +748,6 @@ def table_image(df, base, title, formats=("png", "svg", "pdf")):
         t.auto_set_column_width(range(len(disp.columns)))
         for fmt in formats:
             fig.savefig("%s.%s" % (base, fmt), dpi=200, bbox_inches="tight", facecolor="white")
-        plt.close(fig)
 
 
 def report_words(txt, equal_var, src_name=None):
@@ -800,7 +813,8 @@ def key_zip_bytes(fig, base):
     key = legend_key.from_figure(fig)
     buf = io.BytesIO()
     with tempfile.TemporaryDirectory() as tmp:
-        paths = legend_key.write_key_files(key, os.path.join(tmp, base), ["png", "svg", "pdf"]) if key else []
+        with matplotlib.rc_context(ps._own_rc(ps._FIG_RC)):
+            paths = legend_key.write_key_files(key, os.path.join(tmp, base), ["png", "svg", "pdf"]) if key else []
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for fp in paths:
                 if fp.endswith(".txt"):                   # the text starter in the app's words (N5)
@@ -917,6 +931,7 @@ app_ui = ui.page_sidebar(
         # L12 UXA-2: journal sizes set width, height and text / line sizes together
         ui.input_select("size_preset", "Figure size",
                         {"custom": "Custom", **{k: v["label"] for k, v in ps.SIZE_PRESETS.items()}}),
+        ui.div(ui.output_text("size_hint"), class_="ct-status", id="size_hint_line"),
         ui.panel_conditional(
             "input.size_preset === 'custom'",
             ui.input_slider("width", "Width (in)", 3, 16, ps.DEFAULTS["width"], step=0.5),
@@ -1175,12 +1190,9 @@ def server(input, output, session):
         """CT-R1 F12: the preview and the PNG download are the SAME bytes."""
         a = analysis()
         fig = make_figure(a)
-        try:
-            png = fig_bytes(fig, "png")
-            return {"png": png, "key": legend_key.from_figure(fig),
-                    "note": getattr(fig, "annotation_note", ""), "size": figure_size_in(fig, png)}
-        finally:
-            plt.close(fig)
+        png = fig_bytes(fig, "png")
+        return {"png": png, "key": legend_key.from_figure(fig),
+                "note": getattr(fig, "annotation_note", ""), "size": figure_size_in(fig, png)}
 
     @reactive.effect
     async def _downloads_enabled():
@@ -1224,6 +1236,12 @@ def server(input, output, session):
         r = result()
         req("ok" in r)
         return size_line(figure_png()["size"], r["sel"])
+
+    @render.text
+    def size_hint():
+        r = result()
+        req("ok" in r)
+        return column_hint(r["ok"], r["sel"])
 
     @render.text
     def status():
@@ -1289,11 +1307,7 @@ def server(input, output, session):
         yield figure_png()["png"]
 
     def _vector(fmt):
-        fig = make_figure(analysis())
-        try:
-            return fig_bytes(fig, fmt)
-        finally:
-            plt.close(fig)
+        return fig_bytes(make_figure(analysis()), fmt)
 
     @render.download(filename=lambda: file_base(analysis()) + ".svg")
     def dl_svg():
@@ -1310,11 +1324,7 @@ def server(input, output, session):
 
     @render.download(filename=lambda: file_base(analysis()) + "_legend_key.zip")
     def dl_key():
-        fig = make_figure(analysis())
-        try:
-            yield key_zip_bytes(fig, file_base(analysis()))
-        finally:
-            plt.close(fig)
+        yield key_zip_bytes(make_figure(analysis()), file_base(analysis()))
 
     @render.download(filename=lambda: "summary_by_group_%s.csv" % ps._safe(analysis()["metric"]))
     def dl_sumg():

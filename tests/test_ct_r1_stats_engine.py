@@ -717,7 +717,7 @@ def test_S2_named_palette_repeats_get_a_hatch_and_a_note(tmp_path):
     bodies = [c for c in fig.axes[0].collections if c.__class__.__name__ in ("PolyCollection", "FillBetweenPolyCollection")]
     assert [b.get_hatch() for b in bodies][-2:] == ["////", "////"]
     text = lk.text_starter(key)
-    assert "%s (blue, hatched, filled violin" % LONG12[10] in text
+    assert "%s (blue, hatched, filled rectangles" % LONG12[10] in text
     plt.close(fig)
     res = ps.run(_args(tmp_path, _long12().rename(columns={"value": "diameter_mm"}),
                        violin_fill="group", palette=list(ps.PALETTES["tab10"])))
