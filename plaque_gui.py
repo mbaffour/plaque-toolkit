@@ -1024,17 +1024,32 @@ def plate_key(plaques, precise=False):
     return outline_key(spec)
 
 
+def _key_formats(figure_path):
+    ext = os.path.splitext(figure_path)[1].lower().lstrip(".") or "png"
+    if ext in ("heic", "heif"):
+        ext = "png"
+    return [ext] + ([] if ext == "png" else ["png"])
+
+
 def write_key_files_for(key, figure_path):
     """The stand-alone key + legend text beside a figure, in the figure's own format (plus
     PNG, which every viewer opens). Returns the paths written ([] for no key)."""
     if not key or not key.get("entries"):
         return []
     from plaque_stats import legend_key
-    ext = os.path.splitext(figure_path)[1].lower().lstrip(".") or "png"
-    if ext in ("heic", "heif"):
-        ext = "png"
-    formats = [ext] + ([] if ext == "png" else ["png"])
-    return legend_key.write_key_files(key, os.path.splitext(figure_path)[0], formats=formats)
+    return legend_key.write_key_files(key, os.path.splitext(figure_path)[0],
+                                      formats=_key_formats(figure_path))
+
+
+def drop_key_files(figure_path):
+    """Remove the key files an earlier save wrote beside `figure_path` (exactly the names
+    write_key_files_for writes). Called before a figure is saved again: with every plaque erased
+    there is no new key, and the old one would list outlines the figure no longer has (L12)."""
+    base = os.path.splitext(figure_path)[0]
+    for path in ["%s_legend_key.%s" % (base, f) for f in _key_formats(figure_path)] + [
+            "%s_legend_text.txt" % base]:
+        if os.path.exists(path):
+            os.remove(path)
 
 
 def key_text(plaques, precise=False):
@@ -1413,8 +1428,9 @@ def save_results(plaques, orig_bgr, image_path, out_dir, pxl_per_mm, lawn_gray=N
                                 "DIAMETER_MM", "MEAN_GRAY", "TURBIDITY_REL", "SOURCE",
                                 "QC_FLAG", "QC_REASON"]).to_csv(csv_path, index=False)
     pst.imwrite_checked(img_path, annotated)          # PT-20: never a silent False
-    if write_key and plaques:
+    if write_key:
         try:                                          # in the overlay's own format (CT-R2 N8)
+            drop_key_files(img_path)
             tagged = [dict(p, qc_flag=f) for p, (f, _w) in zip(plaques, qc)]
             write_key_files_for(plate_key(tagged, precise), img_path)
         except Exception:                             # a key must never break a save

@@ -21,6 +21,7 @@ What is drawn here is drawn from plaque_gui's figure style (PLAQUE_CLASSES, labe
 layout_labels, scalebar.bar_geometry, plate_key): the same functions draw every exported
 plate image, so the canvas and the files agree (click-through round 1, F9/F12/F19).
 """
+import functools
 import os
 import math
 import json
@@ -29,9 +30,10 @@ import numpy as np
 import cv2
 import pandas as pd
 
-from PySide6.QtCore import Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent
-from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPolygonF, QFont,
-                           QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor)
+from PySide6.QtCore import (Qt, QRectF, QPointF, QRect, QSize, QPoint, Signal, QEvent, QThreadPool,
+                            QTimer)
+from PySide6.QtGui import (QImage, QPixmap, QPen, QBrush, QColor, QPainter, QPainterPath, QPolygonF, QFont,
+                           QTransform, QKeySequence, QShortcut, QFontDatabase, QCursor, QActionGroup)
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLayout, QSizePolicy, QGraphicsView,
     QGraphicsScene, QGraphicsItem, QGraphicsEllipseItem, QGraphicsRectItem, QGraphicsPolygonItem,
@@ -98,9 +100,75 @@ class FlowLayout(QLayout):
             x = nx; line_h = max(line_h, h)
         return y + line_h - rect.y()
 
+
+class _Toolbar(QWidget):
+    """L12 UX-U4: the editor's toolbar, two rows also in a small window (1024x700 took three, and
+    the plate paid for them). Where the full-size buttons do not fit in two rows, their padding and
+    two long captions get shorter; no button goes away."""
+
+    def __init__(self, full_qss, small_qss):
+        super().__init__()
+        self._qss = (full_qss, full_qss + small_qss)
+        self._captions = []        # (widget, full text, short text)
+        self._fixed = []           # (widget, full width, small width)
+        self._full_widths = None   # of the items at full size; None = measure them
+        self._small = self._switching = False
+        self.setStyleSheet(full_qss)
+
+    def short_caption(self, widget, short):
+        self._captions.append((widget, widget.text(), short))
+
+    def fixed_width(self, widget, full, small):
+        widget.setFixedWidth(full)
+        self._fixed.append((widget, full, small))
+
+    def _set_small(self, small):
+        if small != self._small:
+            self._small = small
+            self._switching = True
+            try:
+                self.setStyleSheet(self._qss[small])
+                for w, full, short in self._captions:
+                    w.setText(short if small else full)
+                for w, full, less in self._fixed:
+                    w.setFixedWidth(less if small else full)
+            finally:
+                self._switching = False
+
+    def _fit(self):
+        flow = self.layout()
+        if flow is None or not self.isVisible():
+            return
+        if self._full_widths is None:
+            self._set_small(False)
+            self._full_widths = [flow.itemAt(i).sizeHint().width() for i in range(flow.count())]
+        rows, x = 1, 0
+        for w in self._full_widths:
+            if x and x + w >= self.width():             # (as FlowLayout breaks its rows)
+                rows, x = rows + 1, 0
+            x += w + flow._hspace
+        self._set_small(rows > 2)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._fit()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        # another text size or theme: the widths are measured again
+        if e.type() in (QEvent.StyleChange, QEvent.FontChange) and not self._switching:
+            self._full_widths = None
+            self._fit()
+
+
 import plaque_gui as pgui
 import scalebar as sbmod
-from app import engine_api
+from app import engine_api, messages
+from app.workers import Worker
 
 TOOL_SELECT = "select"
 TOOL_ADD = "add"
@@ -115,6 +183,23 @@ TOOL_SCALE = "scale"
 # whatever the exports and the legend key are told to draw
 _PEN_STYLES = {"solid": Qt.SolidLine, "dashed": Qt.DashLine, "dotted": Qt.DotLine,
                "dashdot": Qt.DashDotLine}
+
+
+_AREA_POOL = []
+
+
+def _area_pool():
+    """The one worker thread of the Detect-area tool. Not the window's: a box drawn during a Batch
+    run would wait for the whole batch there. Not an editor's own either: replacing the editor would
+    wait for the thread. engine_api's lock keeps it apart from every other detection."""
+    if not _AREA_POOL:
+        from app.ui import WORKER_STACK_BYTES          # not at import time: app.ui imports this file
+        pool = QThreadPool()
+        pool.setMaxThreadCount(1)
+        pool.setStackSize(WORKER_STACK_BYTES)
+        QApplication.instance().aboutToQuit.connect(lambda: pool.waitForDone())
+        _AREA_POOL.append(pool)
+    return _AREA_POOL[0]
 
 
 def _set_line_type(pen, style):
@@ -226,10 +311,23 @@ _BTN_QSS = (
     "font-weight:800;padding:6px 18px;font-size:13px;} "
     "QPushButton#Primary:hover{background:#19c258;} "
     "QPushButton#Primary::menu-indicator{width:0px;} QComboBox{padding:3px 6px;}")
+_SMALL_BTN_QSS = ("QPushButton{padding:5px 3px;} QPushButton#Primary{padding:6px 6px;} "
+                  "QSpinBox{padding-left:4px;padding-right:0px;}")
 _HELP = ("Wheel or + / − = zoom (when the page scrolls, the wheel scrolls it: click the image "
          "first or hold Ctrl to zoom) · drag = pan · click = select · Shift/Ctrl+drag = box select / "
          "deselect · right-click = erase · Ctrl+Z / Ctrl+Shift+Z = undo / redo · drag the scale "
          "bar (Select / pan tool) to move it.")
+
+# L12 legend-key rule: what the canvas draws and no saved or exported figure does, so the key (which
+# belongs to those figures) does not list it. The dish words are the web app's (webapp/app.py).
+_SCREEN_ONLY = ("On screen only, so not in the key: the dashed orange circle (dish outline used for "
+                "the mm scale), the red of selected plaques and, on a light plate, the thin dark edge "
+                "under the outlines.")
+
+# L12 UX-U16: the outline colours have less than 3:1 contrast on a lawn brighter than this grey (the
+# green: 3:1 at 104), so there the canvas draws a thin dark edge under them. On screen only.
+_LIGHT_LAWN = 104
+_LINE_W = 1.4          # width of an outline on screen, px
 
 _CANVAS_FAMILY = []
 
@@ -258,6 +356,18 @@ def _rgb_to_pixmap(rgb):
     h, w = rgb.shape[:2]
     img = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888)
     return QPixmap.fromImage(img.copy())
+
+
+def _combo_submenu(menu, title, combo, again=lambda _i: None):
+    """`combo`'s choices as a submenu that sets it. `again(i)` runs when the current one is picked
+    once more (the scale bar's "Custom…" then asks again; the box itself would say nothing)."""
+    sub = menu.addMenu(title)
+    group = QActionGroup(sub)
+    for i in range(combo.count()):
+        a = sub.addAction(combo.itemText(i)); a.setCheckable(True); group.addAction(a)
+        a.triggered.connect(lambda _=False, i=i: again(i) if i == combo.currentIndex()
+                            else combo.setCurrentIndex(i))
+    sub.aboutToShow.connect(lambda: sub.actions()[combo.currentIndex()].setChecked(True))
 
 
 def _pt(e):
@@ -354,7 +464,9 @@ class _View(QGraphicsView):
                 self._fitting = False
 
     def show_tool_cursor(self):
-        self.viewport().setCursor(_tool_cursor(self.owner.tool))
+        o = self.owner
+        self.viewport().setCursor(QCursor(Qt.WaitCursor) if (o.tool == TOOL_REGION and o._area_job)
+                                  else _tool_cursor(o.tool))
 
     def cancel_in_progress(self):
         """L12 UX-U15: drop whatever the tool has half done. True when there was something."""
@@ -449,6 +561,8 @@ class _View(QGraphicsView):
             self._free_item = QGraphicsPolygonItem(); self._free_item.setPen(self._dash())
             self.scene().addItem(self._free_item); return
         if tool == TOOL_REGION:
+            if self.owner._area_job:
+                return                              # one box at a time
             self._temp = QGraphicsRectItem(); self._temp.setPen(self._dash())
             self.scene().addItem(self._temp)
             self._temp.setRect(QRectF(self._press_scene, self._press_scene)); return
@@ -606,6 +720,7 @@ class PlaqueCanvas(QWidget):
         self._reorder()          # number 1..N top-to-bottom from the very first render
         self._retag()
         self.tool = TOOL_SELECT
+        self._area_job = None           # (Worker, engine label) of the running Detect area
         self.selected = set()
         self._undo = []
         self._redo = []
@@ -615,6 +730,7 @@ class PlaqueCanvas(QWidget):
         # a new editor.
         self.dirty = False
         self._overlay = []
+        self._edge_items = []           # the dark edge under the outlines (light plates only)
         self._auto_fit = True
         self._fit_scale = None
         # figure style shared with the export (CT-R1 F9/F12)
@@ -781,10 +897,9 @@ class PlaqueCanvas(QWidget):
 
     # ---- toolbar ----------------------------------------------------------- #
     def _build_toolbar(self):
-        bar = QWidget()
+        bar = _Toolbar(_BTN_QSS, _SMALL_BTN_QSS)
         pol = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         pol.setHeightForWidth(True); bar.setSizePolicy(pol)
-        bar.setStyleSheet(_BTN_QSS)
         flow = FlowLayout(bar, margin=0, hspace=6, vspace=6)
         self._btns = {}
         group = QButtonGroup(self); group.setExclusive(True)
@@ -816,9 +931,11 @@ class PlaqueCanvas(QWidget):
                 "two sides of the dish), then type the real distance in mm. Use it when no dish "
                 "was found or the photo shows a ruler.")
 
-        flow.addWidget(QLabel(" Trace tol:"))
+        tol_cap = QLabel(" Trace tol:"); flow.addWidget(tol_cap)
+        bar.short_caption(tol_cap, "Tol:")
+        bar.short_caption(self._btns[TOOL_SELECT], "Select")
         self.trace_tol = QSpinBox(); self.trace_tol.setRange(1, 100); self.trace_tol.setValue(20)
-        self.trace_tol.setFixedWidth(58)
+        bar.fixed_width(self.trace_tol, 66, 54)
         self.trace_tol.setToolTip("Auto-trace sensitivity for the Add tool (flood-fill tolerance). "
                                   "Higher grabs fainter / larger boundaries; lower stays tighter. "
                                   "Default 20.")
@@ -828,8 +945,6 @@ class PlaqueCanvas(QWidget):
             b = QPushButton(text); b.setToolTip(tip); b.clicked.connect(slot)
             flow.addWidget(b); return b
 
-        actbtn("Select all", self._select_all, "Select every plaque (Ctrl+A).")
-        actbtn("Deselect all", self._clear_selection, "Clear the selection (Esc).")
         self.rm_btn = actbtn("Remove selected", self._remove_selected,
                              "Delete every selected (red) plaque. Shortcut: Delete.")
         self.undo_btn = actbtn("Undo", self._undo_last,
@@ -837,32 +952,23 @@ class PlaqueCanvas(QWidget):
                                "calibrations (Ctrl+Z, or u).")
         self.redo_btn = actbtn("Redo", self._redo_last, "Redo what you just undid (Ctrl+Shift+Z).")
 
-        zout = QPushButton("–"); zout.setFixedWidth(34); zout.setToolTip("Zoom out (– / wheel)")
+        zout = QPushButton("–"); bar.fixed_width(zout, 34, 26); zout.setToolTip("Zoom out (– / wheel)")
         zout.clicked.connect(lambda: self.view.zoom_by(1.0 / 1.25)); flow.addWidget(zout)
         zfit = QPushButton("Fit"); zfit.setToolTip("Zoom to fit the whole plate (0).")
         zfit.clicked.connect(self._reset_view); flow.addWidget(zfit)
-        zin = QPushButton("+"); zin.setFixedWidth(34); zin.setToolTip("Zoom in (+ / wheel)")
+        zin = QPushButton("+"); bar.fixed_width(zin, 34, 26); zin.setToolTip("Zoom in (+ / wheel)")
         zin.clicked.connect(lambda: self.view.zoom_by(1.25)); flow.addWidget(zin)
 
-        flow.addWidget(QLabel(" Labels:"))
-        self.label_combo = QComboBox()
+        # L12 UX-U4: what is set once or rarely is in "More" (_fill_more_menu), not in the row.
+        # The two boxes hold the choice and are never shown.
+        self.label_combo = QComboBox(bar); self.label_combo.hide()
         for mode in pgui.LABEL_MODES:
             self.label_combo.addItem(mode, mode)
-        self.label_combo.setToolTip("What is written beside each plaque, here AND in every exported "
-                                    "image: its number, its number and diameter, or nothing.")
         self.label_combo.currentIndexChanged.connect(self._label_mode_changed)
-        flow.addWidget(self.label_combo)
-
-        flow.addWidget(QLabel(" Scale bar:"))
-        self.scale_combo = QComboBox()
+        self.scale_combo = QComboBox(bar); self.scale_combo.hide()
         for label, val in _SCALE_OPTIONS:
             self.scale_combo.addItem(label, val)
-        self.scale_combo.setToolTip("Scale-bar length. 'Auto' picks a nice round value; or pick "
-                                    "a fixed length. Drag the bar on the image to reposition it.")
         self.scale_combo.currentIndexChanged.connect(self._scale_changed)
-        flow.addWidget(self.scale_combo)
-        col_btn = QPushButton("Colour"); col_btn.setToolTip("Pick the scale-bar colour.")
-        col_btn.clicked.connect(self._pick_scalebar_color); flow.addWidget(col_btn)
 
         exp = QPushButton("⬇  Export all"); exp.setObjectName("Primary")
         exp.setToolTip("One click: save the data table (CSV), the annotated figure and its legend "
@@ -871,7 +977,7 @@ class PlaqueCanvas(QWidget):
         flow.addWidget(exp)
 
         more = QPushButton("More ▾")
-        more.setToolTip("More export options — individual files.")
+        more.setToolTip("Single exports, plaque labels, scale bar, select all.")
         menu = QMenu(more)
         menu.addAction("Everything (CSV + annotated figure + legend key)", self.export_all)
         menu.addSeparator()
@@ -883,12 +989,31 @@ class PlaqueCanvas(QWidget):
         menu.addAction("Cropped plate for Fiji (calibrated TIFF)…", self.export_plate_crop)
         menu.addAction("Fiji registration bundle (crop + ROIs + map)…", self.export_fiji_bundle)
         menu.addAction("Ground-truth labels…", self.export_groundtruth)
+        menu.aboutToShow.connect(self._fill_more_menu)
         more.setMenu(menu)
         self.more_menu = menu
         flow.addWidget(more)
 
         self._btns[TOOL_SELECT].setChecked(True)
         return bar
+
+    def _fill_more_menu(self):
+        """The settings part of More, once. Only what is missing is added, when the editor is put
+        in its tab: app/ui.py's own _compact_toolbar may have put the two submenus there already."""
+        menu = self.more_menu
+        have = {a.text() for a in menu.actions()}
+        labels, length = "Labels on the plaques", "Scale bar length"
+        if labels not in have and length not in have:
+            menu.addSeparator()
+        if labels not in have:
+            _combo_submenu(menu, labels, self.label_combo)
+        if length not in have:
+            _combo_submenu(menu, length, self.scale_combo, self._scale_changed)
+        for text, slot in (("Scale bar colour…", self._pick_scalebar_color),
+                           ("Select all plaques", self._select_all),
+                           ("Deselect all", self._clear_selection)):
+            if text not in have:
+                menu.addAction(text, slot)
 
     def _build_key_row(self):
         """The legend key of the plate figure (the standing figure rule): one text box with the
@@ -899,13 +1024,14 @@ class PlaqueCanvas(QWidget):
         self.key_text = QLineEdit(); self.key_text.setReadOnly(True)
         self.key_text.setPlaceholderText("no plaques on this plate")
         self.key_text.setToolTip("Legend text starter: every outline colour on THIS plate in words. "
-                                 "Copy it into your figure legend and edit it.")
+                                 "Copy it into your figure legend and edit it.\n" + _SCREEN_ONLY)
         self.key_copy_btn = QPushButton("Copy")
         self.key_copy_btn.setToolTip("Copy the legend text to the clipboard.")
         self.key_copy_btn.clicked.connect(self._copy_key_text)
         self.key_cb = QCheckBox("Place key on figure")
-        self.key_cb.setToolTip("Draw the legend key on the plate itself (top-right corner), here "
-                               "and in every exported image. It is the same key as “Legend key…”.")
+        self.key_cb.setToolTip("Draw the legend key beside the plate, here "
+                               "and in every exported image. It is the same key as “Legend key…”.\n"
+                               + _SCREEN_ONLY)
         self.key_cb.toggled.connect(self._key_toggled)
         self.key_text.setMinimumWidth(40)
         # the key itself is saved from More ▾ > "Legend key…" (and by Export all); a second
@@ -1374,8 +1500,40 @@ class PlaqueCanvas(QWidget):
         self._layout_cache = (sig, out)
         return out
 
+    def _draw_edge(self):
+        """L12 UX-U16: the dark edge under the outlines on a light lawn (_LIGHT_LAWN): one item per
+        line type, broken where the outline is, so the line type still reads as the key says."""
+        for it in self._edge_items:
+            self.scene.removeItem(it)
+        self._edge_items = []
+        if (self.lawn_gray or 0) <= _LIGHT_LAWN:
+            return
+        paths = {}
+        for p in self._plaques:
+            style = ("solid" if p.get("_uid") in self.selected else
+                     pgui.PLAQUE_CLASSES[pgui.plaque_class(p, bool(p.get("overlap")))][2])
+            path = paths.setdefault(style, QPainterPath())
+            if p["kind"] == "circle":
+                r = float(p.get("radius", math.sqrt(max(p["area_pxl"], 1) / math.pi)))
+                path.addEllipse(QPointF(*p["center"]), r, r)
+            else:
+                pts = np.asarray(p["contour"], dtype=np.int32).reshape(-1, 2)
+                path.addPolygon(QPolygonF([QPointF(float(x), float(y)) for x, y in pts]))
+                path.closeSubpath()
+        for style, path in paths.items():
+            line = QPen(QColor(0, 0, 0), _LINE_W)
+            _set_line_type(line, style)
+            pen = QPen(QColor(0, 0, 0, 170), _LINE_W + 2.0); pen.setCosmetic(True)   # 1 px each side
+            if line.dashPattern():                 # (lengths are in pen widths)
+                pen.setDashPattern([d * _LINE_W / pen.widthF() for d in line.dashPattern()])
+                pen.setCapStyle(Qt.FlatCap)        # the default square ends would close the gaps
+            item = QGraphicsPathItem(path)
+            item.setPen(pen); item.setZValue(9.5)                         # under every outline
+            self.scene.addItem(item); self._edge_items.append(item)
+
     def _render(self):
         self._clear_overlay()
+        self._draw_edge()
         labels = self._label_layout()
         font = _canvas_font(8)
         num_pen = QPen(QColor(0, 0, 0)); num_pen.setWidthF(0.6); num_pen.setCosmetic(True)
@@ -1383,7 +1541,7 @@ class PlaqueCanvas(QWidget):
             sel = p.get("_uid") in self.selected
             # colour and line style from the one class map the exports use (pgui.PLAQUE_CLASSES)
             _name, rgb, style = pgui.PLAQUE_CLASSES[pgui.plaque_class(p, bool(p.get("overlap")))]
-            pen = QPen(_SEL if sel else QColor(*rgb), 2.4 if sel else 1.4); pen.setCosmetic(True)
+            pen = QPen(_SEL if sel else QColor(*rgb), 2.4 if sel else _LINE_W); pen.setCosmetic(True)
             if not sel:                        # dashed = overlaps a neighbour, dotted = size
                 _set_line_type(pen, style)     # not used (CT-R2 N3)
             if p["kind"] == "circle":
@@ -1702,6 +1860,10 @@ class PlaqueCanvas(QWidget):
         return "Published" if st["published"] else ("Sensitive" if st["sensitive"] else "Current")
 
     def _detect_region(self, roi):
+        """Scan the box in the background (L12: it froze the window, for as long as another
+        detection held the engine); _area_found adds what it finds."""
+        if self._area_job:
+            return
         # CT-R1 F20: the tool always ran the Sensitive + small gates, so a Published result
         # gained plaques Published would never accept while still being called Published.
         # It now re-scans with the gates of the engine that produced the result on screen
@@ -1714,10 +1876,40 @@ class PlaqueCanvas(QWidget):
             kw = dict(sensitive=st["sensitive"], small=st["small"] or st.get("scale") == "auto",
                       published=st["published"])
         eng = self._engine_label()
-        try:
-            found = engine_api.detect_region(self.orig_bgr, roi, **kw)
-        except Exception as e:
-            self._update_hint("area detect failed: %s" % e); return
+        w = Worker(engine_api.detect_region, self.orig_bgr, roi, **kw)
+        w.signals.finished.connect(self._area_found)
+        w.signals.error.connect(self._area_failed)
+        self._area_job = (w, eng)
+        self._btns[TOOL_REGION].setEnabled(False)
+        self.view.show_tool_cursor()
+        self._update_hint("looking for plaques in that area (%s gates)…" % eng)
+        _area_pool().start(w)
+
+    def _area_done(self):
+        """The engine label of the finished job, with the tool ready again."""
+        eng = self._area_job[1]
+        self._area_job = None
+        self._btns[TOOL_REGION].setEnabled(True)
+        self.view.show_tool_cursor()
+        return eng
+
+    def _being_saved(self):
+        w = self.parentWidget()
+        while w is not None:
+            if getattr(w, "saving", False) is True:
+                return True
+            w = w.parentWidget()
+        return False
+
+    def _area_found(self, found):
+        if self._area_job is None:
+            return                          # the image was replaced meanwhile (see event())
+        if self._being_saved():
+            # the files being written do not have these plaques, and the save marks the plate as
+            # saved when it ends: they are added after it, as unsaved edits
+            QTimer.singleShot(50, functools.partial(self._area_found, found))
+            return
+        eng = self._area_done()
         fresh = [p for p in found if not self._inside_existing(*p["center"])]
         if not fresh:
             self._update_hint("no new plaques in that area with the %s engine's gates — use Add or "
@@ -1726,6 +1918,13 @@ class PlaqueCanvas(QWidget):
         for p in fresh:
             p["_uid"] = self._next_uid(); self._plaques.append(p)
         self._changed("added %d detect-area plaque(s) (%s gates)" % (len(fresh), eng))
+
+    def _area_failed(self, msg):
+        if self._area_job is None:
+            return
+        self._area_done()
+        self._update_hint("Detect area could not finish, so nothing was added")
+        messages.show_error(self, "Detect area", *messages.job_error(msg, "Detect area"))
 
     def _undo_last(self):
         if not self._undo:
@@ -1760,24 +1959,44 @@ class PlaqueCanvas(QWidget):
         self._auto_fit = True
         self._fit_to_scene()
 
+    def event(self, e):
+        if e.type() == QEvent.ParentChange and hasattr(self, "more_menu"):
+            if self.parentWidget() is not None:
+                self._fill_more_menu()
+            else:                               # another image took its place in the tab: what a
+                self._area_job = None           # running Detect area finds is no longer wanted
+        return super().event(e)
+
     def showEvent(self, e):
         super().showEvent(e)
+        self._fill_more_menu()                  # (an editor used on its own)
         if self._auto_fit:
             self._fit_to_scene()
 
     # ---- exports ----------------------------------------------------------- #
     def _ask_path(self, title, default_name, flt):
-        os.makedirs(self.out_dir, exist_ok=True)
-        path, _ = QFileDialog.getSaveFileName(self, title, os.path.join(self.out_dir, default_name), flt)
+        try:
+            os.makedirs(self.out_dir, exist_ok=True)
+            start = os.path.join(self.out_dir, default_name)
+        except OSError:                 # a read-only photo folder: the user can still pick another
+            start = default_name
+        path, _ = QFileDialog.getSaveFileName(self, title, start, flt)
         return path or None
 
     def _info(self, title, text):
         try:
             inst = QApplication.instance()
             if inst is not None and inst.platformName() != "offscreen":
-                QMessageBox.information(self, title, text)
+                QMessageBox.information(self, title, messages.plain(text))
         except Exception:
             pass
+
+    def _not_saved(self, exc, what, path):
+        """A file that could not be written: one sentence here and in a box, whose "Show Details…"
+        has the technical text (L12)."""
+        self._update_hint("could not save %s as %s: %s" % (what, os.path.basename(path),
+                                                           messages.save_cause(exc)[0]))
+        messages.show_error(self, "Not saved", *messages.save_error(exc, what, path))
 
     def _open_folder(self, path):
         """Reveal the output folder in the OS file manager (skipped when headless)."""
@@ -1807,8 +2026,7 @@ class PlaqueCanvas(QWidget):
         try:
             out = writer(path)
         except Exception as e:                          # noqa: BLE001
-            self._update_hint("could not save the %s: %s" % (what, e))
-            self._info("Not saved", "The %s could not be saved to:\n\n%s\n\n%s" % (what, path, e))
+            self._not_saved(e, "the " + what, path)
             return None
         if os.path.abspath(out) != os.path.abspath(path):
             self._update_hint("'%s' is not a format this can write, so the %s was saved as %s"
@@ -1842,8 +2060,8 @@ class PlaqueCanvas(QWidget):
                          **self._figure_kwargs())
         key_note = ""
         try:                                        # the standing figure rule: the key ships too
-            from plaque_stats import legend_key
-            if legend_key.write_key_files(self.legend_key(), os.path.splitext(fig_path)[0], formats=("png",)):
+            pgui.drop_key_files(fig_path)           # none of an earlier export's (L12)
+            if pgui.write_key_files_for(self.legend_key(), fig_path):
                 key_note = " + legend key"
         except Exception:                           # noqa: BLE001
             pass
@@ -1863,7 +2081,7 @@ class PlaqueCanvas(QWidget):
         try:
             df.to_csv(path, index=False)
         except Exception as e:                          # noqa: BLE001
-            self._update_hint("could not save the table: %s" % e)
+            self._not_saved(e, "the table", path)
             return None
         self._update_hint("saved %d rows → %s" % (len(df), os.path.basename(path)))
         self._info("CSV saved", "Saved %d plaque rows to:\n\n%s" % (len(df), path))
@@ -1895,16 +2113,16 @@ class PlaqueCanvas(QWidget):
         name = self._stem()
         if path is None:
             path = self._ask_path("Save legend key", f"figure_{name}_legend_key.png",
-                                  "PNG image (*.png);;SVG (*.svg);;PDF (*.pdf);;TIFF image (*.tif *.tiff)")
+                                  self._FIG_FILTER)       # the figure's own formats (L12)
             if not path:
                 return None
-        if os.path.splitext(path)[1].lower() not in (".png", ".svg", ".pdf", ".tif", ".tiff"):
+        if os.path.splitext(path)[1].lower() not in pgui.RASTER_EXTS + pgui.VECTOR_EXTS:
             path = path + ".png"
         try:
             from plaque_stats import legend_key
             legend_key.save_key(key, path)
         except Exception as e:                          # noqa: BLE001
-            self._update_hint("could not save the legend key: %s" % e)
+            self._not_saved(e, "the legend key", path)
             return None
         self._update_hint("saved the legend key → %s" % os.path.basename(path))
         return path
@@ -1951,7 +2169,11 @@ class PlaqueCanvas(QWidget):
                                   f"{name}_plate.tif", "TIFF image (*.tif *.tiff)")
             if not path:
                 return None
-        info = plate_crop.save_plate_crop(self.orig_bgr, self.plate, self.ppm, path)
+        try:
+            info = plate_crop.save_plate_crop(self.orig_bgr, self.plate, self.ppm, path)
+        except Exception as e:                          # noqa: BLE001
+            self._not_saved(e, "the cropped plate", path)
+            return None
         w, h = info["crop_px"]
         if info["mm_per_px"]:
             cal = ("Calibrated: 1 px = %.5f mm (%.2f px/mm).\nFiji opens it already in mm — "
@@ -1976,9 +2198,8 @@ class PlaqueCanvas(QWidget):
             info = fiji_export.save_bundle(self._plaques, self.orig_bgr, self.plate, self.ppm,
                                            self.lawn_gray, dest, name, published=self._pub(),
                                            key_on_figure=bool(self.key_on_figure))
-        except Exception as e:
-            self._update_hint("the Fiji bundle could not be written: %s" % e)
-            self._info("Fiji bundle failed", str(e))
+        except Exception as e:                          # noqa: BLE001
+            self._not_saved(e, "the Fiji bundle", dest)
             return None
         cal = "" if info["calibrated"] else (
             "\n\nNote: no dish was detected, so the crop is NOT calibrated — set the scale in "
@@ -2017,10 +2238,14 @@ class PlaqueCanvas(QWidget):
                 "dish_diam_px": (self.plate or {}).get("diam_px"),
                 "dish_center_px": (self.plate or {}).get("center"),
                 "schema": "plaque-groundtruth-v1"}
-        with open(path, "w") as fh:
-            json.dump({"meta": meta, "plaques": recs}, fh, indent=2)
         csv_path = os.path.splitext(path)[0] + ".csv"
-        pd.DataFrame(recs).to_csv(csv_path, index=False)
+        try:
+            with open(path, "w") as fh:
+                json.dump({"meta": meta, "plaques": recs}, fh, indent=2)
+            pd.DataFrame(recs).to_csv(csv_path, index=False)
+        except Exception as e:                          # noqa: BLE001
+            self._not_saved(e, "the labels", path)
+            return None
         # Also file a copy + metadata into the persistent training-data store, so labels accumulate
         # into a dataset for retraining. It never blocks the export, but a failure is SAID (L12
         # ROB-F17: it used to be swallowed, and the user believed the store was growing).

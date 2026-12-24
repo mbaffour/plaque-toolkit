@@ -518,6 +518,7 @@ def test_f20_detect_area_uses_the_results_engine_and_the_status_says_so(
     monkeypatch.setattr(engine_api, "detect_region", fake)
     n = len(ed.plaques)
     ed._detect_region((100, 100, 100, 100))
+    qtbot.waitUntil(lambda: ed._area_job is None, timeout=TIMEOUT)       # (in the background, L12)
     assert seen == [{"sensitive": False, "small": False, "published": True}]
     msg = window.statusBar().currentMessage()
     assert msg == "%d detected + 1 detect-area · Published (edited)" % n

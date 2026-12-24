@@ -2,7 +2,9 @@
 technical text behind "Show Details..." (L12 UX-U10, ROB-F16), always as PLAIN text (SEC-S14: Qt
 guesses whether a message is rich text, so a file name such as ``<img src=...>.tif`` was rendered
 and loaded the picture)."""
+import errno
 import os
+import traceback
 from html import escape
 
 from PySide6.QtCore import Qt
@@ -70,6 +72,33 @@ def job_error(msg, what):
         return "%s could not finish: %s. %s" % (what, cause[0], cause[1]), details
     return ("%s could not finish because of an unexpected error. Try again; if it happens again, "
             "report it with the details below." % what), details
+
+
+def exception_text(exc):
+    """A caught exception as a Worker would report it: its text, then the traceback."""
+    return "%s\n\n%s" % (exc, "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+
+
+def save_cause(exc):
+    """(what happened, what to do) for a file that could not be written."""
+    low, code = str(exc).lower(), getattr(exc, "errno", None)
+    if code == errno.ENOSPC or "disk full" in low or "no space left" in low:
+        return ("there is no room left there (disk full)",
+                "Free some space or choose another folder, then save it again.")
+    if isinstance(exc, PermissionError) or code == errno.EROFS or "permission denied" in low:
+        return ("the app may not write there, or the file is open in another program",
+                "Close that program or choose another folder, then save it again.")
+    if isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+        return "that folder is no longer there", "Choose another folder, then save it again."
+    return "an unexpected error", ("Try another folder or format; if it happens again, report it "
+                                   "with the details below.")
+
+
+def save_error(exc, what, path):
+    """(sentence, details) for a file the user asked for (`what` = 'the legend key', ...) that could
+    not be written to `path`."""
+    return ("Could not save %s as %s: %s. %s" % ((what, os.path.basename(str(path))) + save_cause(exc)),
+            exception_text(exc))
 
 
 def show_error(parent, title, text, details=""):
