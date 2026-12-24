@@ -86,25 +86,28 @@ AGREEMENT_VERSION = "1.1.0"   # the stand-alone agreement tool's own version (fr
 def version_label():
     """'Plaque Toolkit 1.3.0 (agreement.py)' when the toolkit's _version.py can be found (CT-R2
     web (f): the report said 'agreement.py v1.1.0' beside a 'Plaque Toolkit 1.3.0' statistics
-    report), else 'agreement.py v<AGREEMENT_VERSION>' for the stand-alone / frozen tool."""
-    try:
-        from _version import __version__ as v                 # repo root on sys.path
-        return "Plaque Toolkit %s (agreement.py)" % v
-    except Exception:                                         # noqa: BLE001
-        pass
+    report), else 'agreement.py v<AGREEMENT_VERSION>' for the stand-alone / frozen tool.
+
+    L12 SEC-S8: no code is run to learn a version. The file is only READ, one or two folders up
+    (the two places this module ships in a checkout), and only beside plaque_size_tool.py."""
     import os as _os
+    import sys as _sys
     d = _os.path.dirname(_os.path.abspath(__file__))
-    for _ in range(3):
+    for _ in range(2):
         d = _os.path.dirname(d)
         vp = _os.path.join(d, "_version.py")
         if _os.path.isfile(vp) and _os.path.isfile(_os.path.join(d, "plaque_size_tool.py")):
             try:
-                ns = {}
                 with open(vp, encoding="utf-8") as fh:
-                    exec(compile(fh.read(), vp, "exec"), ns)
-                return "Plaque Toolkit %s (agreement.py)" % ns["__version__"]
-            except Exception:                                 # noqa: BLE001
-                break
+                    m = re.search(r"""^__version__\s*=\s*["']([0-9A-Za-z.+-]+)["']""", fh.read(), re.M)
+            except (OSError, UnicodeError):
+                m = None
+            if m:
+                return "Plaque Toolkit %s (agreement.py)" % m.group(1)
+    # the frozen desktop app has no such file: its own bundled module, already imported
+    v = getattr(_sys.modules.get("_version"), "__version__", None) if getattr(_sys, "frozen", False) else None
+    if v:
+        return "Plaque Toolkit %s (agreement.py)" % v
     return "agreement.py v%s" % AGREEMENT_VERSION
 
 
@@ -218,7 +221,10 @@ def icc_ci(tool, fiji, n_boot=None, seed=None):
     from scipy import stats as _st
     a = k * icc / (n * (1 - icc))
     b = 1 + k * icc * (n - 1) / (n * (1 - icc))
-    v = (a * msc + b * mse) ** 2 / ((a * msc) ** 2 / (k - 1) + (b * mse) ** 2 / ((n - 1) * (k - 1)))
+    vden = (a * msc) ** 2 / (k - 1) + (b * mse) ** 2 / ((n - 1) * (k - 1))
+    if not vden:       # L12 SCI-S3: e.g. reference = tool reversed (both terms 0): no interval
+        return float("nan"), float("nan")
+    v = (a * msc + b * mse) ** 2 / vden
     fl = _f_upper_quantile(0.025, n - 1, v)
     fu = _f_upper_quantile(0.025, v, n - 1)
     lo = n * (msr - fl * mse) / (fl * (k * msc + (k * n - k - n) * mse) + n * msr)
@@ -593,6 +599,8 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
             out += (", with an intraclass correlation coefficient ICC(A,1) = %s (95%% CI %s to %s): "
                     "%s agreement, graded on the interval (Koo & Li 2016)"
                     % (_plain(icc), _plain(s["icc_lo"]), _plain(s["icc_hi"]), grade))
+            if s["icc_lo"] < -1 or s["icc_hi"] > 1:     # L12 SCI-S4: printed as computed, explained
+                out += " (ANOVA-based limits can fall outside -1 to 1)"
         else:
             out += ", with an intraclass correlation coefficient ICC(A,1) = %s" % _plain(icc)
         if _finite(s.get("ccc")):
@@ -627,7 +635,8 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
                                                         "approximate " if n < SMALL_N else "")
         out += " " + loa
     if _finite(s.get("slope")):
-        out += ", and a regression slope of %s (1.0 = no proportional bias)" % _plain(s["slope"], 2)
+        # L12 UXA-19: three decimals, as on the chip, Panel A and the tables (was 0.98 here)
+        out += ", and a regression slope of %s (1.0 = no proportional bias)" % _plain(s["slope"])
     out += "."
     if not negligible:
         out += prediction_clause(s.get("bias", nan), s.get("sd", nan), n, unit)
@@ -659,9 +668,10 @@ def report_sentence(s, unit="mm", what=DEFAULT_WHAT, label_tool="Plaque Toolkit"
 # clean rc context with explicit sizes, so another plot changing plt.rcParams cannot alter it.
 _TEAL, _AMB, _BLU, _OUT = "#0e7d5b", "#b45309", "#3f5b8c", "#d1495b"
 FIG_STYLE = {
-    "within": {"label": "within the limits of agreement", "kind": "marker", "colour": _TEAL,
+    "within": {"label": "within the limits of agreement", "kind": "marker", "marker": "o", "colour": _TEAL,
                "edge": "#ffffff", "s": 20, "alpha": 0.72, "lw": 0.4},
-    "outside": {"label": "outside the 95% limits of agreement", "kind": "marker", "colour": _OUT,
+    # L12 UXA-11: a triangle as well as another colour (colour alone is lost to colour-blind readers)
+    "outside": {"label": "outside the 95% limits of agreement", "kind": "marker", "marker": "^", "colour": _OUT,
                 "edge": "#ffffff", "s": 34, "alpha": 0.95, "lw": 0.5},
     "identity": {"label": "line of identity (y = x)", "kind": "line", "colour": "#7f8c8d",
                  "ls": "--", "lw": 1.1},
@@ -707,7 +717,7 @@ def _fix_ticks(ax):
 def _key_entry(name):
     st_ = FIG_STYLE[name]
     if st_["kind"] == "marker":
-        return _lk.entry(st_["label"], st_["colour"], kind="marker", marker="o", filled=True,
+        return _lk.entry(st_["label"], st_["colour"], kind="marker", marker=st_["marker"], filled=True,
                          edge=st_["edge"], alpha=st_["alpha"], size=math.sqrt(st_["s"]) + 1.0)
     return _lk.entry(st_["label"], st_["colour"], kind="line", linestyle=st_["ls"],
                      linewidth=st_["lw"])
@@ -744,7 +754,7 @@ def _out_split(s):
 
 def _scatter(ax, xs, ys, name):
     st_ = FIG_STYLE[name]
-    return ax.scatter(xs, ys, s=st_["s"], color=st_["colour"], alpha=st_["alpha"],
+    return ax.scatter(xs, ys, s=st_["s"], marker=st_["marker"], color=st_["colour"], alpha=st_["alpha"],
                       edgecolor=st_["edge"], linewidth=st_["lw"], zorder=4 if name == "outside" else 3)
 
 
@@ -974,15 +984,17 @@ def _to_number(col):
     return num.astype(float), False
 
 
-def read_paired(path_or_text, name=None):
+def read_paired(path_or_text, name=None, is_text=None):
     """(DataFrame, note) for a CSV / TSV / TXT / XLSX of paired measurements, or for the TEXT of
     one (a string with line breaks that is not a file): the delimiter is detected from the
     header (comma, semicolon, tab, pipe), European decimal commas are read as numbers, lines
     starting with # are skipped, and a file that parses to one column is refused with a plain
     ValueError. Rows with a missing / non-numeric value are kept here and counted by
-    :func:`pair_values`."""
-    is_text = (isinstance(path_or_text, str) and ("\n" in path_or_text or "\r" in path_or_text)
-               and not os.path.exists(path_or_text))
+    :func:`pair_values`. ``is_text=True`` never opens a file, whatever the string looks like
+    (text typed by a visitor of the web app, L12 UXA-16)."""
+    if is_text is None:
+        is_text = (isinstance(path_or_text, str) and ("\n" in path_or_text or "\r" in path_or_text)
+                   and not os.path.exists(path_or_text))
     name = name or ("the pasted text" if is_text else os.path.basename(str(path_or_text)))
     if not is_text and str(name).lower().endswith((".xlsx", ".xls")):
         try:
@@ -1330,10 +1342,20 @@ def main(argv=None):
         build_args().error("provide a DATA file (or --make-example).")
     args = vars(ns)
     args["formats"] = [x.strip() for x in ns.formats.split(",") if x.strip()]
+    import sys
+    # L12 ROB-F12: a wrong path is one sentence, not a traceback
+    if os.path.isdir(ns.data):
+        raise SystemExit("agreement.py: error: %s is a folder, not a data file. Give the CSV / TSV / "
+                         "XLSX file with the two columns." % ns.data)
+    if not os.path.exists(ns.data):
+        raise SystemExit("agreement.py: error: there is no file %s. Check the name and the folder."
+                         % ns.data)
     try:
         run(args)
+    except OSError as e:                 # L12 ROB-F12: unreadable input, unwritable output
+        raise SystemExit("agreement.py: error: cannot use %s: %s." % (e.filename or ns.data,
+                                                                     e.strerror or e))
     except ColumnError as e:             # a usage error: one line, exit code 2 (like argparse)
-        import sys
         print("agreement.py: error: %s" % e, file=sys.stderr)
         raise SystemExit(2)
     except ValueError as e:              # a plain message, not a traceback
