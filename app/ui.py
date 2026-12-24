@@ -1411,16 +1411,19 @@ class MeasureTab(QWidget):
         # photo the key takes a margin that draws the plate smaller, and whether the photo tabs
         # should start with it on is the owner's decision. The stand-alone key and the legend
         # text are always there either way.
-        key_on = self._key_on
-        if self.editor is not None:
-            key_on = self.editor.key_cb.isChecked()
-            self.editor.setParent(None)
+        key_on, old = self._key_on, self.editor
+        if old is not None:
+            key_on = old.key_cb.isChecked()
+        new = PlaqueCanvas(self.det, self._detect_src or self.image_path,
+                           self._out_for(self.image_path),
+                           on_change=self.refresh_table,
+                           face=style.LIGHT["surface"])
+        # L12 leak3: only now that the new editor exists, so the tab never holds one that is being destroyed
+        self.editor, self._fitted = new, None
+        if old is not None:
+            self._release_editor(old)
         else:
             self.placeholder.setParent(None)
-        self.editor = PlaqueCanvas(self.det, self._detect_src or self.image_path,
-                                   self._out_for(self.image_path),
-                                   on_change=self.refresh_table,
-                                   face=style.LIGHT["surface"])
         for b in self.editor.findChildren(QPushButton, "Primary"):              # "Export all"
             b.clicked.disconnect(); b.clicked.connect(lambda _=False: self.export_all())
         everything = self.editor.more_menu.actions()[0]                         # its twin in More
@@ -1435,6 +1438,14 @@ class MeasureTab(QWidget):
         self.canvas_layout.addWidget(self.editor, 1)
         QTimer.singleShot(0, self._auto_fold)
         QTimer.singleShot(0, self._sync_min_height)     # once the editor has its width
+
+    def _release_editor(self, old):
+        """The editor of the photo that was on screen until now: nothing of it reaches this tab any
+        more, its background work stops, and it is destroyed with everything it holds."""
+        self.stop_small_check()
+        old.blockSignals(True)
+        old.setParent(None)
+        old.release()
 
     def _status_text(self):
         """'19 detected + 14 detect-area · Published (validated) (edited)': what is on screen,

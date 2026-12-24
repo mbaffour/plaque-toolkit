@@ -29,6 +29,12 @@ class Worker(QRunnable):
         self.args = args
         self.kwargs = kwargs
         self.signals = WorkerSignals()
+        self._cancelled = False
+
+    def cancel(self):
+        """Nobody wants the result any more (L12 leak3): a job still waiting for its thread is skipped, one
+        already running reports nothing when it ends (an engine cannot be stopped half way)."""
+        self._cancelled = True
 
     @Slot()
     def run(self):
@@ -37,6 +43,8 @@ class Worker(QRunnable):
         # either crashed (segfault) or sat for ever with Run disabled and no message. Every
         # way the job can end now reaches the GUI as `finished` or `error`; only
         # KeyboardInterrupt (Ctrl+C on a console launch) is left alone.
+        if self._cancelled:
+            return
         try:
             result = self.fn(*self.args, **self.kwargs)
         except KeyboardInterrupt:
@@ -47,12 +55,16 @@ class Worker(QRunnable):
         except BaseException as e:               # noqa: BLE001 -- must never kill the app
             self._emit_error(f"{e}\n\n{traceback.format_exc()}")
             return
+        if self._cancelled:
+            return
         try:
             self.signals.finished.emit(result)
         except RuntimeError:                     # the window was closed while we worked
             pass
 
     def _emit_error(self, text):
+        if self._cancelled:
+            return
         try:
             self.signals.error.emit(text)
         except RuntimeError:                     # the window was closed while we worked
