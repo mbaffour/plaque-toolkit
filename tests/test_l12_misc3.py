@@ -56,3 +56,74 @@ def test_the_page_title_may_wrap_on_a_narrow_screen(web):
     head = "".join(str(d.head) for d in page["dependencies"] if d.head is not None) + page["html"]
     assert ".bslib-page-title{white-space:normal" in head
     assert "bslib-page-title" in page["html"]
+
+
+# ------------------------------------------------------------ the Analyze tab, driven offscreen
+@pytest.fixture
+def dialogs(monkeypatch):
+    """Every modal and file dialog answered without a window; what each said is recorded."""
+    pytest.importorskip("pytestqt")
+    from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+    q = {"save": "", "open": "", "openN": [], "said": []}
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (q["save"], "")))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (q["open"], "")))
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames",
+                        staticmethod(lambda *a, **k: (list(q["openN"]), "")))
+    for name in ("question", "warning", "information", "critical"):
+        monkeypatch.setattr(QMessageBox, name, staticmethod(
+            lambda *a, **k: q["said"].append(a[2]) or QMessageBox.No))
+    monkeypatch.setattr(QInputDialog, "getText",
+                        staticmethod(lambda *a, **k: q["said"].append(a[2]) or ("", False)))
+    monkeypatch.setattr(QInputDialog, "getItem",
+                        staticmethod(lambda *a, **k: q["said"].append(a[2]) or ("", False)))
+    return q
+
+
+@pytest.fixture
+def tab(qtbot):
+    from app.study_tab import StudyTab
+    t = StudyTab()
+    qtbot.addWidget(t)
+    return t
+
+
+# ------------------------------------------------------------ V-security-6: names are text
+def _shows_as_text(shown, name):
+    """True when `shown` (a tooltip / box text, where Qt guesses the format) holds `name` only
+    as escaped characters inside our own rich-text wrapper (app.messages.plain)."""
+    from html import escape
+    return shown.startswith("<p ") and escape(name) in shown and name not in shown
+
+
+def test_a_file_named_like_html_is_shown_as_text(tab, dialogs, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+    from app.study_tab import _AssignDialog
+    name = "<img src=x>.csv"
+    f = tmp_path / name
+    f.write_text("area_um2\n3\n4\n")
+    dialogs["openN"] = [str(f)]
+    tab._samples.append({"group": "<b>WT</b>", "subgroup": ""})
+    tab._refresh_tree()
+    tab._add_csvs()                                             # no diameter column: refused
+    assert name in tab.err.text() and tab.err.textFormat() == Qt.PlainText
+    (tmp_path / name).write_text("mm\n1\n2\n")                  # asks which column
+    tab._add_csvs()
+    assert _shows_as_text(dialogs["said"][-1], name)
+    (tmp_path / name).write_text("diameter_mm\n1\n2\n")
+    tab._add_csvs()
+    top = tab.tree.topLevelItem(0)
+    assert top.text(0) == "<b>WT</b>"
+    assert _shows_as_text(top.child(0).toolTip(0), name)
+    tab.tree.setCurrentItem(top.child(0))
+    tab._edit_sample()                                          # rename-plate box names the sample
+    assert _shows_as_text(dialogs["said"][-1], "<b>WT</b>")
+    tab._ask_unsized("some " + name, {"left_out": {"n": 0}})
+    assert _shows_as_text(dialogs["said"][-1], name)
+    dlg = _AssignDialog(tab, [{"stem": name[:-4], "path": str(f), "n": 2, "diam": [1, 2],
+                               "area": [], "label": None}], [])
+    assert _shows_as_text(dlg.table.item(0, 0).toolTip(), name)
+    assert _shows_as_text(dlg.table.item(0, 4).toolTip(), name[:-4])
+    for lab in (tab.err, tab.warn_lbl, tab.caution_lbl, tab.count_lbl, tab.fig_caption, tab.cmp_cap,
+                tab._chips["effect"]):
+        assert isinstance(lab, QLabel) and lab.textFormat() == Qt.PlainText
