@@ -193,7 +193,7 @@ Tunable gates and their shipped defaults (source of truth = `precise/combine.py`
 
 ## 8 · Ground truth & the evaluation harness
 
-Ground-truth plaque sets were built **in the app** (auto-detect → hand-correct → `Export ▾ →
+Ground-truth plaque sets were built **in the app** (auto-detect → hand-correct → `More ▾ →
 Ground-truth labels`, schema `plaque-groundtruth-v1`; `app/plaque_canvas.py`) and under
 `_research/groundtruth/` (detect → tile → human review → finalize). Detections are scored against GT
 by **position match** (a detection is a true positive only if its centre is within `0.5 ×` the GT

@@ -18,7 +18,7 @@ detections, add missed ones — then export. Correcting is minutes per plate.
    - **Add** missed real plaques — click one to auto‑trace, or drag a circle. Use **Detect area**
      to re‑scan a crowded corner.
    - **Zoom** (scroll wheel) on faint ones before deciding.
-4. When it's correct, click **⬇ Export ▾ → Ground‑truth labels**. This writes
+4. When it's correct, click **⬇ More ▾ → Ground‑truth labels**. This writes
    `labels_<image>.json` (+ a `.csv`) next to a schema the loop reads.
 5. Save every `labels_*.json` into **one folder**.
 

@@ -114,7 +114,12 @@ PyInstaller cannot cross-compile — the Mac `.app` must be built **on a Mac**. 
 ```
 
 This creates `dist/Plaque Toolkit.app` (windowed, with the icon) and, if
-`create-dmg`/`hdiutil` is available, a `.dmg`. See the script header for details.
+`create-dmg`/`hdiutil` is available, a `.dmg`. See the script header for details. To install, open
+the `.dmg` and drag the app to Applications.
+
+The build scripts do not sign the app with an Apple Developer ID or notarize it, so macOS may block
+the first launch of a copy that was downloaded. Right-click the app and choose **Open**, or, if that
+is not offered, use **System Settings → Privacy & Security → Open Anyway**.
 
 ---
 

@@ -99,7 +99,7 @@ plaque_stats\
 | `_research\clf\plaque_clf.pt` + `infer.py` | The **deployed classifier** (the only committed `_research` artifacts). |
 | `_research\clf\` (train_clf, loop/, external/…) | Classifier **training** code + data — author-local, gitignored, not in the public repo. |
 | `_research\autoresearch\`, `groundtruth\`, `autotune\`, `neg_control.py` | The FP-reduction study, ground-truth building, Precise tuning, blank-plate counting — **author-local, gitignored, not in the public repo** (the docs cite their outputs). |
-| **Labels for training** | A persistent, catalogued store: **`training_data\`** (labels + image copies + `catalog.csv` + metadata). Feed it from the app (**Export ▾ → Ground-truth labels**, auto-filed), from existing `labels_*.json`, or from **Fiji** — all via **`labelling\`**. Store engine: `label_store.py` (repo root). Gitignored (your data). |
+| **Labels for training** | A persistent, catalogued store: **`training_data\`** (labels + image copies + `catalog.csv` + metadata). Feed it from the app (**More ▾ → Ground-truth labels**, auto-filed), from existing `labels_*.json`, or from **Fiji** — all via **`labelling\`**. Store engine: `label_store.py` (repo root). Gitignored (your data). |
 | **`labelling\`** | The three ways in + the Fiji macro/importer + launchers. See [labelling/README.md](../labelling/README.md). |
 
 Full detail: [TRAINING_AND_MODELS.md](TRAINING_AND_MODELS.md) · [MODEL_CARD.md](MODEL_CARD.md) · [labelling/README.md](../labelling/README.md).
@@ -122,7 +122,7 @@ Full detail: [TRAINING_AND_MODELS.md](TRAINING_AND_MODELS.md) · [MODEL_CARD.md]
 | Measure plaques | app (`Plaque Toolkit.bat` / installer) or `plaque_size_tool.py` |
 | Make violin plots + stats | `plaque_stats\` (`Run Analysis App.bat`) |
 | Validate tool vs manual (Bland–Altman/ICC) | `plaque_stats\agreement\` |
-| Label plates for training | app **Export ▾ → Ground-truth labels** · or `labelling\` (Fiji / ingest) → `training_data\` store |
+| Label plates for training | app **More ▾ → Ground-truth labels** · or `labelling\` (Fiji / ingest) → `training_data\` store |
 | Retrain the classifier | `_research\clf\` (`train_clf.py`, `loop\train_loop.py`) |
 | Cite / deposit | `CITATION.cff`, `.zenodo.json`, `PUBLISHING_CHECKLIST.md §5` |
 | The installers | `Downloads\Output\` |

@@ -26,8 +26,9 @@ been independently validated. The distinction matters for publication — see
 
 ### Option A — the desktop app (point-and-click)
 
-- **Already installed?** Open **Plaque Toolkit** from the Start menu (or run
-  `dist\PlaqueToolkit.exe`).
+- **A clone contains no built app.** Run from source (below), or build one
+  ([INSTALL.md](docs/INSTALL.md)). If it is already installed, open **Plaque Toolkit** from the Start
+  menu.
 - **Installer:** run **`Output\PlaqueToolkitSetup.exe`** (~85 MB; Published/Current/Sensitive
   modes) or **`Output\PlaqueToolkitFullSetup.exe`** (~302 MB; **Precise built in**, no conda
   needed). See [INSTALL.md](docs/INSTALL.md).
@@ -153,7 +154,12 @@ markers, the outline colour when it differs. Edit it freely; it is a starting po
   and re-Analyze, and the key and the sentence change with it. **Export everything (ZIP)**
   includes `violin_<metric>_legend_key.(png|svg|pdf|tiff)` and `violin_<metric>_legend_text.txt`.
 * **Compare turbidity:** each colour histogram is saved with `hist_<metric>_legend_key.png` and
-  `hist_<metric>_legend_text.txt` beside it; the tab shows the text starter with **Copy**.
+  `hist_<metric>_legend_text.txt` beside it, and so is each box plot (`compare_<metric>_…`); the
+  tab shows the text starter with **Copy**.
+* **Measure and Batch:** the plate overlay has a key of its outline colours: **More ▾ → Legend key…**
+  (also written by **Export all** and **Save results**); Batch writes it beside every annotated image.
+  Both tabs have **Place key on figure**.
+* **Fiji agreement:** **Legend key…**, **Place key on figure** and the text starter.
 * **Plaque Stats (CLI and web app):** the CLI writes `<figure>_legend_key.<fmt>` and
   `<figure>_legend_text.txt` beside every violin/grouped figure (`--no-legend-key` to skip,
   `--no-legend` to keep the key off the figure); the web app (`app_py.py`) and the R Shiny
@@ -163,8 +169,7 @@ markers, the outline colour when it differs. Edit it freely; it is a starting po
   `<out>_legend_text.txt`; `--key-on-figure` draws it on the figure.
 
 SVG and PDF keys keep the names as real text (editable in Illustrator/Inkscape). Figures
-that colour no sample or group (annotated plates, Fiji-agreement plots, box plots, tables)
-have no key — see the 1.2.0 entry in [CHANGELOG.md](CHANGELOG.md) for the full list.
+that colour nothing by sample, group or class (tables, for example) have no key.
 
 ## One style for the whole paper (R Shiny app)
 

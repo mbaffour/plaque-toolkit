@@ -184,3 +184,30 @@ def test_d5_turbidity_limits_match_the_code():
     assert "clear below %s, intermediate %s to %s, turbid above %s" % (lo, lo, hi, hi) in guide
     assert "I/I_lawn" in guide and "`--flat` without `--dark` does not remove a dark offset" in guide
     assert "convex hull" in guide and "real outline area" not in guide
+
+
+def test_d6_d9_output_and_control_names():
+    guide = _plain("docs/USER_GUIDE.md")
+    assert "next to the image / inside the batch folder" not in guide and "size CLI stops" not in guide
+    assert "raise SystemExit(1)" in _read("plaque_size_tool.py")
+    assert 'QPushButton("More ▾")' in _read("app/plaque_canvas.py")
+    for p in glob.glob(os.path.join(ROOT, "docs", "*")):
+        if p.endswith((".md", ".html")):
+            assert "Export ▾" not in _read(os.path.relpath(p, ROOT)), p
+
+
+def test_d12_stats_options_and_file_names():
+    readme = _read("plaque_stats/README.md")
+    for opt in ("--detect", "--legend-key", "--no-legend-key", "--no-legend"):
+        assert '"%s"' % opt in _read("plaque_stats/plaque_stats.py") and opt in readme, opt
+    for stem in ("summary_by_group", "summary_by_replicate", "omnibus_test"):
+        assert stem + "_{mt}.csv" in _read("plaque_stats/plaque_stats.py")
+        assert stem + "_<metric>.csv" in readme
+
+
+def test_d14_relative_links_in_help_docs_stay_inside_docs():
+    for rel in ("docs/START_HERE.md", "docs/USER_GUIDE.md"):
+        for target in re.findall(r"\]\(([^)#]+)(?:#[^)]*)?\)", _read(rel)):
+            if "://" not in target:
+                assert not target.startswith(".."), (rel, target)
+                assert os.path.exists(os.path.join(ROOT, "docs", target)), (rel, target)

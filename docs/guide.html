@@ -305,7 +305,7 @@
       <div class="step-num">3</div>
       <div class="step-body">
         <strong>Pick an engine &amp; detect</strong>
-        <p>The engine dropdown defaults to <span class="engine-pill ep-pre">Precise</span> if available, otherwise <span class="engine-pill ep-cur">Current</span>. Hit <strong>Detect</strong> &mdash; plaques appear as colored circles.</p>
+        <p>The engine dropdown defaults to <span class="engine-pill ep-pre">Precise</span> if available, otherwise <span class="engine-pill ep-cur">Current</span>. Detection runs when the image opens (plaques appear as colored outlines); after changing a setting, click <strong>Re-detect</strong>.</p>
         <div class="info">&#8505;&#65039; Detection takes 5&ndash;30 s depending on image size and engine. The window stays responsive.</div>
       </div>
     </li>
@@ -680,6 +680,13 @@
 </section>
 
 <!-- ENGINES -->
+<section id="analyze">
+  <div class="section-title"><span class="icon">📈</span> Analyze and Fiji agreement tabs</div>
+  <p><strong>Analyze:</strong> add your plate CSVs to named samples, then click <strong>Analyze</strong> for the violin plot and statistics. The plate is the replicate. <strong>Variances</strong>, <strong>Compare</strong> and <strong>Difference to detect</strong> are described in USER_GUIDE.md.</p>
+  <p><strong>Fiji agreement:</strong> paste paired Toolkit and Fiji/ImageJ sizes to get Bland&ndash;Altman limits, ICC and a figure.</p>
+  <p>Both need SciPy.</p>
+</section>
+
 <section id="engines">
   <div class="section-title"><span class="icon">⚙️</span> Choosing an Engine</div>
   <div class="section-sub">Four detection modes &mdash; same measurement math, different detectors and validation status.</div>

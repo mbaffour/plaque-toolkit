@@ -102,7 +102,7 @@ Current with the **size gates lowered** to catch sub-0.4 mm plaques the standard
 keep it out of citable runs, and report sensitive-vs-normal counts separately.
 
 **How to get it:**
-- App: tick **Sensitive** (or pick the Sensitive engine), or use the live toggle in the editor.
+- App: pick **Sensitive (tiny plaques)** in the **Engine** list.
 - Launcher: answer `[Y]es` to the "catch tiny plaques" prompt in **`Edit Plaques (GUI).bat`**.
 - CLI: `plaque_gui.py … --sensitive` (the editor live-toggles it; `--published` overrides it off).
 

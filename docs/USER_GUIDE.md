@@ -1,6 +1,7 @@
 # Plaque Toolkit — User Guide
 
-> **New here?** Start with the top-level [README](../README.md). For the four detection
+> **New here?** Start with [START_HERE.md](START_HERE.md), or the project
+> [README](https://github.com/mbaffour/plaque-toolkit/blob/main/README.md). For the four detection
 > engines and which one to cite, see [ENGINES.md](ENGINES.md); to publish, see
 > [PUBLICATION.md](PUBLICATION.md); to install, see [INSTALL.md](INSTALL.md). This page is the
 > **how-to-do-each-task** guide.
@@ -58,6 +59,12 @@ app from source with **`Plaque Toolkit.bat`** (see [INSTALL.md](INSTALL.md)). On
   **replicate**), then get the violin **SuperPlot** + statistics *inside the app* — one‑way ANOVA/Tukey (or
   t‑test), or a control‑comparison when you use the 2nd factor. Stats treat the **plate** as the
   experimental unit (no pseudoreplication). Save the study, figure, summary and a copy‑paste report.
+  Its controls: **Test** (Auto / Parametric / Non-parametric); **Variances** (Auto / Equal =
+  ANOVA + Tukey / Unequal = Welch + Games-Howell, for 3+ samples); **Compare** (All pairs, or each
+  sample against one reference with Dunnett's test, which needs a parametric test and similar
+  variances); **Difference to detect** (optional; the report says how many plates per sample that
+  difference needs for 80 % power); brackets **Letters** (samples sharing a letter are not
+  significantly different).
 - **About tab** — versions and engine/validation notes.
 
 **Plaque size** (Measure, Batch and Compare tabs): **Standard** is the default and does not find
@@ -316,7 +323,7 @@ so a plaque and its measurement stay linked. **View → Text size** enlarges the
 re‑detects; it writes `out/<stem>_oriented.png` and the editor works on that copy, so exported
 labels and crops match the orientation you see. Do it *before* exporting.
 
-**Fiji / ImageJ integration.** **Export ▾ → Fiji registration bundle** writes a calibrated crop +
+**Fiji / ImageJ integration.** **More ▾ → Fiji registration bundle** writes a calibrated crop +
 an ImageJ ROI set (numbered to match) + a numbered map + a registration CSV; **Compare vs Fiji…**
 pairs your Fiji measurements to the app's plaques **by position** (any rotation/flip) and reports
 per‑plaque differences. Full walkthrough: **[FIJI_TUTORIAL.html](FIJI_TUTORIAL.html)**.
@@ -347,7 +354,7 @@ plaque_size_tool.py  (-i IMAGE | -d FOLDER)  [-p MM] [-small] [--watershed] [--p
 | `-small` | plaques < 2.5 mm / low‑res images |
 | `--watershed` | also split touching/merged plaques ([§10](#10-special-modes)) |
 | `--published` | reproduce the *exact* published tool output ([§10](#10-special-modes)) |
-| `-o`, `--out PATH` | output folder (default `out\` next to the image / inside the batch folder) |
+| `-o`, `--out PATH` | output folder (default `out` inside the folder you run the command from) |
 | `--version` | print the toolkit version |
 
 Output → `out\data-green-<name>.csv` and `out\out_<name>.<ext>`. Same‑named images in different
@@ -403,6 +410,11 @@ heic_to_tiff.py  -d FOLDER  [-o OUTFOLDER]
 ## 7. Output files & data dictionary
 
 ### Size tool / GUI → `out\`
+The command-line tools write under the folder you run them from (`out`, `out_turbidity`) unless you
+give `-o`. The desktop app writes to `out` next to the image: **Save results** writes
+`data-green-<stem>.csv` + `out_<stem>.<ext>`, **Export all** writes `data_<stem>.csv` +
+`figure_<stem>.png` + the legend key.
+
 - **`data-green-<name>.csv`** — one row per plaque:
 
 | Column | Unit | Meaning |
@@ -621,7 +633,7 @@ can keep a slightly different surviving contour) — below imaging resolution. I
 | numpy errors after a `pip upgrade` | reinstall `numpy<2` (`conda run -n plaque pip install "numpy<2"`). |
 | Touching plaques missed | add `--watershed`. |
 | Precise mode says it's "not available" | the PlaqSeg env or `_plaqseg/models/small.pt` is missing — use the all‑in‑one installer, or create the `plaqseg` env ([INSTALL.md](INSTALL.md)). Other modes keep working. |
-| One bad image kills a batch | the turbidity tool skips it and logs `errors.csv`; the size CLI stops — run that image separately. |
+| One image in a batch fails | both tools skip it and go on. The turbidity tool logs `errors.csv`; the size CLI records it in `run_metadata.json`, prints `N of M image(s) FAILED` and exits with code 1. |
 
 ---
 
