@@ -601,15 +601,16 @@ def _fig_tab(k):
     pre = "" if k == "both" else k + "_"
     return ui.nav_panel(
         FIGURES[k][0],
-        # CT-R1 F7: the preview IS the PNG download, shown at the figure's own aspect
-        ui.div(ui.output_ui("fig" if k == "both" else "fig_" + k), class_="ct-fig"),
-        ui.tags.a("open full size", href="#", class_="ct-full", onclick="return ctOpenFull(this)",
-                  title="Open the figure at its own size in a new tab"),
+        # the downloads before the figure, as in the statistics web app (verifier: they were 500 px below)
         ui.div(ui.download_button("dl_%spng" % pre, "PNG"),
                ui.download_button("dl_%ssvg" % pre, "SVG (editable)"),
                ui.download_button("dl_%spdf" % pre, "PDF (editable)"),
                # CT-R1 F9: the figure rule's one-click legend key
-               ui.download_button("dl_key_" + k, "Legend key (PNG + SVG + PDF)")),
+               ui.download_button("dl_key_" + k, "Legend key (PNG + SVG + PDF)"), class_="my-2"),
+        # CT-R1 F7: the preview IS the PNG download, shown at the figure's own aspect
+        ui.div(ui.output_ui("fig" if k == "both" else "fig_" + k), class_="ct-fig"),
+        ui.tags.a("open full size", href="#", class_="ct-full", onclick="return ctOpenFull(this)",
+                  title="Open the figure at its own size in a new tab"),
         ui.h6("Legend text starter", style="margin-top:.6em"),
         ui.output_text_verbatim("key_text_" + k),
         ui.tags.button("Copy", class_="btn btn-sm btn-outline-secondary",
@@ -645,7 +646,12 @@ app_ui = ui.page_sidebar(
     ui.tags.script(JS),
     ui.output_ui("messages"),
     ui.navset_tab(
-        ui.nav_panel("Figures", ui.navset_pill(*[_fig_tab(k) for k in FIGURES])),
+        ui.nav_panel("Figures",
+                     # the result and the ZIP before the figures, on the first screen
+                     ui.div(ui.output_text("fig_sentence"), class_="my-2"),
+                     ui.div(ui.download_button("dl_zip", "⬇ Download EVERYTHING (ZIP)", class_="btn-primary"),
+                            class_="mb-2"),
+                     ui.navset_pill(*[_fig_tab(k) for k in FIGURES])),
         ui.nav_panel("Statistics",
                      ui.output_data_frame("stats_tbl"),
                      ui.h5("Paste-ready sentence"), ui.output_text_verbatim("sentence"),
@@ -941,12 +947,23 @@ def server(input, output, session):
     def sentence():
         return sentence_of(stats(), _unit(), input.what(), input.label_tool(), input.label_manual())
 
-    @render.download(filename=lambda: "agreement_results.zip")
-    def dl_all():
+    @render.text
+    def fig_sentence():
+        return sentence_of(stats(), _unit(), input.what(), input.label_tool(), input.label_manual())
+
+    def _zip_all():
         stats()
         _open()
         name, data = source.get()
         yield zip_bytes(raw.get(), _in("tool"), _in("manual"), _opts(), name, data)
+
+    @render.download(filename=lambda: "agreement_results.zip")
+    def dl_all():
+        yield from _zip_all()
+
+    @render.download(filename=lambda: "agreement_results.zip")
+    def dl_zip():                              # the same ZIP, above the figures
+        yield from _zip_all()
 
 
 def _guide_static():

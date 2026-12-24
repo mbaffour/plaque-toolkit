@@ -442,3 +442,41 @@ def test_sec2_only_the_guide_is_served(tmp_path):
         if made:
             os.rmdir(results)
     assert B._guide_static() != AG_DIR and os.listdir(B._guide_static()) == ["GUIDE.html"]
+
+
+# =========================================================================== 5. the layout
+@pytest.mark.parametrize("width", [1280, 390])
+def test_layout_the_sentence_and_downloads_sit_above_the_figure(tmp_path, width):
+    pytest.importorskip("playwright")
+    from playwright.sync_api import sync_playwright
+    port, stop = _serve(tmp_path)
+    try:
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(channel="chrome", headless=True)
+            except Exception as e:                            # noqa: BLE001
+                pytest.skip("no Chrome: %s" % e)
+            page = browser.new_page(viewport={"width": width, "height": 900})
+            page.goto("http://127.0.0.1:%d/" % port)
+            page.wait_for_function("() => window.Shiny && Shiny.shinyapp && Shiny.shinyapp.isConnected()")
+            page.click("#load_example")
+            page.wait_for_selector("#fig img", timeout=60000)
+            page.wait_for_function("() => document.getElementById('fig_sentence').innerText.length > 100"
+                                   " && (document.getElementById('dl_zip').getAttribute('href') || '').length > 1",
+                                   timeout=60000)
+            page.wait_for_timeout(1500)
+
+            def top(sel):
+                return page.locator(sel).bounding_box()["y"]
+            figure = top("#fig img")
+            for sel in ("#fig_sentence", "#dl_zip", "#dl_png", "#dl_svg", "#dl_pdf", "#dl_key_both"):
+                box = page.locator(sel).bounding_box()
+                assert box["y"] + box["height"] <= figure, (sel, box["y"], figure)
+            assert page.evaluate("document.documentElement.scrollWidth") <= width
+            href = page.get_attribute("#dl_zip", "href")
+            body = page.request.get("http://127.0.0.1:%d/%s" % (port, href.lstrip("/")), timeout=120000).body()
+            assert body[:2] == b"PK"
+            assert "measured with Plaque Toolkit" in page.inner_text("#fig_sentence")
+            browser.close()
+    finally:
+        stop()
