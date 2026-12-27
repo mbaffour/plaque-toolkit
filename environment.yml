@@ -22,4 +22,5 @@ dependencies:
       - pillow-heif>=0.13
       - openpyxl>=3.0           # compile_excel.py (PT-11)
       - scipy>=1.11             # Analyze and Fiji agreement tabs (L12 DOC-D1)
+      - shiny>=1.0              # statistics and agreement browser apps (L12 packaging-3)
       - PySide6>=6.4,<6.8       # Qt GUI (the app)

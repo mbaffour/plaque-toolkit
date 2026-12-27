@@ -160,6 +160,22 @@ def test_stats_python_helper_tries_each_place_in_order_and_tests_it():
     assert "conda run -n plaque python -m pip install -r" in text
 
 
+def test_environment_yml_has_every_package_the_launchers_ask_for():
+    """The launchers name the environment that environment.yml creates: without shiny in it, the two
+    browser apps stopped on the documented setup and printed a pip command. The file is read; the
+    environment itself was not built."""
+    listed = dict(re.findall(r"(?m)^      - ([A-Za-z][\w-]*)([<>=][^\s#]*)", _read("environment.yml")))
+    asked = {}
+    for rel in STATS_LAUNCHERS:
+        (names,) = re.findall(r'find_stats_python\.bat" "([a-z,]+)"', _read(rel))
+        asked[rel] = names.split(",")
+    assert sum("shiny" in v for v in asked.values()) == 2       # the two browser launchers
+    missing = {rel: [n for n in v if n not in listed] for rel, v in asked.items()}
+    assert {rel: v for rel, v in missing.items() if v} == {}
+    # the same floor as the plaque-stats package's own "app" extra
+    assert listed["shiny"] == ">=1.0" and '"shiny>=1.0"' in _read("plaque_stats/pyproject.toml")
+
+
 def _bats():
     for base, dirs, files in os.walk(ROOT):
         dirs[:] = [d for d in dirs if not d.startswith((".", "_research")) and d != "dist"]
