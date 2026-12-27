@@ -252,6 +252,28 @@ def test_r_launcher_takes_the_newest_installed_r_then_the_path():
     assert lines[lines.index(":newer") - 1] == "goto :eof"             # never fallen into
 
 
+def test_r_launcher_lets_the_user_choose_the_r_and_says_which_one_it_used():
+    """R packages belong to one R version: the newest R may lack what an older one has.
+    NOT VERIFIED ON WINDOWS: read, not run."""
+    rel = "plaque_stats/Run R App.bat"
+    raw = [x.strip() for x in _read(rel).splitlines() if x.strip()]
+    header = raw[:next(i for i, x in enumerate(raw) if x.startswith("echo "))]
+    assert any(x.startswith("rem ") and "PLAQUE_RSCRIPT" in x for x in header)
+    lines = _code_lines(rel)
+    # the user's choice comes first, and ends the search
+    i = lines.index('if defined PLAQUE_RSCRIPT if exist "%PLAQUE_RSCRIPT%" set "RSCRIPT=%PLAQUE_RSCRIPT%"')
+    assert lines[i - 1] == 'set "RSCRIPT="' and lines[i + 1] == "if defined RSCRIPT goto :haveR"
+    assert lines[i + 2].startswith("if defined PLAQUE_RSCRIPT echo ") and '"%PLAQUE_RSCRIPT%"' in lines[i + 2]
+    assert i + 2 < next(k for k, x in enumerate(lines) if x.startswith("for /d"))
+    # the message after an error: which R, its version, and the variable's name
+    j = lines.index("if errorlevel 1 (")
+    assert lines[j - 1].startswith('"%RSCRIPT%" -e ')
+    block = lines[j + 1:lines.index(")", j)]
+    assert any(x.startswith("echo ") and '"%RSCRIPT%"' in x for x in block)
+    assert '"%RSCRIPT%" --version' in block
+    assert any('setx PLAQUE_RSCRIPT "' in x and "Rscript.exe" in x for x in block)
+
+
 # --------------------------------------------------- packaging-x2: what the macOS build needs
 def _asks_for_the_workflows_packages(out):
     """The printed pip lines name the packages the macOS workflow installs, numpy<2 last."""

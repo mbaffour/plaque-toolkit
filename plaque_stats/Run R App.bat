@@ -6,6 +6,9 @@ cd /d "%~dp0"
 
 title Plaque Stats - R-Shiny App
 
+rem To choose the R yourself, set PLAQUE_RSCRIPT to its Rscript.exe. Without it, the newest R is used;
+rem R packages are installed for one R version at a time, so an older R may be the one that has them.
+
 
 
 echo ==================================================
@@ -27,6 +30,9 @@ echo.
 rem L12 packaging-9: the newest R-x.y.z folder under either Program Files, whatever its version;
 rem then Rscript on the PATH.
 set "RSCRIPT="
+if defined PLAQUE_RSCRIPT if exist "%PLAQUE_RSCRIPT%" set "RSCRIPT=%PLAQUE_RSCRIPT%"
+if defined RSCRIPT goto :haveR
+if defined PLAQUE_RSCRIPT echo PLAQUE_RSCRIPT names a file that does not exist: "%PLAQUE_RSCRIPT%". Looking for another R...
 set "RBEST="
 for /d %%R in ("%ProgramFiles%\R\R-*" "%ProgramFiles(x86)%\R\R-*") do call :newer "%%~R"
 if defined RSCRIPT goto :haveR
@@ -87,6 +93,12 @@ if errorlevel 1 (
     echo *** The R app exited with an error. ***
 
     echo     Most often this means an R package is missing - see the hint above.
+    echo     The R that was used, and its version:
+    echo     "%RSCRIPT%"
+    "%RSCRIPT%" --version
+    echo     Each R version has its own packages. To use another R that has them, run this once in a
+    echo     command window, with that R's folder in place of R-x.y.z, then start this file again:
+    echo         setx PLAQUE_RSCRIPT "C:\Program Files\R\R-x.y.z\bin\Rscript.exe"
 
 )
 
