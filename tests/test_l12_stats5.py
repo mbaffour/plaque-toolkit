@@ -152,3 +152,62 @@ cat(jsonlite::toJSON(out, auto_unbox = TRUE, digits = NA), "\n")
         for n in ps.data_notes(d):
             if not n.startswith("Decimal commas"):
                 assert n.rstrip(".") in res["notes"], name
+
+
+# ------------------------------------------------------------------ stats-2: the replicate column
+def _plates(tmp_path, plate="plate", host=False):
+    """3 samples x 3 plates x 6 plaques, plate column called `plate`, no true difference."""
+    r = np.random.default_rng(11)
+    rows = ["sample,%s%s,diameter_mm" % ("host," if host else "", plate)]
+    for g in "ABC":
+        for h in (("WT", "dA") if host else ("",)):
+            for p in range(3):
+                shift = r.normal(0, 0.3)
+                rows += ["%s,%sp%d,%.3f" % (g, h + "," if host else "", p, 2.5 + shift + r.normal(0, 0.1))
+                         for _ in range(6)]
+    return _write(tmp_path / "plates.csv", "\n".join(rows) + "\n")
+
+
+@pytest.mark.parametrize("name", ["Plates", "replicate", "plat"])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_stats2_a_replicate_column_that_does_not_exist_is_refused(name, grouped, tmp_path):
+    path = _plates(tmp_path, host=grouped)
+    extra = ["--subgroup", "host"] if grouped else []
+    with pytest.raises(ps.StatsError) as e:
+        _cli(path, "--group", "sample", "--value", "diameter_mm", "--replicate", name, "--out", tmp_path / "o", *extra)
+    assert "replicate column %r not found. Columns: ['diameter_mm'," % name in str(e.value) and "'plate'" in str(e.value)
+    assert not (tmp_path / "o").exists()
+    if name != "replicate":                           # the same from a library call, for a name somebody chose
+        with pytest.raises(ps.StatsError, match="not found"):
+            ps.normalize(pd.read_csv(path), "sample", "diameter_mm", name, "metric")
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_stats2_an_unused_plate_column_is_named_with_the_way_to_use_it(grouped, tmp_path, capsys):
+    path = _plates(tmp_path, plate="Plate", host=grouped)
+    argv = [path, "--group", "sample", "--value", "diameter_mm", "--formats", "png"] + (["--subgroup", "host"] if grouped else [])
+    _cli(*argv, "--out", tmp_path / "a")
+    console = capsys.readouterr().out
+    report = _text(tmp_path / "a" / ("%sreport_diameter_mm.md" % ("grouped_" if grouped else "")))
+    note = "The file has a column named 'Plate', which was not used, so single plaques were tested."
+    for text in (console, report):
+        assert note in text and "--replicate Plate" in text
+        assert "no plate/replicate column" not in text and "no replicate/plate column" not in text
+    with pytest.raises(ps.StatsError, match="add --replicate Plate"):
+        _cli(*argv, "--unit", "replicate", "--out", tmp_path / "b")
+    # the test itself is the same as without the column
+    d = pd.read_csv(path).drop(columns="Plate")
+    d.to_csv(tmp_path / "noplate.csv", index=False)
+    _cli(tmp_path / "noplate.csv", *argv[1:], "--out", tmp_path / "c")
+    name = "control_comparisons_diameter_mm.csv" if grouped else "pairwise_tests_diameter_mm.csv"
+    assert _text(tmp_path / "a" / name) == _text(tmp_path / "c" / name)
+    assert "which was not used" not in capsys.readouterr().out
+    # and following the advice makes the plate the unit
+    _cli(*argv, "--replicate", "Plate", "--out", tmp_path / "d")
+    assert "(unit=replicate)" in capsys.readouterr().out.replace("unit=replicate);", "unit=replicate)")
+
+
+def test_stats2_apps_that_chose_no_replicate_get_no_note(tmp_path):
+    raw = pd.read_csv(_plates(tmp_path))
+    d, _ = ps.normalize(raw, "sample", "diameter_mm", "__no_replicate__", "metric")
+    assert "unused_plate_column" not in d.attrs and d["replicate"].isna().all()

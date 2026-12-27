@@ -664,6 +664,21 @@ def _plural(n, word):
     return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
 
+def _no_plates_asked(name):
+    """No replicate column was asked for: None, "", or an app's own word for "(none)" (__...__)."""
+    return name is None or not str(name).strip() or str(name).startswith("__")
+
+
+def _replicate_error(cols, name):
+    return StatsError("[error] replicate column %r not found. Columns: %s. (Leave --replicate out if the "
+                      "file has no plate column.)" % (name, sorted(cols)))
+
+
+def _use_plate(col):
+    """The option that names a column as the plate, as it is typed."""
+    return "--replicate %s" % (('"%s"' % col) if re.search(r"\s", col) else col)
+
+
 def _normalize_core(df, group, value, replicate, metric, subgroup=None):
     """Shared by normalize() and normalize_grouped(): pick the columns, keep labels as typed,
     and COUNT every row that is left out (attrs['dropped'] / attrs['notes'])."""
@@ -679,6 +694,13 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
         if scol is None:
             raise StatsError("[error] subgroup column %r not found. Columns: %s" % (subgroup, sorted(cols)))
     rcol = _resolve_col(cols, replicate)
+    # L12 stats-2: a mistyped replicate column was ignored and the plaques tested as if independent.
+    # The default name may be missing (a file without plates); a name somebody chose may not.
+    unused = None
+    if rcol is None and not _no_plates_asked(replicate):
+        if str(replicate).strip().lower() != DEFAULTS["replicate"]:
+            raise _replicate_error(cols, replicate)
+        unused = next((c for c in cols if c.lower() in ("plate", "replicate") and c not in (gcol, scol)), None)
     mcol = _resolve_col(cols, metric)
     whole = df                                   # before one metric is picked: the marks of a column
     vlong = _resolve_col(cols, "value")          # the LONG layout's value column (any case)
@@ -785,6 +807,8 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
     for n, r in dropped:
         notes.append("%s dropped: %s." % (_plural(n, "row"), r))
     out.attrs["rows_read"] = rows_in
+    if unused not in (None, vcol):
+        out.attrs["unused_plate_column"] = unused
     out.attrs["dropped"] = dropped
     out.attrs["notes"] = notes
     return out, value
@@ -816,6 +840,21 @@ def resolve_order(order, present, what="--order"):
                          % (what, "a sample that is" if len(unknown) == 1 else "samples that are",
                             ", ".join(repr(u) for u in unknown), ", ".join(map(str, present_l))))
     return want
+
+
+def _unused_plate(df):
+    """The column named plate / replicate that the file has and the analysis did not use, or None."""
+    return getattr(df, "attrs", {}).get("unused_plate_column")
+
+
+def _unused_plate_note(df, args):
+    """L12 stats-2: the note of a run without plates whose file does have a plate column."""
+    col = _unused_plate(df)
+    if col is None or str(args.get("unit") or "auto") != "auto":
+        return []
+    return ["The file has a column named %r, which was not used, so single plaques were tested. If it says "
+            "which plate each plaque is on, add %s: the plate is then the statistical unit."
+            % (col, _use_plate(col))]
 
 
 def _load(data, text_columns):
@@ -1482,6 +1521,10 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
     # CT-R1 SM-F3 / web F3: '--unit replicate' without plates used to test plaques and report
     # the result as plate-level.
     if unit == "replicate" and not have_rep:
+        if _unused_plate(df):
+            raise StatsError("--unit replicate needs the plate of every row, and no plate column was named. "
+                             "The file has a column named %r: add %s."
+                             % (_unused_plate(df), _use_plate(_unused_plate(df))))
         raise StatsError("no plate/replicate column: --unit replicate needs a plate id on every row "
                          "(a 'replicate' column). Add one, or choose --unit plaque to test the plaques "
                          "themselves (pseudoreplicated: plaques on one plate are not independent).")
@@ -1505,8 +1548,10 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
                          "(pseudoreplication), so p-values are anti-conservative. Use --unit replicate.")
         else:
             warns.append("Statistical unit is the PLAQUE, not the plate: plaques from the same plate are not "
-                         "independent (pseudoreplication), so p-values are anti-conservative. Add a "
-                         "'replicate' (plate) column and use --unit replicate.")
+                         "independent (pseudoreplication), so p-values are anti-conservative. %s"
+                         % ("Add a 'replicate' (plate) column and use --unit replicate." if not _unused_plate(df)
+                            else "The column %r was not used: add %s." % (_unused_plate(df),
+                                                                          _use_plate(_unused_plate(df)))))
     for g in untestable:
         warns.append("%s has %s: it cannot be tested; add %ss (its comparisons are n/a)."
                      % (g, _plural(ns[g], uw), uw))
@@ -3383,7 +3428,8 @@ def write_report(path, metric, summ, rep_summ, omni, posthoc, unit, have_rep, ar
                  "%s.\n" % _n_list(omni.get("n_per_group", {}), unit))
     else:
         why = ("--unit plaque was chosen although the data have plates" if have_rep
-               else "the data have no plate/replicate column")
+               else "the data have no plate/replicate column" if not args.get("_unused_plate")
+               else "the column %r was not used, because --replicate did not name it" % args["_unused_plate"])
         L.append("- **Statistical unit:** the plaque (%s). Plaques on one plate are not independent, "
                  "so these p-values are too small; %s.\n" % (why, _n_list(omni.get("n_per_group", {}), unit)))
     pm = omni.get("p_method")
@@ -3467,7 +3513,8 @@ def write_report(path, metric, summ, rep_summ, omni, posthoc, unit, have_rep, ar
     L.append("\n## Assumptions & limitations\n")
     L.append("- **Experimental unit:** %s." % (
         "the plate — per-plate means, the biological replicate (correct)" if unit == "replicate"
-        else "the plaque — plaques on a plate are NOT independent; add a replicate/plate column"))
+        else "the plaque — plaques on a plate are NOT independent; add %s"
+        % (_use_plate(args["_unused_plate"]) if args.get("_unused_plate") else "a replicate/plate column")))
     choice = omni.get("choice_note") or ""
     rule = omni.get("variance_rule") or ""
     L.append("- **Test choice:** %s, followed by %s. %s %s"
@@ -3763,6 +3810,10 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
                          "--posthoc dunnett to get Mann–Whitney tests.")
     pm = _plate_means_gs(df)
     if unit == "replicate" and pm is None:
+        if _unused_plate(df):
+            raise StatsError("--unit replicate needs the plate of every row, and no plate column was named. "
+                             "The file has a column named %r: add %s."
+                             % (_unused_plate(df), _use_plate(_unused_plate(df))))
         raise StatsError("no plate/replicate column: --unit replicate needs a plate id on every row. "
                          "Add one, or choose --unit plaque (pseudoreplicated).")
     unit = ("replicate" if pm is not None else "plaque") if unit == "auto" else unit
@@ -3773,7 +3824,8 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
         warns.append("Statistical unit is the PLAQUE%s: plaques from the same plate are not independent "
                      "(pseudoreplication), so p-values are anti-conservative."
                      % (" because --unit plaque was chosen" if pm is not None else
-                        " (no replicate/plate column)"))
+                        " (no replicate/plate column)" if not _unused_plate(df) else
+                        " (the column %r was not used)" % _unused_plate(df)))
     rows, comps = [], []
     for g in group_order:
         ctrl = src[(src["group"] == g) & (src["subgroup"] == control)]["value"].values.astype(float)
@@ -4071,7 +4123,8 @@ def _write_grouped_report(path, metric, summ, comp, unit, control, args):
     args = args or {}
     unote = ("per-plate means — the plate is the experimental unit (avoids pseudoreplication)"
              if unit == "replicate" else "per-plaque values — pseudoreplicated (plaques of one plate "
-             "are not independent); add a replicate/plate column for defensible stats")
+             "are not independent); add %s for defensible stats"
+             % (_use_plate(args["_unused_plate"]) if args.get("_unused_plate") else "a replicate/plate column"))
     dunn = len(comp) and (comp["test"] == "Dunnett").any()
     L = ["# Grouped control-comparison — %s\n" % metric,
          "_Generated %s · %s_\n" % (_stamp(args), _toolkit_version())]
@@ -4126,6 +4179,14 @@ def _read_input(args):
         return data.copy(), "in-memory table, %s x %d columns." % (_plural(len(data), "row"), data.shape[1])
     df, info = read_table(data, return_info=True, text_columns="all")
     return df, info["note"]
+
+
+def _check_named_replicate(raw, args):
+    """The command line's --replicate must exist even when it is the default name (L12 stats-2)."""
+    if args.get("_replicate_named") and not _no_plates_asked(args.get("replicate")):
+        cols = [str(c).strip() for c in raw.columns]
+        if _resolve_col(cols, args["replicate"]) is None:
+            raise _replicate_error(cols, args["replicate"])
 
 
 def _prov(args):
@@ -4227,9 +4288,10 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     computed, draw and save_figure: as in run()."""
     args = {**DEFAULTS, **args}
     raw, parse_note = _read_input(args)
+    _check_named_replicate(raw, args)
     df, metric = normalize_grouped(raw, args["group"], args["subgroup"], args["value"],
                                    args["replicate"], args["metric"])
-    notes = data_notes(df)
+    notes = data_notes(df) + _unused_plate_note(df, args)
     present = list(dict.fromkeys(df["group"]))
     group_order = resolve_order(args.get("order"), present)
     if len(group_order) < len(present):
@@ -4282,7 +4344,8 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
         notes.append(cn)
     if rn:
         notes.append(rn)
-    rargs = dict(args, _parse_note=parse_note, _data_notes=notes, _have_rep=unit == "replicate")
+    rargs = dict(args, _parse_note=parse_note, _data_notes=notes, _have_rep=unit == "replicate",
+                 _unused_plate=_unused_plate(df))
     _write_grouped_report(os.path.join(out, "grouped_report_%s.md" % mt),
                           metric, summ, comp, unit, control, rargs)
     prov = _prov(args)
@@ -4324,8 +4387,9 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     if args.get("subgroup"):
         return run_grouped(args, computed=computed, draw=draw, save_figure=save_figure)
     raw, parse_note = _read_input(args)
+    _check_named_replicate(raw, args)
     df, metric = normalize(raw, args["group"], args["value"], args["replicate"], args["metric"])
-    notes = data_notes(df)
+    notes = data_notes(df) + _unused_plate_note(df, args)
     present = list(dict.fromkeys(df["group"]))
     order = resolve_order(args.get("order"), present)
     if len(order) < len(present):
@@ -4401,7 +4465,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
             notes.append(cn)
     centers = center_table(df, order, o)
     rargs = dict(args, _parse_note=parse_note, _data_notes=notes, _centers=centers,
-                 _annotation_note=ann)
+                 _annotation_note=ann, _unused_plate=_unused_plate(df))
     write_report(os.path.join(out, f"report_{mt}.md"), metric, summ, rep, omni, posthoc, unit, have_rep, rargs)
     if args.get("stats_table", True):
         save_stats_table(summ, os.path.join(out, f"stats_table_{mt}"), metric, unit, args["formats"])
@@ -4531,6 +4595,7 @@ def main(argv=None):
     if isinstance(args.get("palette"), str):
         args["palette"] = clean_palette(args["palette"])          # CT-R1 web F13: ';', no '#'
     args["data"] = ns.data
+    args["_replicate_named"] = ns.replicate is not None
     args["_stamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")
     run(args)
 
