@@ -327,3 +327,26 @@ def test_stats4_bytes_windows_1252_does_not_define_stay_apart(tmp_path):
     p.write_bytes(b"group,replicate,d\n" + b"".join(b"x%c,p1,1.%d\n" % (b, i) for i, b in
                                                       enumerate((0x81, 0x8d, 0x8f, 0x90, 0x9d))))
     assert ps.read_table(str(p))["group"].nunique() == 5
+
+
+# ------------------------------------------------------------------ stats-10: infinite values
+@pytest.mark.parametrize("cell", ["inf", "-inf", "1e999", "Infinity"])
+def test_stats10_an_infinite_value_is_dropped_and_counted(cell, tmp_path, capsys):
+    d = pd.read_csv(WIDE, dtype=str)[["group", "replicate", "diameter_mm"]]
+    d.loc[len(d)] = ["T4", "plate1", cell]
+    d.to_csv(tmp_path / "inf.csv", index=False)
+    _cli(tmp_path / "inf.csv", "--value", "diameter_mm", "--formats", "png", "--out", tmp_path / "a")
+    out = capsys.readouterr().out
+    assert "1 row dropped: no numeric diameter_mm value (1 not a number, 0 empty)." in out
+    assert "identical values" not in _text(tmp_path / "a" / "report_diameter_mm.md")
+    _cli(WIDE, "--value", "diameter_mm", "--formats", "png", "--out", tmp_path / "b")
+    for f in ("pairwise_tests_diameter_mm.csv", "summary_by_group_diameter_mm.csv"):
+        assert _text(tmp_path / "a" / f) == _text(tmp_path / "b" / f)              # as if the cell were empty
+
+
+def test_stats10_a_frame_with_infinite_values(tmp_path):
+    raw = pd.DataFrame({"group": list("AAABBB"), "replicate": ["1", "2", "3"] * 2, "d": [1.0, 1.1, np.inf, 2, 2.1, 2.2]})
+    d, _ = ps.normalize(raw, "group", "d", "replicate", "metric")
+    assert list(d["value"]) == [1.0, 1.1, 2, 2.1, 2.2] and "(1 not a number, 0 empty)" in ps.data_notes(d)[0]
+    with pytest.raises(ps.StatsError, match="1 value is infinite"):          # a frame that skipped normalize()
+        ps.run_stats(raw.rename(columns={"d": "value"}), ["A", "B"], "auto", "auto")

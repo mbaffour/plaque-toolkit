@@ -400,13 +400,18 @@ def _numbers(series, marks=""):
     if pd.api.types.is_bool_dtype(series):
         return pd.Series(np.nan, index=series.index), int(series.notna().sum()), False
     if pd.api.types.is_numeric_dtype(series):
-        return pd.to_numeric(series, errors="coerce").astype(float), 0, False
+        num = pd.to_numeric(series, errors="coerce").astype(float)
+        inf = np.isinf(num)                                # L12 stats-10: see below
+        return num.mask(inf), int(inf.sum()), False
     txt = _cells(series)
     if marks in ("comma", "point"):                        # L12 stats-1: thousands separators
         hit = txt.astype(str).str.match(_COMMA_GROUPS_RE if marks == "comma" else _POINT_GROUPS_RE)
         hit &= series.map(lambda v: isinstance(v, str))    # (a real number of an Excel sheet: as it is)
         txt = txt.where(~hit, txt.astype(str).str.replace("," if marks == "comma" else ".", "", regex=False))
-    num = pd.to_numeric(txt, errors="coerce")
+    num = pd.to_numeric(txt, errors="coerce").astype(float)
+    # L12 stats-10: "inf" (and 1e999) is not a measurement: dropped and counted with the other cells
+    # that are not a number, as app.R does. It used to stop the run after half the files were written.
+    num = num.mask(np.isinf(num))
     # CT-R2 group 9: any TEXT in a value cell that is not a number ("NA", "nan", "n/a", "-") counts
     # as "not a number"; only a truly empty cell is "empty" (the note is how a user finds a
     # mis-exported column). "nan" used to count as empty.
@@ -1422,6 +1427,15 @@ def _quiet(fn, *a, **kw):
             return None
 
 
+def _refuse_infinite(df):
+    """normalize() drops infinite values; a caller that brings its own frame gets a plain refusal
+    (the tests would return NaN, which was explained as "identical values", L12 stats-10)."""
+    n = int(np.isinf(np.asarray(df["value"], float)).sum())
+    if n:
+        raise StatsError("%s infinite, so no statistics can be computed; remove %s from the data."
+                         % ("1 value is" if n == 1 else "%d values are" % n, "it" if n == 1 else "them"))
+
+
 def _once(memo, what, groups, compute):
     """L12 SP-5: a post-hoc test that one run needs twice (the analysis and its sensitivity check)
     is computed once. `memo` is one run_stats() call's own dict; the key is the test and the exact
@@ -1545,6 +1559,7 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
     equal_var = _check_choice({True: "yes", False: "no"}.get(equal_var, equal_var),
                               ("auto", "yes", "no"), "--equal-var")
     posthoc_req = _check_choice(posthoc, ("auto", "dunnett"), "--posthoc")
+    _refuse_infinite(df)
     rm = replicate_means(df)
     have_rep = rm is not None
     # CT-R1 SM-F3 / web F3: '--unit replicate' without plates used to test plaques and report
@@ -3834,6 +3849,7 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
     unit = _check_choice(unit, ("auto", "replicate", "plaque"), "--unit")
     parametric = _check_choice(parametric, ("auto", "parametric", "nonparametric"), "--parametric")
     posthoc = _check_choice(posthoc, ("auto", "dunnett"), "--posthoc")
+    _refuse_infinite(df)
     if posthoc == "dunnett" and parametric == "nonparametric":
         raise StatsError("Dunnett's test is parametric: drop --parametric nonparametric, or drop "
                          "--posthoc dunnett to get Mann–Whitney tests.")
