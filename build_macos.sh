@@ -10,7 +10,7 @@
 #  What it does:
 #    1. (re)generates app/resources/icon.icns from icon.png using macOS sips+iconutil
 #    2. runs PyInstaller with build/plaque_app_macos.spec  -> dist/Plaque Toolkit.app
-#    3. smoke-tests the frozen app headlessly
+#    3. smoke-tests the frozen app headlessly (engine, window + figure export, Precise)
 #    4. optionally builds a .dmg (create-dmg if installed, else hdiutil)
 #
 #  Like the Windows Full build, this BUNDLES torch/ultralytics + the model weights,
@@ -97,6 +97,15 @@ if ! QT_QPA_PLATFORM=offscreen PLAQUE_SMOKE_REQUIRE_STATS=1 "$BIN" --smoke; then
   exit 1
 fi
 echo "SMOKE OK"
+# L12 packaging-1: --smoke writes only a PNG, so it passed on an app that could not save SVG or PDF.
+# --uitest builds the window and runs the Analyze tab's "Export everything" (every format + legend keys).
+echo "Testing the window and the figure export of the frozen app ..."
+if ! QT_QPA_PLATFORM=offscreen "$BIN" --uitest; then
+  echo "ERROR: frozen --uitest failed: the window, the Fiji export or the Analyze export does not work." >&2
+  echo "       If the message above names matplotlib.backends, check build/plaque_app_macos.spec." >&2
+  exit 1
+fi
+echo "UITEST OK"
 echo "Smoke-testing the BUNDLED Precise engine (torch + PlaqSeg, in-process) ..."
 # PT-6: check BOTH the exit status and the reported verdict. --precise-smoke now
 # returns non-zero when the engine finds nothing on the bundled sample; matching the

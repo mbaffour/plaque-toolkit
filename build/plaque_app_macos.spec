@@ -31,6 +31,10 @@ for pkg in ("torch", "torchvision", "ultralytics", "skimage"):
 datas += collect_data_files("cv2")
 datas += collect_data_files("pillow_heif")
 datas += collect_data_files("matplotlib")
+# L12 packaging-1: ALL matplotlib backends. PyInstaller's own hook collects only the screen ones, and
+# saving SVG / PDF / EPS (every tab's figures, "Export everything", each legend key) loads
+# backend_svg / backend_pdf / backend_ps by name at run time.
+hiddenimports += collect_submodules("matplotlib.backends")
 binaries += collect_dynamic_libs("pillow_heif")
 hiddenimports += collect_submodules("pillow_heif")
 

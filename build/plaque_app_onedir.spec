@@ -30,6 +30,10 @@ binaries += collect_dynamic_libs("pillow_heif")
 
 hiddenimports = []
 hiddenimports += collect_submodules("pillow_heif")
+# L12 packaging-1: ALL matplotlib backends. PyInstaller's own hook collects only the screen ones, and
+# saving SVG / PDF / EPS (every tab's figures, "Export everything", each legend key) loads
+# backend_svg / backend_pdf / backend_ps by name at run time.
+hiddenimports += collect_submodules("matplotlib.backends")
 hiddenimports += [
     "plaque_size_tool", "plaque_gui", "plaque_turbidity", "plaque_qc", "plaque_scales", "heic_to_tiff", "scalebar", "plate_crop",
     "app", "app.engine_api", "app.workers", "app.ui", "app.widgets", "app.canvas_editor",
