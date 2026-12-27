@@ -430,6 +430,111 @@ def test_stats3_an_older_config_without_a_value_replays_when_the_metric_column_h
     assert _text(tmp_path / "a" / "pairwise_tests_diameter_mm.csv") == _text(tmp_path / "b" / "pairwise_tests_value.csv")
 
 
+# ------------------------------------------------------------------ a LONG file is never pooled across metrics
+def _long(tmp_path, metric="metric", value="value", more=None, metrics=("diameter_mm", "area_mm2"), name="long.csv"):
+    r = np.random.default_rng(8)
+    rows = [",".join(["sample", "plate", metric, value] + ([more] if more else []))]
+    for g in "AB":
+        for p in range(3):
+            for k, m in enumerate(metrics):
+                rows += ["%s,p%d,%s,%.3f%s" % (g, p, m, r.normal(2 + 3 * k, 0.2), ",b1" if more else "") for _ in range(4)]
+    return _write(tmp_path / name, "\n".join(rows) + "\n")
+
+
+@pytest.mark.parametrize("typed", [True, False])
+@pytest.mark.parametrize("grouped", [False, True])
+def test_metric_a_name_that_is_no_column_is_refused_with_the_way_to_say_it(typed, grouped, tmp_path):
+    path = _long(tmp_path, more="host" if grouped else None)
+    argv = [path, "--group", "sample", "--replicate", "plate", "--out", tmp_path / "o"] + (["--subgroup", "host"] if grouped else [])
+    for name, hint in (("diameter_mm", "'diameter_mm' is a value of column 'metric': to analyse it pass --value diameter_mm."),
+                       ("nonsense", "")):
+        (tmp_path / "c.json").write_text(json.dumps({"metric": name}))
+        with pytest.raises(ps.StatsError) as e:
+            _cli(*argv, *(["--metric", name] if typed else ["--config", tmp_path / "c.json"]))
+        msg = str(e.value)
+        assert "metric column %r not found. Columns: [" % name in msg and "'metric', 'plate'" in msg and msg.endswith(
+            hint or "what each row measures.)")
+    assert not (tmp_path / "o").exists()
+    with pytest.raises(ps.StatsError, match="'metric' not found"):         # typed, though it is the default
+        _cli(WIDE, "--value", "diameter_mm", "--metric", "metric", "--out", tmp_path / "o")
+    # the advice works
+    _cli(*argv, "--value", "diameter_mm", "--formats", "png")
+    summ = pd.read_csv(tmp_path / "o" / ("grouped_summary_diameter_mm.csv" if grouped else "summary_by_group_diameter_mm.csv"))
+    assert (summ["n_plaques" if grouped else "n"] == 12).all()
+
+
+POOLED = {      # what the file looks like: (file options, command-line options, words of the refusal)
+    "no metric named": ({}, [], "holds 2 metrics (diameter_mm, area_mm2)"),
+    "--value value": ({}, ["--value", "value"], "holds 2 metrics"),
+    "the numbers have another name": ({"value": "number"}, ["--value", "number"], "Rename the column 'number' to 'value'"),
+    "the only numbers have another name": ({"value": "number"}, [], "Rename the column 'number' to 'value'"),
+    "the metric column has another name": ({"metric": "measure"}, [], "Pass --metric measure --value <one of them>"),
+    "an unusual name, known metrics": ({"metric": "what is it"}, [], 'Pass --metric "what is it" --value <one of them>'),
+    "unknown metrics": ({"metric": "variable", "metrics": ("size", "haze")}, [], "holds 2 metrics (size, haze)"),
+    "--metric names a column that is the same everywhere": ({"more": "batch"}, ["--metric", "batch"], "column 'metric' holds 2 metrics"),
+    "metrics taken for plates": ({"value": "number"}, ["--replicate", "metric"], "column 'metric' holds 2 metrics"),
+}
+
+
+@pytest.mark.parametrize("name", list(POOLED))
+def test_metric_no_route_pools_two_metrics(name, tmp_path):
+    opts, argv, words = POOLED[name]
+    path = _long(tmp_path, **opts)
+    base = [path, "--group", "sample"] + ([] if "--replicate" in argv else ["--replicate", "plate"])
+    with pytest.raises(ps.StatsError) as e:
+        _cli(*base, *argv, "--out", tmp_path / "o")
+    assert words in str(e.value) and not (tmp_path / "o").exists()
+    metric = argv[argv.index("--metric") + 1] if "--metric" in argv else None
+    value = argv[1] if argv[:1] == ["--value"] else None
+    with pytest.raises(ps.StatsError):                                     # the same from a library call
+        ps.normalize(pd.read_csv(path), "sample", value, "plate" if "--replicate" not in argv else "metric", metric)
+
+
+def test_metric_rows_without_a_metric_name_are_not_pooled_with_the_others(tmp_path):
+    path = _long(tmp_path, metrics=("diameter_mm", ""))
+    argv = [path, "--group", "sample", "--replicate", "plate", "--formats", "png", "--out", tmp_path / "o"]
+    with pytest.raises(ps.StatsError, match="24 rows with a value have no name in column 'metric'. Pass --value diameter_mm"):
+        _cli(*argv)
+    _cli(*argv, "--value", "diameter_mm")
+    assert (pd.read_csv(tmp_path / "o" / "summary_by_group_diameter_mm.csv")["n"] == 12).all()
+
+
+def test_metric_files_with_one_measurement_are_read_as_before(tmp_path):
+    for i, (opts, metric, want) in enumerate((
+            ({}, None, "diameter_mm"), ({"metric": "measure"}, "measure", "diameter_mm"), ({"metric": "measure"}, "metric", "value"),
+            ({"more": "batch"}, None, "diameter_mm"))):
+        path = _long(tmp_path, metrics=("diameter_mm",), name="%d.csv" % i, **opts)
+        d, got = ps.normalize(ps.read_table(path, text_columns="all"), "sample", None, "plate", metric)
+        assert got == want and len(d) == 24
+    # a wide file may have columns with such names that number or describe the rows
+    w = pd.read_csv(WIDE).assign(measurement=["m%d" % (i % 3) for i in range(len(pd.read_csv(WIDE)))])
+    w = w.assign(variable=np.arange(len(w)))
+    for metric in ("metric", None, "variable", "area_mm2"):
+        d, got = ps.normalize(w.astype(str), "group", "diameter_mm", "replicate", metric)
+        assert got == "diameter_mm" and len(d) == len(w)
+
+
+def test_metric_the_r_app_pools_nothing_either(rscript, tmp_path):
+    files = [_long(tmp_path, name="%d.csv" % i, **o) for i, o in enumerate((
+        {"value": "number"}, {"metric": "measure"}, {"metric": "what"}, {}, {"metric": "measure", "metrics": ("diameter_mm",)}))]
+    script = tmp_path / "p.R"
+    script.write_text(r"""
+a <- commandArgs(trailingOnly = TRUE)
+suppressMessages(suppressWarnings(source(a[1], chdir = TRUE)))
+for (i in 2:length(a)) {
+  df <- read_plaque_table(a[i])$df
+  cat("##", tryCatch(nrow(tidy_plaque_data(df, "sample", "plate", setdiff(c("number", "value"), setdiff(c("number", "value"), names(df))),
+                                           "diameter_mm")), plaque_data_problem = conditionMessage), "\n")
+}
+""", encoding="utf-8")
+    r = subprocess.run([rscript, str(script), APP] + files, capture_output=True, text=True, timeout=300, cwd=STATS)
+    assert r.returncode == 0, r.stderr[-3000:]
+    got = [ln[3:].strip() for ln in r.stdout.splitlines() if ln.startswith("## ")]
+    for text, col, rename in zip(got, ("metric", "measure", "what"), ("'number' to 'value'", "'measure' to 'metric'", "'what' to 'metric'")):
+        assert text.startswith("Column '%s' holds 2 metrics (diameter_mm, area_mm2)" % col) and "Rename the column %s in" % rename in text
+    assert got[3:] == ["24", "24"]
+
+
 # ------------------------------------------------------------------ stats-4: a file that is not UTF-8
 def test_stats4_a_windows_1252_file_keeps_its_names_apart(tmp_path, capsys):
     rows = ["group,replicate,diameter_mm"]

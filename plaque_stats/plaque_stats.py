@@ -752,9 +752,65 @@ def _replicate_error(cols, name):
                       "file has no plate column.)" % (name, sorted(cols)))
 
 
+def _typed(name):
+    """A name as it is typed on the command line."""
+    return '"%s"' % name if re.search(r"\s", str(name)) else str(name)
+
+
 def _use_plate(col):
     """The option that names a column as the plate, as it is typed."""
-    return "--replicate %s" % (('"%s"' % col) if re.search(r"\s", col) else col)
+    return "--replicate %s" % _typed(col)
+
+
+# other names people give the metric column of a LONG file
+_METRIC_LIKE_NAMES = ("metrics", "measure", "measurement", "variable", "parameter", "quantity")
+
+
+def _metric_error(df, cols, name):
+    """--metric names no column: it used to be ignored, and every metric of the file was pooled."""
+    hint = ""
+    for c in dict.fromkeys(cols):
+        if cols.count(c) == 1 and not pd.api.types.is_numeric_dtype(df[c]):
+            hits = [m for m in _labels(df[c]).dropna().unique() if str(m).lower() == str(name).strip().lower()]
+            if hits:
+                hint = " %r is a value of column %r: to analyse it pass --value %s%s." % (
+                    hits[0], c, _typed(hits[0]), "" if c.lower() == DEFAULTS["metric"] else " --metric " + _typed(c))
+                break
+    return StatsError("[error] metric column %r not found. Columns: %s. (--metric names the COLUMN of a LONG file "
+                      "that says what each row measures.)%s" % (name, sorted(cols), hint))
+
+
+def _refuse_pooled(df, vcol, gcol, scol, rcol, mcol, metric):
+    """The last check before the numbers are read: the rows to analyse may hold ONE measurement only,
+    whichever way they were chosen. `df`: those rows; `mcol`: the column they were chosen by, if any.
+    A column says what the rows measure when it is called metric (or is the one --metric names), when it
+    holds a measurement of this toolkit (diameter_mm, ...), or, in a file with a `value` column, when it
+    has one of the usual other names."""
+    cols = list(df.columns)
+    if cols.count(vcol) > 1:
+        return
+    filled = _cells(df[vcol]).notna()
+    for c in dict.fromkeys(cols):
+        # (metrics compared as samples are not pooled; metrics taken for plates are)
+        if c in (vcol, gcol, scol, mcol) or cols.count(c) > 1 or pd.api.types.is_numeric_dtype(df[c]):
+            continue
+        low = str(c).lower()
+        mets = [str(m) for m in _labels(df[c])[filled].dropna().unique()]
+        if len(mets) < 2:
+            continue
+        numbers = low != "metric" and pd.to_numeric(pd.Series(mets), errors="coerce").notna().all()
+        sure = low in ("metric", str(metric).strip().lower()) or any(m.strip().lower() in _COLUMN_NAMES for m in mets)
+        likely = low in _METRIC_LIKE_NAMES and vcol.lower() == "value" and c != rcol
+        if numbers or not (sure or likely):
+            continue
+        shown = ", ".join(mets[:8]) + (", ..." if len(mets) > 8 else "")
+        if vcol.lower() == "value":
+            how = "Pass --metric %s --value <one of them>" % _typed(c)
+        else:
+            how = "Rename the column %r to 'value' and pass --metric %s --value <one of them>" % (vcol, _typed(c))
+        raise StatsError("[error] column %r holds %d metrics (%s) and %r has the numbers of all of them; pooling "
+                         "them would mix units. %s. (If %r is not what the rows measure, rename it.)"
+                         % (c, len(mets), shown, vcol, how, c))
 
 
 def _normalize_core(df, group, value, replicate, metric, subgroup=None):
@@ -779,7 +835,11 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
         if str(replicate).strip().lower() != DEFAULTS["replicate"]:
             raise _replicate_error(cols, replicate)
         unused = next((c for c in cols if c.lower() in ("plate", "replicate") and c not in (gcol, scol)), None)
+    if metric is None or not str(metric).strip():
+        metric = DEFAULTS["metric"]
     mcol = _resolve_col(cols, metric)
+    if mcol is None and str(metric).strip().lower() != DEFAULTS["metric"]:
+        raise _metric_error(df, cols, metric)
     whole = df                                   # before one metric is picked: the marks of a column
     vlong = _resolve_col(cols, "value")          # the LONG layout's value column (any case)
     vres = _resolve_col(cols, value)
@@ -810,6 +870,12 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
                 raise StatsError("[error] this LONG file holds %d metrics (%s). Pass --value <metric> "
                                  "to choose one; pooling them would mix units." % (len(mets), ", ".join(mets)))
             elif mets:
+                unnamed = mlab.isna() & _cells(df[vcol]).notna()
+                if unnamed.any():                          # they could be of any metric
+                    raise StatsError("[error] %s no name in column %r. Pass --value %s to analyse only the "
+                                     "rows named %s, or fill in the column."
+                                     % ("1 row with a value has" if unnamed.sum() == 1 else
+                                        "%d rows with a value have" % unnamed.sum(), mcol, _typed(mets[0]), mets[0]))
                 value = mets[0]
             else:
                 value = vcol
@@ -833,6 +899,7 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
         if vres is None:
             raise StatsError(f"[error] value column {value!r} not found. Columns: {sorted(cols)}")
         vcol = value = vres
+    _refuse_pooled(df, vcol, gcol, scol, rcol, mcol if long_mode else None, metric)
 
     rows_in = int(len(df))
     out = pd.DataFrame({"group": _labels(df[gcol]).values})
@@ -4441,8 +4508,12 @@ def _read_input(args):
     return df, info["note"]
 
 
-def _check_named_replicate(raw, args):
-    """The command line's --replicate must exist even when it is the default name (L12 stats-2)."""
+def _check_named_columns(raw, args):
+    """The command line's --replicate and --metric must exist even when typed as the default name (L12 stats-2)."""
+    if args.get("_metric_named"):
+        cols = [str(c).strip() for c in raw.columns]
+        if _resolve_col(cols, args["metric"]) is None:
+            raise _metric_error(raw.set_axis(cols, axis=1), cols, args["metric"])
     if args.get("_replicate_named") and not _no_plates_asked(args.get("replicate")):
         cols = [str(c).strip() for c in raw.columns]
         if _resolve_col(cols, args["replicate"]) is None:
@@ -4551,7 +4622,7 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     computed, draw and save_figure: as in run()."""
     args = {**DEFAULTS, **args}
     raw, parse_note = _read_input(args)
-    _check_named_replicate(raw, args)
+    _check_named_columns(raw, args)
     _use_recorded_metric(raw, args)
     df, metric = normalize_grouped(raw, args["group"], args["subgroup"], args["value"],
                                    args["replicate"], args["metric"])
@@ -4656,7 +4727,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     if args.get("subgroup"):
         return run_grouped(args, computed=computed, draw=draw, save_figure=save_figure)
     raw, parse_note = _read_input(args)
-    _check_named_replicate(raw, args)
+    _check_named_columns(raw, args)
     _use_recorded_metric(raw, args)
     df, metric = normalize(raw, args["group"], args["value"], args["replicate"], args["metric"])
     notes = data_notes(df) + _unused_plate_note(df, args) + list(args.get("_config_notes") or [])
@@ -4844,7 +4915,9 @@ def build_args():
                                     "folder comes from --out, never from the config file)")
     p.add_argument("--make-example", action="store_true", help="write example + template CSVs and exit")
     p.add_argument("--group"); p.add_argument("--value"); p.add_argument("--replicate")
-    p.add_argument("--metric"); p.add_argument("--out", help="output folder (default: %s)" % DEFAULT_OUT)
+    p.add_argument("--metric", help="LONG files: the COLUMN that says what each row measures (default: metric); "
+                                    "--value picks one of its measurements")
+    p.add_argument("--out", help="output folder (default: %s)" % DEFAULT_OUT)
     p.add_argument("--subgroup", help="second factor (e.g. host) — switches to grouped "
                                       "control-comparison mode (paired violins within each group)")
     p.add_argument("--control", help="grouped mode: the control level of --subgroup that the others "
@@ -4995,7 +5068,7 @@ def main(argv=None):
         args["palette"] = clean_palette(args["palette"])          # CT-R1 web F13: ';', no '#'
     args["out"] = ns.out or DEFAULT_OUT
     args["data"] = ns.data
-    args["_replicate_named"] = ns.replicate is not None
+    args["_replicate_named"], args["_metric_named"] = ns.replicate is not None, ns.metric is not None
     args["_stamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")
     run(args)
 

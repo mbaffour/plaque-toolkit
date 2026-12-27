@@ -615,6 +615,30 @@ check_plaque_table <- function(df, name = "the file") {
   invisible(TRUE)
 }
 
+# As _refuse_pooled() in plaque_stats.py: the rows to plot may hold ONE measurement only. A column says what
+# the rows measure when it is called metric, when it holds a measurement of this toolkit, or, beside a
+# `value` column, when it has one of the usual other names.
+refuse_pooled <- function(df, vcol, group, replicate, mcol = NULL) {
+  filled <- nzchar(trimws(as.character(df[[vcol]]))) & !is.na(df[[vcol]])
+  for (nm in setdiff(names(df), c(vcol, group, mcol))) {
+    x <- df[[nm]]; if (is.numeric(x)) next
+    mets <- unique(trimws(as.character(x[filled]))); mets <- mets[!is.na(mets) & nzchar(mets)]
+    low <- tolower(trimws(nm))
+    if (length(mets) < 2) next
+    if (low != "metric" && !anyNA(suppressWarnings(as.numeric(mets)))) next
+    sure <- low == "metric" || any(tolower(mets) %in% names(COLUMN_NAMES))
+    likely <- low %in% c("metrics", "measure", "measurement", "variable", "parameter", "quantity") &&
+      tolower(vcol) == "value" && !identical(nm, replicate)
+    if (!sure && !likely) next
+    rename <- c(if (tolower(vcol) != "value") sprintf("'%s' to 'value'", vcol), if (low != "metric") sprintf("'%s' to 'metric'", nm))
+    stop_data("Column '", nm, "' holds ", length(mets), " metrics (", paste(utils::head(mets, 8), collapse = ", "),
+              if (length(mets) > 8) ", ...", ") and '", vcol, "' has the numbers of all of them; pooling them would mix units. ",
+              if (length(rename)) paste0("Rename the column ", paste(rename, collapse = " and "), " in the file, load it again and choose the metric.")
+              else "Choose another replicate column.",
+              " (If '", nm, "' is not what the rows measure, rename it.)")
+  }
+}
+
 # tidy frame (group factor, replicate, value) from a raw table; attr "info" says what was left
 # out and why, so the app can tell the user instead of dropping rows silently
 tidy_plaque_data <- function(df, group, replicate = NULL, value = NULL, metric = NULL, order = "") {
@@ -623,6 +647,8 @@ tidy_plaque_data <- function(df, group, replicate = NULL, value = NULL, metric =
   d$replicate <- if (!is.null(replicate) && !identical(replicate, "(none)") && replicate %in% names(df))
     as.character(df[[replicate]]) else NA_character_
   vcol <- if (!is.null(lc)) lc$value else value
+  refuse_pooled(if (is.null(lc)) df else df[as.character(df[[lc$metric]]) %in% metric, , drop = FALSE],
+                vcol, group, replicate, lc$metric)
   if (!is.null(attr(df[[vcol]], "ambiguous"))) stop_data(attr(df[[vcol]], "ambiguous"))
   raw_val <- trimws(as.character(df[[vcol]])); raw_val[is.na(raw_val)] <- ""
   # a numeric column is used as it is (no round trip through text); a text column is parsed
