@@ -29,7 +29,18 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog  # noqa: E402
 from app import study_tab as ST            # noqa: E402
 
 WIDE = os.path.join(STATS, "example_data_wide.csv")
-ps = ST._engine()
+
+
+class _Engine:
+    """The tab's engine, looked up when a test runs. Importing it here, while pytest still collects, would
+    settle under which name (package or file) the other test files get theirs."""
+    def __getattr__(self, name):
+        if name.startswith("_"):               # pytest looks for its fixture marks on every name of this file
+            raise AttributeError(name)
+        return getattr(ST._engine(), name)
+
+
+ps = _Engine()
 
 
 def _by_path(name, *path):
@@ -165,6 +176,16 @@ def test_1_add_csv_and_import_read_alike(name, button, tab, pick, tmp_path):
             assert _values(tab, key) == cli
             assert ("thousands" in said) == ("thousands" in tab.err.text())
             assert ("because column 'd' has decimal commas" in said) == ("because column 'd'" in tab.err.text())
+
+
+def test_1_this_file_leaves_the_engine_of_the_other_test_files_alone(tmp_path):
+    """Collected first, it must not decide what `import plaque_stats` gives the files after it."""
+    other = _write(tmp_path / "test_other.py", "import sys\nsys.path.insert(0, %r)\nimport plaque_stats as ps\n\n\n"
+                   "def test_it():\n    assert ps.fmt_p(0.5)\n" % STATS)
+    r = subprocess.run([sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-o", "addopts=", "-q",
+                        os.path.abspath(__file__), other, "-k", "test_it"], capture_output=True, text=True, timeout=300,
+                       cwd=ROOT)
+    assert "1 passed" in r.stdout, r.stdout[-2000:]
 
 
 def test_1_a_column_chosen_by_hand_is_offered_and_refused_by_its_name(tab, pick, tmp_path):
