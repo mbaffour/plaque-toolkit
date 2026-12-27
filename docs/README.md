@@ -45,6 +45,7 @@ index (and [`STRUCTURE.md`](STRUCTURE.md), the repo map) to navigate.
 | [HOW_IT_WAS_BUILT.md](HOW_IT_WAS_BUILT.md) | The build-and-design narrative: origin, architecture, the four engines, honesty. |
 | [STRUCTURE.md](STRUCTURE.md) | The repo map — every top-level item and whether it's safe to move. |
 | [DEVELOPER.md](DEVELOPER.md) | Two-env vs unified-env design, the ML classifier, rebuilding the installers, acceptance gates. |
+| [WINDOWS_CHECKLIST.md](WINDOWS_CHECKLIST.md) | What to run on a Windows PC before a release: the launchers and build files changed in December 2026 have not been run on Windows. |
 | [PLAQUE_SIZE_TOOL.md](PLAQUE_SIZE_TOOL.md) | Focused reference for the core `plaque_size_tool.py` size CLI. |
 | [CREDITS_AND_LINEAGE.md](CREDITS_AND_LINEAGE.md) | Lineage and credit to upstream projects (PST, PlaqSeg/OnePetri, datasets). |
 | [UPSTREAM_EXACT.md](UPSTREAM_EXACT.md) | Exactly how **Published** differs from the original upstream *program*, the measured divergence, and the opt-in `--upstream-exact` flag. |

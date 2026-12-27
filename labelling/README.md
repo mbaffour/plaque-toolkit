@@ -12,6 +12,8 @@ training_data\
   labels\<id>.csv      the same records, flat
   images\<id>.<ext>    a copy of the source plate image
 ```
+The image is an exact copy of your photo, including anything the camera or phone wrote into it
+(the place it was taken, the owner's name, the date). Remove those tags before you share the store.
 Location: `<repo>\training_data\` when run from source, else `~\Plaque Toolkit Training Data`.
 Override with the **`PLAQUE_TRAINING_DIR`** environment variable (e.g. point it at a shared drive).
 

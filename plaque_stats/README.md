@@ -67,6 +67,13 @@ T4,plate1,turbidity,0.12
 > **`replicate`** column (the plate/photo), then stack the per‑plate files into one CSV. Rename to
 > lower‑case (`diameter_mm`) or just pass `--value DIAMETER_MM`.
 
+**Write numbers without thousands separators.** `1,210` can mean 1210 or 1.21, and a wrong guess is
+a factor of 1000. Commas are read as thousands separators only where the column itself proves it
+(`1,234,567`, `1,210.5`, or a `950.5` in the same column), and as decimal commas where the column or
+another number column of the file proves that (`1,5`, `12,25`). A column that could mean either is
+refused with a message that names the cells; nothing is guessed. A file that is not UTF‑8 is read as
+Windows‑1252, with a note.
+
 A ready‑to‑copy **`TEMPLATE.csv`** and two worked **`example_data_*.csv`** files are in this folder
 (regenerate them any time with `python plaque_stats.py --make-example`).
 
@@ -101,9 +108,12 @@ you can select and change any colour, label, number or font. (Add `tiff` for a 3
 - **Statistics** — an omnibus test + pairwise post‑hoc (see §4), with effect sizes.
 - **`report_<metric>.md`** — a plain‑language summary **and a paste‑ready Methods/Results sentence**.
 - **`run_config_<metric>.json`** — every setting + package versions, for reproducibility.
+  `plaque_stats.py <the same data file> --config run_config_<metric>.json` repeats the run; the
+  output folder comes from `--out` (default `plaque_stats_out`), never from the config file.
 
 *(All output files are suffixed by the metric — e.g. `report_diameter_mm.md`,
-`violin_diameter_mm.png` — so analysing several metrics into one folder never overwrites. Reading
+`violin_diameter_mm.png` — so analysing several metrics into one folder never overwrites; two
+metric names that differ only in punctuation, such as `sig+` and `sig-`, get `_2` on the second. Reading
 `.xlsx` needs `openpyxl`; `.csv` needs nothing extra.)*
 - Figures export as **PNG (300 dpi), SVG and PDF** — SVG/PDF keep text **editable** in
   Illustrator / Inkscape.
@@ -126,12 +136,13 @@ python plaque_stats.py example_data_wide.csv \
     --out results --title "Plaque diameter by phage"
 ```
 
-Common options (everything is also settable from a JSON `--config`):
+Common options (everything except `--out` is also settable from a JSON `--config`):
 
 | flag | meaning |
 |---|---|
 | `--value diameter_mm` | which measurement to analyse (WIDE) / which `metric` (LONG) |
-| `--replicate replicate` | the plate column (omit if you truly have no replicates) |
+| `--replicate replicate` | the plate column (omit if you truly have no replicates). A name that is not a column of the file is an error; it used to be ignored, and single plaques were tested |
+| `--metric metric` | LONG files only: the COLUMN that says what each row measures. To pick one measurement use `--value`; a `--metric` that names no column is an error |
 | `--unit auto\|replicate\|plaque` | statistical unit (default `auto` → per‑plate when replicates exist) |
 | `--parametric auto\|parametric\|nonparametric` | force a test family (default `auto`: parametric on plate means; rank tests only with ≥ 8 per group and rejected normality — see §4) |
 | `--subgroup col --control LEVEL` | second factor (e.g. host): each non‑control level is tested against `LEVEL` **within every group**; the p‑values are **Holm‑adjusted within each group** and the raw p is kept in the CSV as `p_raw` |
@@ -203,14 +214,15 @@ Use whichever you prefer — **CLI** (batch/scriptable), **R‑Shiny** (`app.R`)
 ### A self‑contained analysis workspace (double‑click launchers)
 
 This folder is also a **stand‑alone analysis workspace** — drop data in, get figures out, no command
-line needed. Double‑click a launcher (each finds the `plaqueapp` conda Python automatically):
+line needed. Double‑click a launcher (each looks for a Python that has the packages it needs, and
+says what to install if there is none):
 
 | launcher | what it does |
 |---|---|
 | **`Run Analysis App.bat`** | opens the browser app at `http://127.0.0.1:8000` (recommended) |
 | **`Make Example + Template Data.bat`** | writes `TEMPLATE.csv` + the worked examples so you can see the format |
 | **`Run CLI (example).bat`** | runs a full analysis on the example data into `results\` and opens it |
-| **`Run R App.bat`** | launches the R‑Shiny version (needs R + its packages) |
+| **`Run R App.bat`** | launches the R‑Shiny version (needs R + its packages; uses the newest R, or the one `PLAQUE_RSCRIPT` names) |
 
 Put your file in **`data\`**, run the app, and your figures/tables land in **`results\`**.
 `START_HERE.txt` is the 3‑step quick‑start. Read `data\README.txt` for the format.
@@ -279,8 +291,9 @@ ANOVA + Tukey HSD or Welch's ANOVA + Games-Howell, never a rank test. In the par
 (`--equal-var no` forces that choice, `--equal-var yes` forces ANOVA + Tukey; Levene cannot detect
 unequal spread at 3 plates per sample, so choose it yourself when you expect it).
 `--parametric parametric|nonparametric` overrides all of this; the report always states which test ran.
-For `--subgroup`/`--control` comparisons the two‑sample test above is used within each group and the
-p‑values are Holm‑adjusted within that group (raw p kept as `p_raw`). Significance stars:
+For `--subgroup`/`--control` comparisons `auto` always uses Welch's *t*‑test on the plate means:
+normality is not checked there, whatever the number of plates (`--parametric nonparametric` gives
+Mann–Whitney). The p‑values are Holm‑adjusted within that group (raw p kept as `p_raw`). Significance stars:
 `*** p<0.001, ** p<0.01, * p<0.05, ns`.
 
 > The Python and R tools use the same logic and are cross‑checked to give the **same p‑values** on the

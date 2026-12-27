@@ -160,6 +160,8 @@ The root `.bat` launchers (`Measure Plaques.bat`, etc.) no longer hard-code an i
 `%PLAQUE_PY%` → a `plaque` conda env under the usual install roots → `conda run -n plaque python`
 → `py -3` → `python` on PATH, and leaves the result in `%PYCMD%` (already quoted where it is a
 path). A launcher now fails with an actionable message instead of an `ImportError` from the
-Microsoft Store stub. The `plaque_stats` and `labelling` launchers use the same chain inline
-(they are meant to be copyable on their own). The portable, cross-platform entry points remain
+Microsoft Store stub. The `plaque_stats` and `labelling` launchers use `plaque_stats/find_stats_python.bat`, which
+also tests that the Python it found has the packages they need (and says what to install when
+none has). None of the Windows launchers changed in December 2026 has been run on Windows yet:
+see `docs/WINDOWS_CHECKLIST.md`. The portable, cross-platform entry points remain
 the `Plaque Toolkit.*` launchers and the app itself.

@@ -44,6 +44,8 @@ Run R App.bat
     The same analysis, R version of the app (needs R + a few R
     packages). If R isn't installed it just prints a friendly hint
     -- the Python app above needs no R at all.
+    It uses the newest R installed. To choose another, set
+    PLAQUE_RSCRIPT to its Rscript.exe.
 
 ----------------------------------------------------------------
 THE OTHER TOOLS IN THIS FOLDER
@@ -79,11 +81,12 @@ auto-detected. Full details: data\README.txt and README.md.
 ----------------------------------------------------------------
 WHERE PYTHON LIVES
 ----------------------------------------------------------------
-The launchers use the Python inside the conda environment named
-'plaqueapp'. They find it automatically (with a conda / PATH
-fallback) -- you do NOT need to activate anything by hand, just
-double-click. If a launcher can't find Python, it tells you how to
-fix it (in short: the 'plaqueapp' env needs 'shiny' and 'openpyxl').
+The launchers look for a Python that has the packages they need:
+the conda environments 'plaqueapp' and 'plaque', then py -3, then
+python on the PATH. You do NOT need to activate anything by hand,
+just double-click. If none has the packages, the window says which
+commands to run. To choose one yourself, set PLAQUE_PY to its
+python.exe.
 
 Questions about options and statistics: see README.md.
 Happy plaque-measuring!

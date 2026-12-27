@@ -63,7 +63,7 @@ the full categorized index. Grouped by purpose:
 
 | Item | Purpose |
 |---|---|
-| `plaque_stats/` | A **self-contained stats & violin workspace**, independent of the app: the shared engine `plaque_stats.py` with three front-ends — CLI, R-Shiny (`app.R`), and Python-Shiny (`app_py.py`) — plus `.bat` launchers, a `data/` drop-zone + `results/` folder, `pyproject.toml` (pip-installable → `plaque-stats` / `plaque-stats-app`), and `build_exe/` (PyInstaller spec → a no-Python `.exe`). See [`../plaque_stats/README.md`](../plaque_stats/README.md). A synced copy for daily use lives in `…/Downloads/Plaque Stats Analysis/` (refresh with `plaque_stats/sync_to_downloads.ps1`). |
+| `plaque_stats/` | A **self-contained stats & violin workspace**, independent of the app: the shared engine `plaque_stats.py` with three front-ends — CLI, R-Shiny (`app.R`), and Python-Shiny (`app_py.py`) — plus `.bat` launchers (they find their Python through `find_stats_python.bat`), a `data/` drop-zone + `results/` folder, `pyproject.toml` (pip-installable → `plaque-stats` / `plaque-stats-app`), and `build_exe/` (PyInstaller spec → a no-Python `.exe`). See [`../plaque_stats/README.md`](../plaque_stats/README.md). A synced copy for daily use lives in `…/Downloads/Plaque Stats Analysis/` (refresh with `plaque_stats/sync_to_downloads.ps1`). |
 
 ---
 

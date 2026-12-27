@@ -17,7 +17,9 @@ and fixed one file-lane at a time, each fix with a regression test that fails on
 `plaque_size_tool.py` default and `--published` CSVs and the turbidity `plaques_all.csv` /
 `per_phage.csv` stay byte-identical to the frozen v1.1.0 baseline. This entry grows as lanes
 are merged. **Not done yet:** the turbidity tool's lane (QC of over-exposed blank / flat frames,
-dark-frame warning, orientation tags, exit codes) has not run; those findings are still open.
+dark-frame warning, orientation tags, exit codes) has not run; those findings are still open,
+and the whole-tool review of 27 December added five more for the same tool (see "After the
+whole-tool review" below).
 
 **How this entry was checked.** After the first fixes were merged, seven independent read-only
 verifiers (security, command lines, web and agreement, desktop, analysis and statistics,
@@ -31,10 +33,40 @@ recomputed with SciPy / statsmodels (analysis verifier) and the agreement statis
 in R (web verifier) agree with the toolkit. Timings and file counts quoted below are the
 fixing lanes' own before / after measurements on one Mac.
 
+**The whole-tool review of 27 December 2026 covered four of its sixteen areas.** The statistics
+engine, security and privacy, packaging / installers / licences / CI, and speed and memory were
+each read by a reviewer and then checked by an independent verifier. The other twelve areas were
+**not reviewed**: the size engine and its command lines, turbidity and titer, every figure and
+the legend-key rule, the desktop app's Measure tab, its Analyze / Batch / Fiji-agreement tabs,
+the web apps, the R app, the Precise engine and labelling, the documentation, the test suite,
+the validation evidence, and consistency across the tools. Their reviewers were stopped by the
+reviewing model's safeguards before they started and were not rerun, and the review's own
+completeness check was stopped the same way. Nothing in this entry should be read as a review
+of those areas. What the four areas found is under "After the whole-tool review" below; each
+fix there was tested by a second, independent verifier, the faults those verifiers found in the
+fixes were repaired, and the repairs were verified again. Not covered by anyone: Windows, the
+packaged app with the Precise engine, a real Precise run, and the published v1.1.0 installer.
+
 ### Numbers that change
 
-No measured value changes (no diameter, area, count, turbidity, titer, test result or table).
-One drawn value does: the R app's bar and whisker under "per plaque" (next section).
+No measured value changes (no diameter, area, count, turbidity or titer), and no test result
+or table changes for a file that was read correctly and a command that was typed correctly.
+One drawn value changes: the R app's bar and whisker under "per plaque" (next section).
+**Three ways in which the statistics could give a wrong result without saying so are closed
+(found by the whole-tool review; details under "After the whole-tool review"). Check older
+analyses against them:**
+
+* **Numbers with a thousands separator.** A cell such as `"1,210"` was read as 1.21 with only
+  a console note (new in this branch; v1.1.0 dropped such rows). Such a column is now read as
+  1210 where the column proves it and refused where it does not.
+* **A mistyped `--replicate`** (statistics command line; also in v1.1.0) was ignored, and single
+  plaques were tested as if they were independent. On a test file with no real difference
+  this gave p < 0.001 where the plates gave p = 0.472. It is an error now.
+* **A `--metric` that names no column** (statistics command line, long-format files; also in
+  v1.1.0) was ignored, and every measurement of the file was pooled into one test (a small
+  test file, diameters and areas mixed: p = 0.217 where the diameters alone give p = 0.770).
+  It is an error now. `--metric` names the column that says what each row measures; `--value`
+  picks the measurement.
 
 ### Results, texts and files that change (read this before re-running old work)
 
@@ -535,9 +567,19 @@ byte-identical to the frozen v1.1.0 baseline (`releases/v1.1.0/run_baseline.sh`)
     the ±5 % rule for split pieces was fitted on its own sweep (`validation/split_sweep/`) and
     fails outside it (neighbours at 90°, unequal neighbours: 6–16 % short); a 1 % change of
     exposure can move a plaque between the standard, split, small and `CORE?` classes (19
-    changes of "is it sized" over 12 runs on 6 bundled plates); a quarter to a third of the
-    plaques on haloed plates are left out of the size summary, not at random; the halo
-    thresholds were set on the bundled plates only. A simpler rule (size only standard-pass
+    changes of "is it sized" over 12 runs on 6 bundled plates); 30–50 % of the plaques on the
+    bundled haloed plates are left out of the size summary (Plate_6 30 %, Plate_2 50 %,
+    `sample.tif` 49 %; 0–21 % on the other 15 bundled plates; this sentence said "a quarter to a
+    third" until the benchmark was finished on all six of its plates on 27 December 2026, and
+    whether they are left out at random was not tested); the halo
+    thresholds were set on the bundled plates only. The same benchmark run, for every mode: a
+    ±1 % change of exposure moved a plate's median of the sized plaques by at most 6.0 % in Auto,
+    8.3 % in Standard and 14.1 % in Small; over all 13 perturbations of the benchmark the shift
+    was, for Auto, Standard and Small in that order, 1.1 %, 0.3 % and 2.0 % at the median and
+    5.0 %, 6.0 % and 32.7 % at the 90th percentile.
+    It also showed single plaques from the standard and small passes outlined 24 % and 60 % too
+    small in the benchmark's split scenes, most of them flagged OK: these are not split pieces,
+    and this has not been looked into yet. A simpler rule (size only standard-pass
     outlines) was scored on a frozen benchmark (`validation/detection_benchmark/`) and did not
     beat the current rule, so the rule is unchanged. Whether the halo or the dark centre is the
     right edge for a given phage is the experimenter's call.
