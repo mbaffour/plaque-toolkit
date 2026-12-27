@@ -50,6 +50,7 @@ class FijiCompareDialog(QDialog):
         self.pick = QPushButton("Choose Fiji Results CSV…")
         self.pick.clicked.connect(self._choose)
         self.file_lbl = QLabel("No file chosen"); self.file_lbl.setObjectName("ModeHelp")
+        self.file_lbl.setTextFormat(Qt.PlainText)       # a file name (L12 security-7)
         row2.addWidget(self.pick); row2.addWidget(self.file_lbl, 1)
         lay.addLayout(row2)
 

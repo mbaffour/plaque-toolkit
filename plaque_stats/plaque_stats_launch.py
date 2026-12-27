@@ -19,7 +19,9 @@ Environment overrides (used by automated verification / power users; CLI flags w
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -58,7 +60,7 @@ def _ensure_example_data() -> str:
 
     Prefers the module's own dir (source / editable / frozen bundle already ship
     it). Otherwise regenerates it with plaque_stats.make_example() into the module
-    dir if writable, else a stable temp dir, advertised via EXAMPLE_DIR_ENV.
+    dir if writable, else a temp dir of this run, advertised via EXAMPLE_DIR_ENV.
     """
     import plaque_stats as ps
 
@@ -75,10 +77,11 @@ def _ensure_example_data() -> str:
         except Exception:  # noqa: BLE001
             pass
 
-    tmp = os.path.join(tempfile.gettempdir(), "plaque_stats_example")
-    os.makedirs(tmp, exist_ok=True)
-    if not os.path.exists(os.path.join(tmp, "example_data_wide.csv")):
-        ps.make_example(tmp)
+    # L12 security-8: a new private folder, removed at exit. The fixed <temp>/plaque_stats_example
+    # could be made beforehand by another account, with a link or its own "example" in it.
+    tmp = tempfile.mkdtemp(prefix="plaque_stats_example_")
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    ps.make_example(tmp)
     os.environ[EXAMPLE_DIR_ENV] = tmp
     return tmp
 

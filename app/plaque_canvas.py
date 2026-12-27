@@ -763,6 +763,7 @@ class PlaqueCanvas(QWidget):
         # CT-R1 F11: every tool reports here, so it sits ABOVE the image (it used to be the
         # last widget, below the fold). Fixed height: a longer message must not resize the view.
         self.hint = QLabel(); self.hint.setObjectName("ModeHelp"); self.hint.setWordWrap(True)
+        self.hint.setTextFormat(Qt.PlainText)           # it names files (L12 security-7)
         self.hint.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.hint.setFixedHeight(self.hint.fontMetrics().lineSpacing() * 2 + 4)
         self.hint.setToolTip(_HELP)
@@ -2079,6 +2080,12 @@ class PlaqueCanvas(QWidget):
         """One click: write the CSV table + annotated figure + its legend key to the out
         folder and open it."""
         name = self._stem()
+        # L12 security-1: Batch's check, before the first file is written (OutputFolderError)
+        from app import batch_measure
+        for f in ("data_%s.csv", "figure_%s.png", "figure_%s_legend_key.png",
+                  "figure_%s_legend_text.txt"):
+            batch_measure._refuse_link(os.path.join(self.out_dir, f % name), self.out_dir)
+        batch_measure._refuse_link(os.path.join(self.out_dir, "run_metadata.json"), self.out_dir)
         os.makedirs(self.out_dir, exist_ok=True)
         csv_path = os.path.join(self.out_dir, f"data_{name}.csv")
         df = self.table()

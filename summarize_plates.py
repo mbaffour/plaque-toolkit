@@ -195,11 +195,24 @@ def unfinished_runs(out_dir, csvs):
     return [f for f in sorted(folders) if _run_status(f) is False]
 
 
+def refuse_link(path):
+    """L12 security-1: raise OSError when `path`, which is about to be written, is a symbolic link:
+    writing through it overwrites the file it points at. The rule and the words of
+    plaque_size_tool.check_out_links, which only knows that tool's own file names; Batch's check is
+    in the ``app`` package, which this script is installed without."""
+    if os.path.islink(path):
+        raise OSError("%s is a symbolic link, so writing there would change the file it points to; "
+                      "remove the link or choose another folder with -o." % path)
+
+
 def summarize(out_dir, images_dir=None, recursive=False, status=None, strict=False):
     """Write summary.csv; returns its path, or None when there is nothing to summarise.
     ``status`` (a dict) receives "no_csv": the input images that produced no CSV.
     ``strict``: write nothing (and set status["strict"]) when a Batch run did not finish or
-    plates in different folders share a name (L12 V-cli-7)."""
+    plates in different folders share a name (L12 V-cli-7).
+    Raises OSError, with nothing written, when summary.csv is a symbolic link."""
+    out = os.path.join(out_dir, "summary.csv")
+    refuse_link(out)
     rows = []
     seen = set()
     found = _find_csvs(out_dir, recursive)
@@ -249,7 +262,6 @@ def summarize(out_dir, images_dir=None, recursive=False, status=None, strict=Fal
         df = df[cols]
     df = df.iloc[sorted(range(len(df)), key=lambda i: _natural_key(df["PLATE"].iloc[i]))]
     df = df.reset_index(drop=True)
-    out = os.path.join(out_dir, "summary.csv")
     df["PLATE"] = df["PLATE"].map(_safe_cell)
     df.to_csv(out, index=False)
     print(df.to_string(index=False))
@@ -286,8 +298,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(
         description="Summarise per-plate plaque CSVs into one table",
         epilog="Exit code: 0 summary.csv written (an unfinished Batch run or plates sharing a "
-               "name are reported in a NOTE); 1 nothing to summarise, a missing folder, or "
-               "input images without a CSV; 2 wrong options; 3 --strict refused to write.")
+               "name are reported in a NOTE); 1 nothing to summarise, a missing folder, "
+               "summary.csv being a link, or input images without a CSV; 2 wrong options; 3 --strict refused to write.")
     ap.add_argument("-o", "--out", default="out",
                     help="folder holding data-green-*.csv (default: out)")
     ap.add_argument("-i", "--images", default=None,
@@ -303,6 +315,10 @@ if __name__ == "__main__":
     for flag, folder in (("-o", a.out), ("-i", a.images)):
         if folder is not None and not os.path.isdir(folder):
             sys.exit("ERROR: %s folder not found: %s" % (flag, folder))
+    try:
+        refuse_link(os.path.join(a.out, "summary.csv"))
+    except OSError as e:
+        sys.exit("ERROR: %s" % e)
     status = {}
     if summarize(a.out, a.images, a.recursive, status, a.strict) is None:
         sys.exit(3 if status.get("strict") else 1)

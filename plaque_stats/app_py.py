@@ -49,7 +49,7 @@ def _example_wide_path():
       2. a dir advertised by the launcher via PLAQUE_STATS_EXAMPLE_DIR,
       3. the install prefix's share/plaque_stats (data-files from the wheel),
       4. as a last resort, generate it fresh with ps.make_example() into a
-         temp dir and read from there.
+         private temp dir and read from there.
     """
     candidates = [HERE]
     env_dir = os.environ.get("PLAQUE_STATS_EXAMPLE_DIR")
@@ -62,13 +62,13 @@ def _example_wide_path():
         p = os.path.join(d, "example_data_wide.csv")
         if os.path.exists(p):
             return p
-    # Fallback: generate on the fly into a stable temp dir.
-    tmp = os.path.join(tempfile.gettempdir(), "plaque_stats_example")
-    os.makedirs(tmp, exist_ok=True)
-    p = os.path.join(tmp, "example_data_wide.csv")
-    if not os.path.exists(p):
-        ps.make_example(tmp)
-    return p
+    # Fallback: generate it, once per run, in a new private folder that is removed at exit (L12
+    # security-8: a fixed shared folder could hold somebody else's link or "example").
+    tmp = tempfile.mkdtemp(prefix="plaque_stats_example_")
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
+    ps.make_example(tmp)
+    os.environ["PLAQUE_STATS_EXAMPLE_DIR"] = tmp        # the next click finds it (candidate 2)
+    return os.path.join(tmp, "example_data_wide.csv")
 
 
 FORMAT_HELP = """

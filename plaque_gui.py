@@ -82,7 +82,11 @@ def run_detection(image_path, plate_size, small, sensitive=False, scale=None, in
 
     ``info``: an optional dict this call fills with how the result was made (scale, where the
     dish came from or why there is none, n_outside_dish, dish_warnings); the 8-tuple return
-    stays as it was for every existing caller."""
+    stays as it was for every existing caller.
+
+    L12 security-10: raises ValueError for a picture whose header declares more than the size
+    tool's limit (1000 megapixels), before anything is decoded, and prints its warning from 100."""
+    pst.check_image_size(image_path)
     if scale is not None:
         if pst.use_published:
             small = resolve_scale(scale, small, published=True) == "small"
@@ -1362,6 +1366,20 @@ def write_run_metadata(out_dir, tool, image_path, csv_path, n_rows, plaques, pxl
     return provenance.write_metadata(out_dir, tool, label, settings, [rec])
 
 
+class LinkedOutputError(OSError):
+    """A file this save would write is a symbolic link; str() is the message for the user."""
+
+
+def refuse_linked_outputs(image_path, out_dir):
+    """L12 security-1: save_results writes the size tool's file names, so the size tool's own check
+    decides (plaque_size_tool.check_out_links); its sys.exit becomes an exception here, because an
+    open window must not be closed by it."""
+    try:
+        pst.check_out_links(out_dir, [image_path])
+    except SystemExit as exc:
+        raise LinkedOutputError(str(exc).replace("ERROR: ", "", 1).replace(" with -o.", ".")) from None
+
+
 def save_results(plaques, orig_bgr, image_path, out_dir, pxl_per_mm, lawn_gray=None, plate=None,
                  scalebar_mm=None, scalebar_anchor=None, scalebar_color=(255, 255, 255),
                  published=None, write_provenance=True, engine_label=None, *,
@@ -1387,7 +1405,11 @@ def save_results(plaques, orig_bgr, image_path, out_dir, pxl_per_mm, lawn_gray=N
 
     CT-R3 F1: with no mm scale (``pxl_per_mm`` None) AREA_MM2 and DIAMETER_MM are left EMPTY
     (they were 0.0) for every caller -- the app's Save results, Batch, this module's editor and
-    measure_samples.py. plaque_size_tool.py's own files do not come from here."""
+    measure_samples.py. plaque_size_tool.py's own files do not come from here.
+
+    L12 security-1: raises LinkedOutputError, with nothing written, when one of the files is a
+    symbolic link."""
+    refuse_linked_outputs(image_path, out_dir)
     os.makedirs(out_dir, exist_ok=True)
     gray = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2GRAY)
 
@@ -1774,10 +1796,15 @@ class PlaqueEditor:
         self._title("undid last change")
 
     def _save(self):
-        csv_path, img_path, n = save_results(
-            self.plaques, self.orig_bgr, self.image_path, self.out_dir,
-            self.pxl_per_mm, self.lawn_gray,
-            write_key=True, key=self.key_on_figure)          # L12 keys5: a save ships its key
+        try:
+            csv_path, img_path, n = save_results(
+                self.plaques, self.orig_bgr, self.image_path, self.out_dir,
+                self.pxl_per_mm, self.lawn_gray,
+                write_key=True, key=self.key_on_figure)      # L12 keys5: a save ships its key
+        except LinkedOutputError as exc:     # the window stays: remove the link and save again
+            print("ERROR: %s" % exc)
+            self._title("NOT SAVED: a file in the output folder is a link (see the console window)")
+            return
         print(f"Saved {n} plaques -> {csv_path}")
         print(f"Annotated image  -> {img_path}")
         report_key_files(img_path, n)
@@ -1840,6 +1867,7 @@ def main():
         if not image:
             print("No image selected.")
             return
+    pst.check_out_links(out_dir, [image])       # L12 security-1: before any editing is done
 
     display_rgb, orig, proc, plaques, ppm, candidates, lawn_gray, plate = run_detection(
         image, plate_size, small, sensitive)
