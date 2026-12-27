@@ -3725,11 +3725,11 @@ def fmt_p(p):
         return "< 0.001"
     if p > 0.999:
         return "> 0.999"
-    for nd in (3, 4, 5, 6):
-        r = round(p, nd)
-        if all((p < t) == (r < t) for t in (0.05, 0.01, 0.001)):
-            return "%.*f" % (nd, p)
-    return "%.6f" % p
+    for nd in range(3, 21):                        # L12 stats-19: it stopped at 6 ("0.050000" beside "*")
+        text = "%.*f" % (nd, p)
+        if all((p < t) == (float(text) < t) for t in (0.05, 0.01, 0.001)):
+            break
+    return text
 
 
 def p_text(p):

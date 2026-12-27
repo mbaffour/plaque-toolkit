@@ -533,3 +533,14 @@ def test_stats17_two_metrics_never_write_to_the_same_files(tmp_path, capsys):
     assert json.loads(_text(tmp_path / "o" / "run_config_sig__2.json"))["metric"] == "sig-"
     assert run("sig-")[0] == run("sig+")[0] == both                                       # a repeat replaces its own
     assert json.loads(_text(tmp_path / "o" / "run_config_sig_.json"))["metric"] == "sig+"
+
+
+# ------------------------------------------------------------------ stats-19: p just under a threshold
+def test_stats19_a_printed_p_is_always_on_the_side_of_its_stars():
+    assert ps.fmt_p(0.0499999) == "0.0499999" and ps.stars(0.0499999) == "*"
+    assert [ps.fmt_p(p) for p in (0.04996, 0.05, 0.034, 0.0095, 0.5)] == ["0.04996", "0.050", "0.034", "0.009", "0.500"]
+    for t in (0.05, 0.01, 0.001):
+        for p in [np.nextafter(t, 0), np.nextafter(t, 1), t] + [t * (1 + s * 10.0 ** -k) for k in range(1, 16) for s in (-1, 1)]:
+            text = ps.fmt_p(p)
+            shown = 0.0 if text.startswith("<") else float(text)
+            assert (shown < t) == (p < t), (p, text)
