@@ -35,7 +35,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import codecs
+import collections
 import copy
+import hashlib
 import inspect
 import io
 import itertools
@@ -45,6 +48,7 @@ import os
 import re
 import sys
 import textwrap
+import threading
 import zipfile
 from datetime import datetime
 
@@ -53,6 +57,8 @@ import pandas as pd
 
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.cbook
+import matplotlib.mlab
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import PathPatch
@@ -272,6 +278,14 @@ _NUM_RE = r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$"
 _DECIMAL_COMMA_RE = r"^[+-]?\d+,\d+$"
 _DELIM_NAMES = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
 
+# L12 stats-1 / stats-x1: "1,210" can be 1210 or 1.21. What a mark means is decided once per COLUMN,
+# from all its cells, by number_marks(); the same patterns and rules are in app.R (number_marks).
+_COMMA_GROUPS_RE = r"^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$"       # 1,210  1,234,567  1,210.5
+_POINT_GROUPS_RE = r"^[+-]?[1-9]\d{0,2}(\.\d{3})+(,\d+)?$"       # 1.210  1.234.567  1.210,5
+_COMMA_3_RE = r"^[+-]?[1-9]\d{0,2},\d{3}$"                       # one group only: could be either
+_POINT_3_RE = r"^[+-]?[1-9]\d{0,2}\.\d{3}$"
+_INTEGER_3_RE = r"^[+-]?\d{3,}$"                                 # 950: a whole number of 3+ digits
+
 
 def _cells(series):
     """A column's cells as trimmed text, with only really-empty cells missing (NaN)."""
@@ -299,14 +313,156 @@ def _labels(series):
     return _cells(series).astype(object)
 
 
-def _numbers(series):
-    """(float values, n cells that are text but not a number, decimal-commas-converted?)."""
+def _mark_facts(series):
+    """What the text cells of one column show about its marks: a dict of cell lists / booleans.
+    Real numbers (Excel, a DataFrame) have no typed mark, so they show nothing."""
+    if isinstance(series, pd.DataFrame) or pd.api.types.is_numeric_dtype(series) \
+            or pd.api.types.is_bool_dtype(series):
+        return None
+    txt = series[series.map(lambda v: isinstance(v, str))].astype(str).str.strip()
+    txt = txt[txt != ""].drop_duplicates()
+    filled = len(txt)
+    txt = txt[txt.str.contains(r"\d", regex=True)]
+    if not len(txt):
+        return None
+
+    def of(rx):
+        return txt.str.match(rx)
+    c3, p3, num, dec = of(_COMMA_3_RE), of(_POINT_3_RE), of(_NUM_RE), of(_DECIMAL_COMMA_RE)
+    cg, pg = of(_COMMA_GROUPS_RE) & ~c3, of(_POINT_GROUPS_RE) & ~p3
+    # a decimal comma that cannot be a thousands separator: 1,5  12,25  0,532  1.210,5
+    proof = txt[(dec & ~c3) | (pg & txt.str.contains(",", regex=False))]
+    return {"comma3": list(txt[c3]), "point3": list(txt[p3]),
+            "comma_groups": bool(cg.any()), "point_groups": bool(pg.any()),
+            "comma_decimal": bool((dec & ~c3).any()), "comma_proof": list(proof)[:1],
+            "point_decimal": list(txt[num & txt.str.contains(".", regex=False) & ~p3])[:1],
+            "integer3": bool(of(_INTEGER_3_RE).any()),
+            "numbers": 2 * int((num | dec | cg | pg).sum()) >= filled}
+
+
+def _file_marks(df, sep=None):
+    """What the columns of one table, still as text, show about its marks, for _column_marks();
+    read_table() keeps it in df.attrs["number_marks"]. A label (a plate called "1,2") and a column that
+    is mostly not numbers prove nothing about how the file writes numbers."""
+    ctx = {"sep": sep, "commas": {}, "points": [], "label_commas": {}, "label_points": []}
+    if df.columns.duplicated().any():
+        return ctx
+    for c in df.columns:
+        f = _mark_facts(df[c])
+        if not f:
+            continue
+        label = "" if f["numbers"] and str(c).strip().lower() not in LABEL_COLUMN_NAMES + ("rep",) else "label_"
+        if f["comma_proof"]:
+            ctx[label + "commas"][c] = f["comma_proof"][0]
+        if f["point_decimal"] or f["comma_groups"]:
+            ctx[label + "points"].append(c)
+    return ctx
+
+
+def number_marks(series, sep=None, settled_by=None, points=False):
+    """What the commas and points of one column mean (L12 stats-1, stats-x1): (kind, example cells).
+
+      ""                 as always: a point is a decimal point, a lone comma a decimal comma
+      "comma"            commas separate thousands (1,210 = 1210)
+      "point"            points separate thousands (1.210 = 1210)
+      "comma-decimal"    decimal commas (2,345 = 2.345), as another column shows; the examples are the
+                         cell, that column and its cell
+      "point-decimal"    read as decimals, but the column alone does not prove it: a note says so
+      "comma?" "point?"  thousands or decimals, and nothing tells which: refused when the column is
+                         analysed, never guessed (a wrong guess is a factor of 1000)
+
+    Only groups of exactly three digits can be thousands, so 1,5 / 12,25 / 0,532 / 1,8263 settle a
+    column as decimal, and 950.5 / 1,210.5 / 1,234,567 settle its commas as thousands. A whole number
+    without a mark (950) never leads to a reading. `sep` is the delimiter of the file: a semicolon file
+    writes decimal commas. The rest of the file (see _column_marks): `settled_by` = (column, cell) of
+    another column with decimal commas that cannot be thousands; `points`: another column has decimal
+    points that cannot be."""
+    f = _mark_facts(series)
+    if not f:
+        return "", []
+    c3, p3 = f["comma3"], f["point3"]
+    comma_is_decimal = f["comma_decimal"] or f["point_groups"]
+    point_is_decimal = bool(f["point_decimal"]) or f["comma_groups"]
+    if comma_is_decimal and point_is_decimal:              # both ways of writing in one column
+        return ("comma?", (c3 + p3)[:2]) if (c3 or p3) else ("", [])
+    if point_is_decimal:
+        if f["comma_groups"] or (c3 and sep != ";"):
+            return "comma", c3
+        return ("comma?", c3[:1] + (p3 + f["point_decimal"])[:1]) if c3 else ("", [])
+    if comma_is_decimal:
+        if f["point_groups"] or (p3 and sep == ";"):
+            return "point", p3
+        return ("point?", (p3 + c3)[:2]) if p3 else ("", [])
+    other = settled_by if not points else None             # what the rest of the file settles
+    if c3 and p3:
+        return "point?" if other else "comma?", c3[:1] + p3[:1]
+    if c3:
+        if sep == ";":
+            return ("comma?", c3[:2]) if points else ("", [])
+        return ("comma-decimal", c3[:1] + list(other)) if other else ("comma?", c3[:2])
+    if p3:
+        if other:
+            return "point?", p3[:2]
+        if sep == ";":
+            return ("point?", p3[:2]) if (f["integer3"] and not points) else ("point-decimal", p3)
+    return "", []
+
+
+def _column_marks(df, col):
+    """number_marks() of a column of a read_table() frame, with what the rest of its file shows."""
+    ctx = getattr(df, "attrs", {}).get("number_marks") or {}
+    semi = ctx.get("sep") == ";"
+    commas = dict(ctx.get("commas") or {})
+    if semi:                                   # (only makes a semicolon file's 1.210 refused more often)
+        commas.update(ctx.get("label_commas") or {})
+    points = list(ctx.get("points") or []) + ([] if semi else list(ctx.get("label_points") or []))
+    settled = next(((c, cell) for c, cell in commas.items() if c != col), None)
+    return number_marks(df[col], ctx.get("sep"), settled, any(c != col for c in points))
+
+
+def _ambiguous_text(col, kind, examples):
+    """The refusal, word for word as in app.R (marks_problem)."""
+    first = examples[0]
+    whole = first.replace(",", "").replace(".", "")
+    return ("The numbers in column '%s' are ambiguous: %s could be thousands (%s) or decimals (%s), and "
+            "the file does not settle which. Write them without a thousands separator (%s) or, if "
+            "they are decimals, with a decimal %s (%s), and read the file again."
+            % (col, " and ".join('"%s"' % e for e in examples), whole, first.replace(",", "."), whole,
+               *(("point", first.replace(",", ".")) if kind == "comma?" else ("comma", first.replace(".", ",")))))
+
+
+def _marks_note(col, kind, examples):
+    """The read note of a column whose marks the column alone, or the rest of the file, had to settle."""
+    if kind == "comma-decimal":
+        return ("Commas in '%s' were taken as decimal commas (%s = %s), because column '%s' has decimal "
+                "commas that cannot be thousands (%s)."
+                % (col, examples[0], examples[0].replace(",", "."), examples[1], examples[2]))
+    if kind == "point-decimal":
+        return ("Points in '%s' were read as decimal points (%s); if they separate thousands, write the "
+                "numbers without them." % (col, examples[0]))
+    e = (" (%s = %s)" % (examples[0], examples[0].replace(",", "").replace(".", ""))) if examples else ""
+    return "%s in '%s' were read as thousands separators%s." % (
+        "Commas" if kind == "comma" else "Points", col, e)
+
+
+def _numbers(series, marks=""):
+    """(float values, n cells that are text but not a number, decimal-commas-converted?).
+    `marks`: the column's kind from number_marks()."""
     if pd.api.types.is_bool_dtype(series):
         return pd.Series(np.nan, index=series.index), int(series.notna().sum()), False
     if pd.api.types.is_numeric_dtype(series):
-        return pd.to_numeric(series, errors="coerce").astype(float), 0, False
+        num = pd.to_numeric(series, errors="coerce").astype(float)
+        inf = np.isinf(num)                                # L12 stats-10: see below
+        return num.mask(inf), int(inf.sum()), False
     txt = _cells(series)
-    num = pd.to_numeric(txt, errors="coerce")
+    if marks in ("comma", "point"):                        # L12 stats-1: thousands separators
+        hit = txt.astype(str).str.match(_COMMA_GROUPS_RE if marks == "comma" else _POINT_GROUPS_RE)
+        hit &= series.map(lambda v: isinstance(v, str))    # (a real number of an Excel sheet: as it is)
+        txt = txt.where(~hit, txt.astype(str).str.replace("," if marks == "comma" else ".", "", regex=False))
+    num = pd.to_numeric(txt, errors="coerce").astype(float)
+    # L12 stats-10: "inf" (and 1e999) is not a measurement: dropped and counted with the other cells
+    # that are not a number, as app.R does. It used to stop the run after half the files were written.
+    num = num.mask(np.isinf(num))
     # CT-R2 group 9: any TEXT in a value cell that is not a number ("NA", "nan", "n/a", "-") counts
     # as "not a number"; only a truly empty cell is "empty" (the note is how a user finds a
     # mis-exported column). "nan" used to count as empty.
@@ -333,7 +489,7 @@ def numeric_columns(df, exclude=()):
             continue
         if pd.api.types.is_numeric_dtype(df[c]):
             out.append(c); continue
-        num, nbad, _ = _numbers(df[c])
+        num, nbad, _ = _numbers(df[c], _column_marks(df, c)[0])
         if nbad == 0 and num.notna().any():
             out.append(c)
     return out
@@ -355,7 +511,7 @@ def value_columns(df, exclude=()):
             if df[c].notna().any():
                 out.append(c)
             continue
-        num, nbad, _ = _numbers(df[c])
+        num, nbad, _ = _numbers(df[c], _column_marks(df, c)[0])
         n_num = int(num.notna().sum())
         if n_num and n_num >= nbad:            # at least half of the non-empty cells are numbers
             out.append(c)
@@ -411,6 +567,29 @@ def _check_workbook_size(path):
                                                                total / (1024.0 * 1024.0), XLSX_MAX_UNPACKED_MB))
 
 
+def _keep_byte(err):
+    """The five bytes Windows-1252 does not define stay five different characters (not one "?"), so
+    that two names can never become one."""
+    return "".join(chr(b) for b in err.object[err.start:err.end]), err.end
+
+
+codecs.register_error("plaque_stats.keep_byte", _keep_byte)
+
+
+def _decode_text(blob):
+    """(text, note) of a text file (L12 stats-4): UTF-8, else Windows-1252 -- what Excel's plain "CSV"
+    writes -- with a note, as app.R does. Bytes that are not UTF-8 used to be replaced by one and the
+    same mark, which made one sample of "phage é" and "phage è"."""
+    if blob.startswith(codecs.BOM_UTF8):
+        blob = blob[len(codecs.BOM_UTF8):]
+    try:
+        return blob.decode("utf-8"), ""
+    except UnicodeDecodeError:
+        return (blob.decode("cp1252", errors="plaque_stats.keep_byte"),
+                "not UTF-8, so read as Windows-1252 text (an Excel CSV): check names with accents or "
+                "symbols, or save the file as \"CSV UTF-8\"")
+
+
 def read_table(path, return_info=False, *, text_columns=None):
     """Read a CSV / TSV / TXT / XLSX table the way a person typed it (CT-R1 SM-F1, SM-F2, web F4).
 
@@ -422,6 +601,8 @@ def read_table(path, return_info=False, *, text_columns=None):
     * The delimiter (comma, semicolon, tab, pipe) is detected from the header, and European
       decimal commas ("2,34") are read as numbers. A file that parses to a single column is
       refused with a message that says so.
+    * Thousands separators ("1,210"; in a semicolon file "1.210") are read where the column proves
+      that they are (number_marks()); an ambiguous column stays text and is refused when analysed.
     * A leading apostrophe before = + - @ (or a tab) is read as the formula mark csv_safe() writes
       and is taken off, so a file written by this toolkit comes back exactly, and in a hand-made
       file "'=a" is the sample =a. One exception: if the same column (or the header row) also holds
@@ -432,12 +613,14 @@ def read_table(path, return_info=False, *, text_columns=None):
                    plus label-named columns (group, replicate, plate, sample, ...) and columns
                    with leading-zero ids such as 007. "all" = keep everything as text (then use
                    numeric_columns() to list the value columns).
+    A file that is not UTF-8 is read as Windows-1252 (Excel's plain CSV), and the note says so.
     return_info  : also return {"delimiter", "decimal", "rows", "columns", "comment_lines",
                    "note"} -- `note` is one short sentence for a GUI ("read 219 rows x 5
                    columns; semicolon-separated; decimal comma").
     Returns the DataFrame, or (DataFrame, info) with return_info=True."""
     ext = os.path.splitext(str(path))[1].lower()
     info = {"delimiter": None, "decimal": ".", "rows": 0, "columns": [], "comment_lines": 0}
+    encoding_note = ""
     base = os.path.basename(str(path))
     if ext in (".xlsx", ".xls"):
         # CT-R2: a file named .xlsx that is not a workbook (or an unreadable one) gave a traceback
@@ -453,13 +636,14 @@ def read_table(path, return_info=False, *, text_columns=None):
                    "name?)" % (base, ext.lstrip(".") or "csv"))
         try:
             with open(path, "rb") as fh:
-                head = fh.read(4096)
+                blob = fh.read()
+            head = blob[:4096]
             # CT-R2 (g): an .xlsx (zip), an old .xls (OLE) or any binary file renamed .csv gave
             # pandas' "Error tokenizing data. C error: ..."
             if head.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")) or b"\x00" in head:
                 raise StatsError(not_csv)
-            with open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as fh:
-                lines = fh.read().splitlines()
+            text, encoding_note = _decode_text(blob)
+            lines = text.splitlines()
         except OSError as e:
             raise StatsError("could not open %s (%s)." % (base, e.strerror or e))
         # CT-R2 N6: a line starting with '#' is a comment only BEFORE the header row (the shipped
@@ -501,10 +685,15 @@ def read_table(path, return_info=False, *, text_columns=None):
     keep_all = isinstance(text_columns, str) and text_columns == "all"
     named = None if (text_columns is None or keep_all) else {str(c) for c in text_columns if c}
     df = raw.copy()
+    raw.attrs["number_marks"] = df.attrs["number_marks"] = _file_marks(raw, info["delimiter"])
+    mark_notes = []
     for c in raw.columns:
         if keep_all or (named is not None and c in named):
             df[c] = _labels(raw[c]); continue
-        num, nbad, comma = _numbers(raw[c])
+        marks, examples = _column_marks(raw, c)
+        if marks.endswith("?"):                 # refused when (and only when) it is analysed
+            df[c] = _labels(raw[c]); continue
+        num, nbad, comma = _numbers(raw[c], marks)
         cells = _cells(raw[c])
         numeric = nbad == 0 and num.notna().any()
         if numeric and named is None:
@@ -513,6 +702,8 @@ def read_table(path, return_info=False, *, text_columns=None):
                 numeric = False
         if numeric:
             df[c] = num
+            if marks:
+                mark_notes.append(_marks_note(c, marks, examples).rstrip("."))
             if comma:
                 info["decimal"] = ","
         else:
@@ -521,8 +712,11 @@ def read_table(path, return_info=False, *, text_columns=None):
     bits = ["read %d row%s x %d columns" % (len(df), "" if len(df) == 1 else "s", df.shape[1])]
     if info["delimiter"] not in (None, "excel", ","):
         bits.append("%s-separated" % _DELIM_NAMES.get(info["delimiter"], info["delimiter"]))
+    if encoding_note:
+        bits.append(encoding_note)
     if info["decimal"] == ",":
         bits.append("decimal commas read as decimal points")
+    bits += mark_notes
     if info["comment_lines"]:
         bits.append("%d line%s starting with # skipped" % (info["comment_lines"],
                                                           "" if info["comment_lines"] == 1 else "s"))
@@ -548,6 +742,77 @@ def _plural(n, word):
     return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
 
+def _no_plates_asked(name):
+    """No replicate column was asked for: None, "", or an app's own word for "(none)" (__...__)."""
+    return name is None or not str(name).strip() or str(name).startswith("__")
+
+
+def _replicate_error(cols, name):
+    return StatsError("[error] replicate column %r not found. Columns: %s. (Leave --replicate out if the "
+                      "file has no plate column.)" % (name, sorted(cols)))
+
+
+def _typed(name):
+    """A name as it is typed on the command line."""
+    return '"%s"' % name if re.search(r"\s", str(name)) else str(name)
+
+
+def _use_plate(col):
+    """The option that names a column as the plate, as it is typed."""
+    return "--replicate %s" % _typed(col)
+
+
+# other names people give the metric column of a LONG file
+_METRIC_LIKE_NAMES = ("metrics", "measure", "measurement", "variable", "parameter", "quantity")
+
+
+def _metric_error(df, cols, name):
+    """--metric names no column: it used to be ignored, and every metric of the file was pooled."""
+    hint = ""
+    for c in dict.fromkeys(cols):
+        if cols.count(c) == 1 and not pd.api.types.is_numeric_dtype(df[c]):
+            hits = [m for m in _labels(df[c]).dropna().unique() if str(m).lower() == str(name).strip().lower()]
+            if hits:
+                hint = " %r is a value of column %r: to analyse it pass --value %s%s." % (
+                    hits[0], c, _typed(hits[0]), "" if c.lower() == DEFAULTS["metric"] else " --metric " + _typed(c))
+                break
+    return StatsError("[error] metric column %r not found. Columns: %s. (--metric names the COLUMN of a LONG file "
+                      "that says what each row measures.)%s" % (name, sorted(cols), hint))
+
+
+def _refuse_pooled(df, vcol, gcol, scol, rcol, mcol, metric):
+    """The last check before the numbers are read: the rows to analyse may hold ONE measurement only,
+    whichever way they were chosen. `df`: those rows; `mcol`: the column they were chosen by, if any.
+    A column says what the rows measure when it is called metric (or is the one --metric names), when it
+    holds a measurement of this toolkit (diameter_mm, ...), or, in a file with a `value` column, when it
+    has one of the usual other names."""
+    cols = list(df.columns)
+    if cols.count(vcol) > 1:
+        return
+    filled = _cells(df[vcol]).notna()
+    for c in dict.fromkeys(cols):
+        # (metrics compared as samples are not pooled; metrics taken for plates are)
+        if c in (vcol, gcol, scol, mcol) or cols.count(c) > 1 or pd.api.types.is_numeric_dtype(df[c]):
+            continue
+        low = str(c).lower()
+        mets = [str(m) for m in _labels(df[c])[filled].dropna().unique()]
+        if len(mets) < 2:
+            continue
+        numbers = low != "metric" and pd.to_numeric(pd.Series(mets), errors="coerce").notna().all()
+        sure = low in ("metric", str(metric).strip().lower()) or any(m.strip().lower() in _COLUMN_NAMES for m in mets)
+        likely = low in _METRIC_LIKE_NAMES and vcol.lower() == "value" and c != rcol
+        if numbers or not (sure or likely):
+            continue
+        shown = ", ".join(mets[:8]) + (", ..." if len(mets) > 8 else "")
+        if vcol.lower() == "value":
+            how = "Pass --metric %s --value <one of them>" % _typed(c)
+        else:
+            how = "Rename the column %r to 'value' and pass --metric %s --value <one of them>" % (vcol, _typed(c))
+        raise StatsError("[error] column %r holds %d metrics (%s) and %r has the numbers of all of them; pooling "
+                         "them would mix units. %s. (If %r is not what the rows measure, rename it.)"
+                         % (c, len(mets), shown, vcol, how, c))
+
+
 def _normalize_core(df, group, value, replicate, metric, subgroup=None):
     """Shared by normalize() and normalize_grouped(): pick the columns, keep labels as typed,
     and COUNT every row that is left out (attrs['dropped'] / attrs['notes'])."""
@@ -563,7 +828,19 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
         if scol is None:
             raise StatsError("[error] subgroup column %r not found. Columns: %s" % (subgroup, sorted(cols)))
     rcol = _resolve_col(cols, replicate)
+    # L12 stats-2: a mistyped replicate column was ignored and the plaques tested as if independent.
+    # The default name may be missing (a file without plates); a name somebody chose may not.
+    unused = None
+    if rcol is None and not _no_plates_asked(replicate):
+        if str(replicate).strip().lower() != DEFAULTS["replicate"]:
+            raise _replicate_error(cols, replicate)
+        unused = next((c for c in cols if c.lower() in ("plate", "replicate") and c not in (gcol, scol)), None)
+    if metric is None or not str(metric).strip():
+        metric = DEFAULTS["metric"]
     mcol = _resolve_col(cols, metric)
+    if mcol is None and str(metric).strip().lower() != DEFAULTS["metric"]:
+        raise _metric_error(df, cols, metric)
+    whole = df                                   # before one metric is picked: the marks of a column
     vlong = _resolve_col(cols, "value")          # the LONG layout's value column (any case)
     vres = _resolve_col(cols, value)
     labels = [c for c in (gcol, scol, rcol, mcol) if c]
@@ -593,6 +870,12 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
                 raise StatsError("[error] this LONG file holds %d metrics (%s). Pass --value <metric> "
                                  "to choose one; pooling them would mix units." % (len(mets), ", ".join(mets)))
             elif mets:
+                unnamed = mlab.isna() & _cells(df[vcol]).notna()
+                if unnamed.any():                          # they could be of any metric
+                    raise StatsError("[error] %s no name in column %r. Pass --value %s to analyse only the "
+                                     "rows named %s, or fill in the column."
+                                     % ("1 row with a value has" if unnamed.sum() == 1 else
+                                        "%d rows with a value have" % unnamed.sum(), mcol, _typed(mets[0]), mets[0]))
                 value = mets[0]
             else:
                 value = vcol
@@ -616,15 +899,21 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
         if vres is None:
             raise StatsError(f"[error] value column {value!r} not found. Columns: {sorted(cols)}")
         vcol = value = vres
+    _refuse_pooled(df, vcol, gcol, scol, rcol, mcol if long_mode else None, metric)
 
     rows_in = int(len(df))
     out = pd.DataFrame({"group": _labels(df[gcol]).values})
     if scol is not None:
         out["subgroup"] = _labels(df[scol]).values
     out["replicate"] = _labels(df[rcol]).values if rcol is not None else np.nan
-    num, nbad, comma = _numbers(df[vcol])
+    marks, examples = _column_marks(whole, vcol)       # are decided from all of its cells
+    if marks.endswith("?"):
+        raise StatsError(_ambiguous_text(vcol, marks, examples))
+    num, nbad, comma = _numbers(df[vcol], marks)
     out["value"] = num.values
     dropped, notes = [], []
+    if marks:
+        notes.append(_marks_note(vcol, marks, examples))
     if comma:
         notes.append("Decimal commas in %r were read as decimal points." % vcol)
 
@@ -656,13 +945,23 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
             why += " (this removes every row of: %s)" % ", ".join(map(str, gone))
         _drop(mask, why)
     out = out.reset_index(drop=True)
+    lost = []                                  # L12 stats-5: grouped mode names what vanished with its rows
+    if scol is not None and not out.empty:
+        for lab, c in (("group", gcol), ("subgroup", scol)):
+            left = set(out[lab])
+            lost += ["%s %s" % (c, x) for x in dict.fromkeys(_labels(df[c]).dropna()) if x not in left]
     if out.empty:
         raise StatsError("[error] no numeric values after parsing — check your columns."
                          + ("  (%s)" % "; ".join("%s: %s" % (_plural(n, "row"), r) for n, r in dropped)
                             if dropped else ""))
     for n, r in dropped:
         notes.append("%s dropped: %s." % (_plural(n, "row"), r))
+    if lost:
+        notes.append("Left out: %s (no row with a usable value)." % ", ".join(lost))
+    out.attrs["lost_levels"] = lost
     out.attrs["rows_read"] = rows_in
+    if unused not in (None, vcol):
+        out.attrs["unused_plate_column"] = unused
     out.attrs["dropped"] = dropped
     out.attrs["notes"] = notes
     return out, value
@@ -694,6 +993,21 @@ def resolve_order(order, present, what="--order"):
                          % (what, "a sample that is" if len(unknown) == 1 else "samples that are",
                             ", ".join(repr(u) for u in unknown), ", ".join(map(str, present_l))))
     return want
+
+
+def _unused_plate(df):
+    """The column named plate / replicate that the file has and the analysis did not use, or None."""
+    return getattr(df, "attrs", {}).get("unused_plate_column")
+
+
+def _unused_plate_note(df, args):
+    """L12 stats-2: the note of a run without plates whose file does have a plate column."""
+    col = _unused_plate(df)
+    if col is None or str(args.get("unit") or "auto") != "auto":
+        return []
+    return ["The file has a column named %r, which was not used, so single plaques were tested. If it says "
+            "which plate each plaque is on, add %s: the plate is then the statistical unit."
+            % (col, _use_plate(col))]
 
 
 def _load(data, text_columns):
@@ -847,9 +1161,21 @@ def tukey(groups):
     ok = [g for g in labels if len(groups[g]) >= 2]
     out = {}
     if len(ok) >= 2:
-        res = st.tukey_hsd(*[np.asarray(groups[g], float) for g in ok])
-        for i, j in itertools.combinations(range(len(ok)), 2):
-            out[(ok[i], ok[j])] = float(res.pvalue[i, j])
+        # L12 perf-5: scipy.stats.tukey_hsd evaluates the studentized range for all k x k cells, each
+        # pair twice and the diagonal; that integral is nearly all of its time (40 samples: 20 s). The
+        # same formula, in the same order of operations, for one triangle: the p-values are identical
+        # bit for bit (tests/test_l12_stats5.py compares them with tukey_hsd).
+        vals = [np.asarray(groups[g], float) for g in ok]
+        k = len(vals)
+        n = np.asarray([v.size for v in vals])
+        means = np.asarray([np.mean(v) for v in vals])
+        nobs = np.sum(n)
+        mse = np.sum([np.var(v, ddof=1) for v in vals] * (n - 1)) / (nobs - k)
+        norm = 2 / n[0] if np.unique(n).size == 1 else 1 / n + 1 / n[None].T
+        t_stat = np.abs(means[None].T - means) / np.sqrt(norm * mse / 2)
+        upper = np.triu_indices(k, 1)
+        for i, j, p in zip(*upper, st.studentized_range.sf(t_stat[upper], k, nobs - k)):
+            out[(ok[i], ok[j])] = float(p)
     for i, j in itertools.combinations(range(len(labels)), 2):
         out.setdefault((labels[i], labels[j]), float("nan"))
     return out
@@ -1232,6 +1558,44 @@ def _quiet(fn, *a, **kw):
             return None
 
 
+def _refuse_infinite(df):
+    """normalize() drops infinite values; a caller that brings its own frame gets a plain refusal
+    (the tests would return NaN, which was explained as "identical values", L12 stats-10)."""
+    n = int(np.isinf(np.asarray(df["value"], float)).sum())
+    if n:
+        raise StatsError("%s infinite, so no statistics can be computed; remove %s from the data."
+                         % ("1 value is" if n == 1 else "%d values are" % n, "it" if n == 1 else "them"))
+
+
+def _flat(v):
+    """Two or more values that are all the same (up to the rounding of a mean)."""
+    v = np.asarray(v, float)
+    return len(v) >= 2 and float(np.ptp(v)) <= 1e-12 * float(np.max(np.abs(v)))
+
+
+def _no_spread(groups, tested, p, uw, margin=None):
+    """L12 stats-9: (texts, clause for the sentence) when a p-value that assumes a spread rests on samples
+    without any (heavily rounded or copied values). No number changes. `tested`: the samples of the test;
+    p: its p-value (NaN: nothing was computed); margin: the equivalence margin, when one was tested."""
+    flat = [g for g in tested if _flat(groups[g])]
+    same = "every %s has the same value" % ("plate mean" if uw == "plate" else "plaque")
+    check = "Check whether the values were rounded or copied."
+    texts, clause = [], ""
+    if p == p and flat and len(flat) == len(tested):
+        texts.append("No spread: in %s %s. The test judges a difference by that spread, so its p-value is "
+                     "not meaningful here. %s" % (_and_list(flat), same, check))
+        clause = "this p-value is not meaningful, because no sample has any spread"
+    elif p == p and flat and len(tested) == 2:
+        other = [g for g in tested if g not in flat][0]
+        texts.append("No spread: in %s %s, so the p-value rests on the spread of %s alone; treat it with "
+                     "caution. %s" % (flat[0], same, other, check))
+        clause = "%s has no spread, so treat this p-value with caution" % flat[0]
+    if margin and len(flat) >= 2:
+        texts.append("No spread: the equivalence test (TOST) between samples without spread (%s) is not "
+                     "meaningful, whatever its p-value." % _and_list(flat))
+    return texts, clause
+
+
 def _once(memo, what, groups, compute):
     """L12 SP-5: a post-hoc test that one run needs twice (the analysis and its sensitivity check)
     is computed once. `memo` is one run_stats() call's own dict; the key is the test and the exact
@@ -1355,11 +1719,16 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
     equal_var = _check_choice({True: "yes", False: "no"}.get(equal_var, equal_var),
                               ("auto", "yes", "no"), "--equal-var")
     posthoc_req = _check_choice(posthoc, ("auto", "dunnett"), "--posthoc")
+    _refuse_infinite(df)
     rm = replicate_means(df)
     have_rep = rm is not None
     # CT-R1 SM-F3 / web F3: '--unit replicate' without plates used to test plaques and report
     # the result as plate-level.
     if unit == "replicate" and not have_rep:
+        if _unused_plate(df):
+            raise StatsError("--unit replicate needs the plate of every row, and no plate column was named. "
+                             "The file has a column named %r: add %s."
+                             % (_unused_plate(df), _use_plate(_unused_plate(df))))
         raise StatsError("no plate/replicate column: --unit replicate needs a plate id on every row "
                          "(a 'replicate' column). Add one, or choose --unit plaque to test the plaques "
                          "themselves (pseudoreplicated: plaques on one plate are not independent).")
@@ -1383,8 +1752,10 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
                          "(pseudoreplication), so p-values are anti-conservative. Use --unit replicate.")
         else:
             warns.append("Statistical unit is the PLAQUE, not the plate: plaques from the same plate are not "
-                         "independent (pseudoreplication), so p-values are anti-conservative. Add a "
-                         "'replicate' (plate) column and use --unit replicate.")
+                         "independent (pseudoreplication), so p-values are anti-conservative. %s"
+                         % ("Add a 'replicate' (plate) column and use --unit replicate." if not _unused_plate(df)
+                            else "The column %r was not used: add %s." % (_unused_plate(df),
+                                                                          _use_plate(_unused_plate(df)))))
     for g in untestable:
         warns.append("%s has %s: it cannot be tested; add %ss (its comparisons are n/a)."
                      % (g, _plural(ns[g], uw), uw))
@@ -1673,6 +2044,11 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
     if margin is not None and margin <= 0:
         raise StatsError("--equivalence-margin must be greater than 0 (got %r)." % (equivalence_margin,))
     omni["equivalence_margin"] = margin
+    # stats-9: beside omni["warnings"], whose number is a column of omnibus_test_<metric>.csv
+    omni["no_spread"], omni["no_spread_clause"] = _no_spread(
+        groups, tg, omni["p"] if use_param else float("nan"), uw, margin)
+    omni["flat_samples"] = [g for g in tg if _flat(groups[g])]
+    notes += omni["no_spread"]
     pw = pairwise_table(groups, posthoc, omni, margin) if posthoc else pd.DataFrame()
     omni["pairwise"] = pw.to_dict("records")
     try:
@@ -1896,7 +2272,7 @@ def figure_sentence(opts, have_rep, n_units=None, grouped=False):
     No semicolons: the text starter separates its entries with them."""
     o = opts if "_error" in (opts or {}) else _plot_opts(opts)
     center, error = o["center"], o["_error"]
-    ns = sorted({int(n) for n in (n_units or []) if n is not None})
+    ns = sorted({int(n) for n in (n_units or []) if n})       # a missing cell (0) has no mark
     if not ns:
         ntxt = ""
     elif len(ns) == 1:
@@ -1957,6 +2333,9 @@ def figure_sentence(opts, have_rep, n_units=None, grouped=False):
                 wh += " of the plaques (plaques on one plate are not independent, so it is too narrow)"
     bits.append("Bar: %s." % bar)
     bits.append("Whisker: %s." % wh if wh else "No whisker.")
+    if o.get("log_y"):                         # L12 stats-15: a reader of a log axis expects logged means
+        bits.append("The y axis is logarithmic, but the %s and tests are on the untransformed values%s."
+                    % (("medians", "") if center == "median" else ("means", " (arithmetic, not geometric means)")))
     if o.get("show_n", True):
         bits.append("n = plaques, N = plates." if have_rep else "n = plaques.")
     return " ".join(bits)
@@ -2781,6 +3160,41 @@ def violin_key(order, gcol, rcol, reps, neutral, have_rep, opts):
     return _lk.make_key(entries, fontsize=9, frameon=False, preamble=preamble)
 
 
+# L12 perf-4: the violin densities of the last figures. A title, a palette or a size redraws a figure from
+# the same values, and the density was nearly all of that time (5 s with 200,000 plaques).
+_DENSITIES = collections.OrderedDict()
+_DENSITIES_MAX = 512                          # samples; one takes about 2 KB
+_DENSITIES_LOCK = threading.Lock()
+
+
+def _density(values):
+    """matplotlib's own violin statistics of one sample (Gaussian kernel, Scott's bandwidth, 100
+    points), remembered by the exact bytes of its values."""
+    x = np.ascontiguousarray(values, dtype=float)
+    key = (x.size, hashlib.sha256(x.tobytes()).digest())
+    with _DENSITIES_LOCK:
+        hit = _DENSITIES.get(key)
+        if hit is not None:
+            _DENSITIES.move_to_end(key)
+    if hit is None:
+        def kde(v, coords):                    # as Axes.violinplot
+            v = np.asarray(v)
+            if np.all(v[0] == v):
+                return (v[0] == coords).astype(float)
+            return matplotlib.mlab.GaussianKDE(v, None).evaluate(coords)
+        hit = matplotlib.cbook.violin_stats([x], kde, points=100)[0]
+        with _DENSITIES_LOCK:
+            _DENSITIES[key] = hit
+            while len(_DENSITIES) > _DENSITIES_MAX:
+                _DENSITIES.popitem(last=False)
+    return copy.deepcopy(hit)
+
+
+def _violins(ax, datasets, positions, widths):
+    """ax.violinplot(datasets, positions, widths, showextrema=False), with remembered densities."""
+    return ax.violin([_density(d) for d in datasets], positions=positions, widths=widths, showextrema=False)
+
+
 def plot_violin(df, order, opts, metric_name, posthoc):
     """Violin SuperPlot (Lord et al. 2020; Kenny & Schoen 2021): soft violins of all plaques,
     plaque points and plate means coloured by plate, summary = mean ± SEM of the plate means.
@@ -2818,8 +3232,8 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
     if log_y:                                             # density estimated in log space
         ax.set_yscale("log")
     if drawn:
-        parts = ax.violinplot([np.log10(data[i]) if log_y else data[i] for i in drawn],
-                              positions=pos[drawn], showextrema=False, widths=0.80)
+        parts = _violins(ax, [np.log10(data[i]) if log_y else data[i] for i in drawn],
+                         positions=pos[drawn], widths=0.80)
         for b, i in zip(parts["bodies"], drawn):
             if neutral:
                 b.set_facecolor("#b9c2bd"); b.set_edgecolor("#6f7b74"); b.set_alpha(min(1.0, 0.38 * afac))
@@ -2879,7 +3293,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
                 if hi > lo:
                     ax.plot([x0, x0], [lo, hi], color="#12211d", lw=_lw(opts, 1.1), zorder=7)
                 if show_val:
-                    ax.annotate("%.2f" % cen, (x0 + 0.21, cen), fontsize=vfs, fontweight="bold",
+                    ax.annotate(_short_value(cen), (x0 + 0.21, cen), fontsize=vfs, fontweight="bold",
                                 va="center", ha="left", color="#12211d", zorder=8,
                                 bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.75))
         else:                                             # -------- no replicates: bar on the plaques --------
@@ -2891,7 +3305,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
                 ax.plot([x0, x0], [lo, hi], color="#33413c", lw=_lw(opts, 1.4), zorder=5)
                 ax.plot([x0 - 0.10, x0 + 0.10], [cen, cen], color="#12211d", lw=_lw(opts, 2.2), zorder=6)
                 if show_val:
-                    ax.annotate("%.2f" % cen, (x0 + 0.12, cen), fontsize=vfs, fontweight="bold",
+                    ax.annotate(_short_value(cen), (x0 + 0.12, cen), fontsize=vfs, fontweight="bold",
                                 va="center", ha="left", color="#12211d", zorder=8,
                                 bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.75))
         if ok_bar and hi == hi:
@@ -3060,15 +3474,35 @@ def _n_list(ns, unit):
     return ", ".join("%s %d" % (g, n) for g, n in ns.items()) + " " + _unit_word(unit)
 
 
+def _decimals(cen, *others):
+    """Decimals of a mean or median in a sentence or on the figure, and of what is written beside it: two,
+    as always, from 0.1 up; below that as many as give each of the values two significant digits
+    (L12 stats-7: 0.002 and 0.004 both read "0.00"). Values a million times smaller than the largest
+    (rounding noise) do not count."""
+    # (12 digits: 0.011 - 0.010 is 0.00099999...92 and would get one decimal too many)
+    vals = [float("%.12g" % abs(v)) for v in (cen,) + others if v == v and math.isfinite(v)]
+    if not vals or abs(cen) >= 0.1:
+        return 2
+    small = [v for v in vals if 0 < v < 0.1 and v > 1e-6 * max(vals)]
+    return min(15, max([2] + [1 - int(math.floor(math.log10(v))) for v in small]))
+
+
+def _short_value(cen):
+    """The value label of the figure: "2.59", "0.0021"."""
+    return "%.*f" % (_decimals(cen), cen)
+
+
 def _value_text(cen, lo, hi, n, error):
     """'2.59 ± 0.06', '2.63 (2.41–2.82)' or '2.59' -- never '± nan' (CT-R1 SM-F10)."""
     if cen is None or cen != cen:
         return "n/a"
     if error in ("sd", "sem") and n is not None and n >= 2 and hi == hi and hi > cen:
-        return "%.2f ± %.2f" % (cen, hi - cen)
+        nd = _decimals(cen, hi - cen)
+        return "%.*f ± %.*f" % (nd, cen, nd, hi - cen)
     if error in ("ci95", "iqr") and lo == lo and hi == hi and hi > lo:
-        return "%.2f (%.2f–%.2f)" % (cen, lo, hi)
-    return "%.2f" % cen
+        nd = _decimals(cen, lo, hi)
+        return "%.*f (%.*f–%.*f)" % (nd, cen, nd, lo, nd, hi)
+    return _short_value(cen)
 
 
 def _centers_from(summ, omni, center, error):
@@ -3170,6 +3604,7 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
         t = "n/a" if c is None else _value_text(c[0], c[1], c[2], c[3], error)
         return t if t == "n/a" else t + u
 
+    caution = " (Note: %s.)" % omni["no_spread_clause"] if omni.get("no_spread_clause") else ""
     if len(order) == 2:
         g1, g2 = order
         eff = omni.get("effect", {}) or {}
@@ -3184,8 +3619,8 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
             res = "%s on %s could not be computed (p = n/a)" % (test, on)
         else:
             res = "%s on %s, %s" % (test, on, p_text(p))
-        return ("%s in %s was %s (%s; %s) vs %s in %s (%s); %s%s."
-                % (metric, g1, val(g1), what, nn(g1), val(g2), g2, nn(g2), res, e_txt))
+        return ("%s in %s was %s (%s; %s) vs %s in %s (%s); %s%s.%s"
+                % (metric, g1, val(g1), what, nn(g1), val(g2), g2, nn(g2), res, e_txt, caution))
     if len(order) < 2:
         return "%s: only one sample (%s), so nothing was compared." % (metric, order[0] if order else "none")
     k = len(order)
@@ -3205,7 +3640,7 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
     pairs = [(r["group_a"], r["group_b"], r["p_adj"]) for r in omni.get("pairwise", [])]
     s = "%s. Values are %s: %s." % (verdict, what, vals)
     pt = _pairs_text(pairs, post)
-    return s + (" " + pt if pt else "")
+    return s + (" " + pt if pt else "") + caution
 
 
 def _paste_grouped(metric, comp, unit, control):
@@ -3217,6 +3652,7 @@ def _paste_grouped(metric, comp, unit, control):
     if control is None:
         control = comp["control"].iloc[0]
     out = []
+    exact = getattr(comp, "attrs", {}).get("means") or {}        # (the table's means have 4 decimals)
     for g, sub in comp.groupby("group", sort=False):
         bits = []
         for _, r in sub.iterrows():
@@ -3227,10 +3663,17 @@ def _paste_grouped(metric, comp, unit, control):
                 ptxt = "Dunnett-adjusted " + p_text(p)
             else:
                 ptxt = "Holm-adjusted " + p_text(p)
+            m_ctrl, m_sub = exact.get((g, r["subgroup"]), (r["mean_control"], r["mean_subgroup"]))
+            if abs(m_sub) >= 0.1:                                # as always from the table's means
+                m_sub = r["mean_subgroup"]
+            if abs(m_ctrl) >= 0.1:
+                m_ctrl = r["mean_control"]
             bits.append("%s on %s vs %s on %s (%s on %s, %d vs %d %s, %s)"
-                        % (_num(r["mean_subgroup"]) + u, r["subgroup"], _num(r["mean_control"]) + u, control,
+                        % (_short_value(m_sub) + u, r["subgroup"], _short_value(m_ctrl) + u, control,
                            r["test"], on, int(r["n_subgroup"]), int(r["n_control"]), uw, ptxt))
         out.append("In %s, %s was %s." % (g, metric, "; ".join(bits)))
+        out += ["(Note, %s, %s: %s.)" % (gg, s, c) for (gg, s), c in
+                (getattr(comp, "attrs", {}).get("no_spread") or {}).items() if gg == g]
     return ("Each subgroup was compared with the control %s within its group (values are means of "
             "the %s). " % (control, on)) + " ".join(out)
 
@@ -3261,7 +3704,8 @@ def write_report(path, metric, summ, rep_summ, omni, posthoc, unit, have_rep, ar
                  "%s.\n" % _n_list(omni.get("n_per_group", {}), unit))
     else:
         why = ("--unit plaque was chosen although the data have plates" if have_rep
-               else "the data have no plate/replicate column")
+               else "the data have no plate/replicate column" if not args.get("_unused_plate")
+               else "the column %r was not used, because --replicate did not name it" % args["_unused_plate"])
         L.append("- **Statistical unit:** the plaque (%s). Plaques on one plate are not independent, "
                  "so these p-values are too small; %s.\n" % (why, _n_list(omni.get("n_per_group", {}), unit)))
     pm = omni.get("p_method")
@@ -3287,7 +3731,7 @@ def write_report(path, metric, summ, rep_summ, omni, posthoc, unit, have_rep, ar
     sens = sensitivity_text(omni)
     if sens:
         L.append("- **Sensitivity:** %s\n" % sens)
-    for w in omni.get("warnings", []):
+    for w in omni.get("warnings", []) + omni.get("no_spread", []):
         L.append("- ⚠️ **%s**\n" % w)
     pw = omni.get("pairwise") or []
     if posthoc:
@@ -3323,8 +3767,10 @@ def write_report(path, metric, summ, rep_summ, omni, posthoc, unit, have_rep, ar
                  "difference lies inside ±%g. TOST p-values are per pair, not adjusted across pairs."
                  "\n" % (uw, m, m))   # CT-R2 N11
         for r in pw:
-            L.append("- %s vs %s: TOST %s — %s." % (r["group_a"], r["group_b"], p_text(r.get("tost_p")),
-                                                   r.get("equivalence", "not testable")))
+            flat = {r["group_a"], r["group_b"]} <= set(omni.get("flat_samples", []))
+            L.append("- %s vs %s: TOST %s — %s%s." % (r["group_a"], r["group_b"], p_text(r.get("tost_p")),
+                                                     r.get("equivalence", "not testable"),
+                                                     " (not meaningful: neither sample has any spread)" if flat else ""))
     L.append("\n## Paste-ready sentence\n")
     L.append("> " + paste_sentence(metric, summ, omni, unit, have_rep, args, centers=args.get("_centers")))
     L.append("\n## Figure\n")
@@ -3345,7 +3791,8 @@ def write_report(path, metric, summ, rep_summ, omni, posthoc, unit, have_rep, ar
     L.append("\n## Assumptions & limitations\n")
     L.append("- **Experimental unit:** %s." % (
         "the plate — per-plate means, the biological replicate (correct)" if unit == "replicate"
-        else "the plaque — plaques on a plate are NOT independent; add a replicate/plate column"))
+        else "the plaque — plaques on a plate are NOT independent; add %s"
+        % (_use_plate(args["_unused_plate"]) if args.get("_unused_plate") else "a replicate/plate column")))
     choice = omni.get("choice_note") or ""
     rule = omni.get("variance_rule") or ""
     L.append("- **Test choice:** %s, followed by %s. %s %s"
@@ -3437,11 +3884,11 @@ def fmt_p(p):
         return "< 0.001"
     if p > 0.999:
         return "> 0.999"
-    for nd in (3, 4, 5, 6):
-        r = round(p, nd)
-        if all((p < t) == (r < t) for t in (0.05, 0.01, 0.001)):
-            return "%.*f" % (nd, p)
-    return "%.6f" % p
+    for nd in range(3, 21):                        # L12 stats-19: it stopped at 6 ("0.050000" beside "*")
+        text = "%.*f" % (nd, p)
+        if all((p < t) == (float(text) < t) for t in (0.05, 0.01, 0.001)):
+            break
+    return text
 
 
 def p_text(p):
@@ -3455,7 +3902,21 @@ _fmt_p = fmt_p          # the old private name (the web app imports it)
 
 # ----------------------------------------------------------------------- example
 def make_example(folder):
-    """Write example_data_long.csv, example_data_wide.csv and TEMPLATE.csv (reproducible)."""
+    """Write example_data_long.csv, example_data_wide.csv and TEMPLATE.csv (reproducible). A file of
+    that name with other content -- a template somebody filled in -- is kept (L12 stats-13)."""
+    done, kept = [], []
+
+    def write(df, name):
+        path = os.path.join(folder, name)
+        _check_link(path, folder, "")
+        text = df.to_csv(index=False)
+        if os.path.exists(path):
+            with open(path, "rb") as fh:                 # (line ends differ between systems)
+                same = fh.read().decode("utf-8", "replace").splitlines() == text.splitlines()
+            (done if same else kept).append(name)
+            return
+        df.to_csv(path, index=False)
+        done.append(name)
     rng = np.random.default_rng(42)
     os.makedirs(folder, exist_ok=True)
     rows = []
@@ -3469,16 +3930,21 @@ def make_example(folder):
                 turb = float(np.clip(rng.normal(0.35 if phage != "T7" else 0.6, 0.12), 0, 1))
                 rows.append((phage, f"plate{pl}", round(d, 3), round(area, 3), round(turb, 3)))
     wide = pd.DataFrame(rows, columns=["group", "replicate", "diameter_mm", "area_mm2", "turbidity"])
-    wide.to_csv(os.path.join(folder, "example_data_wide.csv"), index=False)
+    write(wide, "example_data_wide.csv")
     long = wide.melt(id_vars=["group", "replicate"], var_name="metric", value_name="value")
-    long.to_csv(os.path.join(folder, "example_data_long.csv"), index=False)
+    write(long, "example_data_long.csv")
     tmpl = pd.DataFrame({"group": ["SampleA", "SampleA", "SampleB"],
                          "replicate": ["plate1", "plate1", "plate1"],
                          "diameter_mm": [2.30, 2.55, 1.80],
                          "area_mm2": [4.15, 5.11, 2.54],
                          "turbidity": [0.20, 0.15, 0.62]})
-    tmpl.to_csv(os.path.join(folder, "TEMPLATE.csv"), index=False)
-    print("wrote example_data_long.csv, example_data_wide.csv, TEMPLATE.csv ->", os.path.abspath(folder))
+    write(tmpl, "TEMPLATE.csv")
+    if done:
+        print("wrote %s ->" % ", ".join(sorted(done, key=lambda n: (n == "TEMPLATE.csv", n))),
+              os.path.abspath(folder))
+    if kept:
+        print("kept %s: the file has other content (your data?), so it was not overwritten. Rename or move it "
+              "and run this again to get a fresh one. -> %s" % (", ".join(kept), os.path.abspath(folder)))
 
 
 _TABLE_RC = {"svg.fonttype": "none", "pdf.fonttype": 42, "ps.fonttype": 42}
@@ -3622,6 +4088,27 @@ def _two_sample_test(control_vals, treat_vals, parametric):
     return p, "Welch t-test"
 
 
+def _left_out(df, group_order, sub_order, control):
+    """L12 stats-5: [(what, why)] of every group and subgroup grouped mode cannot compare."""
+    uw = "plaques" if df["replicate"].isna().all() else "plates"
+    have = set(zip(df["group"], df["subgroup"]))
+    out = []
+    for g in group_order:
+        if (g, control) not in have:
+            out.append((str(g), "no %s for the control %s" % (uw, control)))
+            continue
+        out += [("%s / %s" % (g, s), "no %s" % uw) for s in sub_order if (g, s) not in have]
+    return out
+
+
+def _left_out_sentence(df, group_order, sub_order, control):
+    """The same for the figure text (no semicolons: the text starter separates its entries with them)."""
+    gone = _left_out(df, group_order, sub_order, control)
+    s = " Not compared: %s." % ", ".join("%s (%s)" % x for x in gone) if gone else ""
+    lost = getattr(df, "attrs", {}).get("lost_levels")
+    return s + (" Left out: %s (no row with a usable value)." % ", ".join(lost) if lost else "")
+
+
 def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="auto",
                   posthoc="auto", return_info=False):
     """Per (group, subgroup) summary + each non-control subgroup tested vs the control subgroup,
@@ -3636,11 +4123,16 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
     unit = _check_choice(unit, ("auto", "replicate", "plaque"), "--unit")
     parametric = _check_choice(parametric, ("auto", "parametric", "nonparametric"), "--parametric")
     posthoc = _check_choice(posthoc, ("auto", "dunnett"), "--posthoc")
+    _refuse_infinite(df)
     if posthoc == "dunnett" and parametric == "nonparametric":
         raise StatsError("Dunnett's test is parametric: drop --parametric nonparametric, or drop "
                          "--posthoc dunnett to get Mann–Whitney tests.")
     pm = _plate_means_gs(df)
     if unit == "replicate" and pm is None:
+        if _unused_plate(df):
+            raise StatsError("--unit replicate needs the plate of every row, and no plate column was named. "
+                             "The file has a column named %r: add %s."
+                             % (_unused_plate(df), _use_plate(_unused_plate(df))))
         raise StatsError("no plate/replicate column: --unit replicate needs a plate id on every row. "
                          "Add one, or choose --unit plaque (pseudoreplicated).")
     unit = ("replicate" if pm is not None else "plaque") if unit == "auto" else unit
@@ -3651,8 +4143,10 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
         warns.append("Statistical unit is the PLAQUE%s: plaques from the same plate are not independent "
                      "(pseudoreplication), so p-values are anti-conservative."
                      % (" because --unit plaque was chosen" if pm is not None else
-                        " (no replicate/plate column)"))
-    rows, comps = [], []
+                        " (no replicate/plate column)" if not _unused_plate(df) else
+                        " (the column %r was not used)" % _unused_plate(df)))
+    warns += ["%s was not compared: %s." % x for x in _left_out(df, group_order, sub_order, control)]
+    rows, comps, no_spread, means = [], [], {}, {}
     for g in group_order:
         ctrl = src[(src["group"] == g) & (src["subgroup"] == control)]["value"].values.astype(float)
         dn_p, dn_ci = {}, {}
@@ -3690,7 +4184,13 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
                             h = float(st.t.ppf(0.975, dfree)) * se
                             lo, hi = float(np.mean(vals) - np.mean(ctrl) - h), float(np.mean(vals) - np.mean(ctrl) + h)
                             cim = "Welch t, unadjusted"
+                    if not rank:
+                        texts, clause = _no_spread({control: ctrl, s: vals}, [control, s], p, _unit_word(unit, 1))
+                        warns += ["%s, %s vs %s: %s" % (g, s, control, t) for t in texts]
+                        if clause:
+                            no_spread[(g, s)] = clause
                 mc, mm = float(np.mean(ctrl)), float(np.mean(vals))
+                means[(g, s)] = (mc, mm)
                 cd = float("nan") if rank else cohens_d(vals, ctrl)
                 comps.append({"group": g, "subgroup": s, "control": control,
                               "mean_control": round(mc, 4), "mean_subgroup": round(mm, 4),
@@ -3728,6 +4228,7 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
         notes.append("Dunnett's test (each subgroup vs %s within its group, simultaneous 95 %% CIs) "
                      "assumes similar variances in all subgroups of a group." % control)
     comps_df.attrs["warnings"], comps_df.attrs["notes"] = warns, notes
+    comps_df.attrs["no_spread"], comps_df.attrs["means"] = no_spread, means
     summ = pd.DataFrame(rows)
     if return_info:
         return summ, comps_df, unit, {"warnings": warns, "notes": notes}
@@ -3775,8 +4276,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
             if not len(vals):
                 continue
             cells.append((g, s, x))
-            vp = ax.violinplot([np.log10(vals) if log_y else vals], positions=[x], widths=slot * 0.92,
-                               showextrema=False)
+            vp = _violins(ax, [np.log10(vals) if log_y else vals], positions=[x], widths=slot * 0.92)
             for b in vp["bodies"]:
                 b.set_facecolor("#b9c2bd"); b.set_edgecolor("#6f7b74")
                 b.set_alpha(min(1.0, 0.32 * float(opts.get("violin_alpha", 0.55)) / 0.55))
@@ -3812,7 +4312,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
                 if hi > lo:
                     ax.plot([x, x], [lo, hi], color="#12211d", lw=_lw(opts, 1.1), zorder=7)
                 if opts.get("show_value", True):             # the mean/median value, beside the crossbar
-                    ax.annotate("%.2f" % cen, (x + slot * 0.38, cen), ha="left", va="center",
+                    ax.annotate(_short_value(cen), (x + slot * 0.38, cen), ha="left", va="center",
                                 fontsize=_pt(opts, 7.5), fontweight="bold", color="#12211d", zorder=8,
                                 bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="#cdd6d1", lw=_lw(opts, 0.6), alpha=0.9))
                 if hi == hi:
@@ -3833,7 +4333,8 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     n_units = [v[3] for v in cen_tab.values()]
     key = _sized_key(grouped_key(sub_order, control, scol, pm is not None,
                                  opts.get("_sublabel") or "subgroup", smark=smark), opts)
-    key["note"] = figure_sentence(opts, pm is not None, n_units)
+    key["note"] = (figure_sentence(opts, pm is not None, n_units)
+                   + _left_out_sentence(df, group_order, sub_order, control))
     _lk.attach(fig, key)
     fig.key_placement = "off"
     if opts.get("legend", True):                 # "Place key on figure"
@@ -3949,7 +4450,8 @@ def _write_grouped_report(path, metric, summ, comp, unit, control, args):
     args = args or {}
     unote = ("per-plate means — the plate is the experimental unit (avoids pseudoreplication)"
              if unit == "replicate" else "per-plaque values — pseudoreplicated (plaques of one plate "
-             "are not independent); add a replicate/plate column for defensible stats")
+             "are not independent); add %s for defensible stats"
+             % (_use_plate(args["_unused_plate"]) if args.get("_unused_plate") else "a replicate/plate column"))
     dunn = len(comp) and (comp["test"] == "Dunnett").any()
     L = ["# Grouped control-comparison — %s\n" % metric,
          "_Generated %s · %s_\n" % (_stamp(args), _toolkit_version())]
@@ -3985,7 +4487,8 @@ def _write_grouped_report(path, metric, summ, comp, unit, control, args):
     L.append("> " + paste_sentence(metric, comp=comp, unit=unit, control=control, opts=args))
     L.append("\n## Figure\n")
     L.append(figure_sentence(_plot_opts(args), unit == "replicate" or args.get("_have_rep", False),
-                             list(summ["n_units"]) if "n_units" in summ.columns else None))
+                             list(summ["n_units"]) if "n_units" in summ.columns else None)
+             + args.get("_left_out", ""))
     ws = list(comp.attrs.get("warnings", [])) if hasattr(comp, "attrs") else []
     ns = list(comp.attrs.get("notes", [])) if hasattr(comp, "attrs") else []
     if ws or ns:
@@ -4006,8 +4509,23 @@ def _read_input(args):
     return df, info["note"]
 
 
+def _check_named_columns(raw, args):
+    """The command line's --replicate and --metric must exist even when typed as the default name (L12 stats-2)."""
+    if args.get("_metric_named"):
+        cols = [str(c).strip() for c in raw.columns]
+        if _resolve_col(cols, args["metric"]) is None:
+            raise _metric_error(raw.set_axis(cols, axis=1), cols, args["metric"])
+    if args.get("_replicate_named") and not _no_plates_asked(args.get("replicate")):
+        cols = [str(c).strip() for c in raw.columns]
+        if _resolve_col(cols, args["replicate"]) is None:
+            raise _replicate_error(cols, args["replicate"])
+
+
 def _prov(args):
     prov = {k: v for k, v in args.items() if not k.startswith("_")}
+    # L12 stats-3: `metric` and `unit` record what was measured and tested; these two keep what was
+    # asked for, so that --config with this file repeats the run (_read_config)
+    prov.update(metric_column=args.get("metric"), unit_requested=args.get("unit") or "auto")
     if isinstance(prov.get("data"), pd.DataFrame):
         prov["data"] = "<in-memory table, %d rows>" % len(args["data"])
     return prov
@@ -4105,9 +4623,11 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     computed, draw and save_figure: as in run()."""
     args = {**DEFAULTS, **args}
     raw, parse_note = _read_input(args)
+    _check_named_columns(raw, args)
+    _use_recorded_metric(raw, args)
     df, metric = normalize_grouped(raw, args["group"], args["subgroup"], args["value"],
                                    args["replicate"], args["metric"])
-    notes = data_notes(df)
+    notes = data_notes(df) + _unused_plate_note(df, args) + list(args.get("_config_notes") or [])
     present = list(dict.fromkeys(df["group"]))
     group_order = resolve_order(args.get("order"), present)
     if len(group_order) < len(present):
@@ -4130,8 +4650,9 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     _, log_note = _log_guard(df["value"].values, o)
     if log_note:                                           # CT-R1 SM-F13: say how many are hidden
         notes.append(log_note[0].upper() + log_note[1:] + ".")
-    out = args["out"]; os.makedirs(out, exist_ok=True)
-    mt = _safe(metric)
+    out = _make_folder(args["out"])
+    mt = _file_tag(out, metric)
+    _check_links(out, mt, True, args["formats"])
 
     stats_call = grouped_stats if computed is None else computed.replay(grouped_stats)
     summ, comp, unit, info = stats_call(df, group_order, sub_order, control,
@@ -4160,7 +4681,9 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
         notes.append(cn)
     if rn:
         notes.append(rn)
-    rargs = dict(args, _parse_note=parse_note, _data_notes=notes, _have_rep=unit == "replicate")
+    rargs = dict(args, _parse_note=parse_note, _data_notes=notes, _have_rep=unit == "replicate",
+                 _unused_plate=_unused_plate(df),
+                 _left_out=_left_out_sentence(df, group_order, sub_order, control))
     _write_grouped_report(os.path.join(out, "grouped_report_%s.md" % mt),
                           metric, summ, comp, unit, control, rargs)
     prov = _prov(args)
@@ -4175,6 +4698,9 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     print("[data] " + parse_note)
     for n in notes:
         print("[data] " + n)
+    if mt != _safe(metric):
+        print("[data] The files of %s are named ..._%s, because this folder already has files of another "
+              "measurement named ..._%s." % (metric, mt, _safe(metric)))
     for w in info["warnings"]:
         print("[warn] " + w)
     n_sig = int((comp["p"] < 0.05).sum()) if len(comp) else 0
@@ -4202,8 +4728,10 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     if args.get("subgroup"):
         return run_grouped(args, computed=computed, draw=draw, save_figure=save_figure)
     raw, parse_note = _read_input(args)
+    _check_named_columns(raw, args)
+    _use_recorded_metric(raw, args)
     df, metric = normalize(raw, args["group"], args["value"], args["replicate"], args["metric"])
-    notes = data_notes(df)
+    notes = data_notes(df) + _unused_plate_note(df, args) + list(args.get("_config_notes") or [])
     present = list(dict.fromkeys(df["group"]))
     order = resolve_order(args.get("order"), present)
     if len(order) < len(present):
@@ -4215,8 +4743,9 @@ def run(args, *, computed=None, draw=None, save_figure=None):
         raise StatsError("--control %r is not one of the samples: %s" % (args["control"], ", ".join(map(str, order))))
     o = _plot_opts(args)                                   # option errors before any file is written
     _, log_note = _log_guard(df["value"].values, o)
-    out = args["out"]; os.makedirs(out, exist_ok=True)
-    mt = _safe(metric)                        # suffix outputs by metric so runs don't overwrite
+    out = _make_folder(args["out"])
+    mt = _file_tag(out, metric)               # suffix outputs by metric so runs don't overwrite
+    _check_links(out, mt, False, args["formats"])
 
     stats_call = run_stats if computed is None else computed.replay(run_stats)
     omni, posthoc, unit, have_rep = stats_call(
@@ -4279,7 +4808,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
             notes.append(cn)
     centers = center_table(df, order, o)
     rargs = dict(args, _parse_note=parse_note, _data_notes=notes, _centers=centers,
-                 _annotation_note=ann)
+                 _annotation_note=ann, _unused_plate=_unused_plate(df))
     write_report(os.path.join(out, f"report_{mt}.md"), metric, summ, rep, omni, posthoc, unit, have_rep, rargs)
     if args.get("stats_table", True):
         save_stats_table(summ, os.path.join(out, f"stats_table_{mt}"), metric, unit, args["formats"])
@@ -4297,7 +4826,10 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     print("[data] " + parse_note)
     for n in notes:
         print("[data] " + n)
-    for w in omni.get("warnings", []):
+    if mt != _safe(metric):
+        print("[data] The files of %s are named ..._%s, because this folder already has files of another "
+              "measurement named ..._%s." % (metric, mt, _safe(metric)))
+    for w in omni.get("warnings", []) + omni.get("no_spread", []):
         print("[warn] " + w)
     print(f"[done] {metric}: {omni['test']} {p_text(omni['p'])} (unit={unit}) -> {os.path.abspath(out)}")
     sentence = paste_sentence(metric, summ, omni, unit, have_rep, args, centers=centers)
@@ -4314,14 +4846,79 @@ def _safe(s):
     return "".join(c if c.isalnum() else "_" for c in str(s))
 
 
+def _make_folder(out):
+    """The output folder, made when it is not there; a plain refusal when it cannot be."""
+    try:
+        os.makedirs(out, exist_ok=True)
+    except OSError as e:
+        raise StatsError("could not make the output folder %s (%s). Choose another folder with --out."
+                         % (out, e.strerror or e))
+    return out
+
+
+def _check_link(path, folder, option=" with --out"):
+    """L12 security-1: writing through a symbolic link changes the file it points to, anywhere on the
+    disk. A link out of the output folder is refused (the folder itself may be a link: that is the
+    folder the user chose)."""
+    if not os.path.islink(path):
+        return
+    inside, target = os.path.realpath(folder), os.path.realpath(path)
+    if not target.startswith(os.path.join(inside, "")):
+        raise StatsError("%s is a symbolic link out of the output folder, so writing there would change the "
+                         "file it points to; remove the link or choose another folder%s." % (path, option))
+
+
+def _check_links(out, tag, grouped, formats):
+    """Stop BEFORE anything is written when a file this run writes (or replaces) is such a link."""
+    if grouped:
+        names = ["grouped_summary_%s.csv", "control_comparisons_%s.csv", "grouped_report_%s.md"]
+        figures, tables = ["grouped_%s"], []
+    else:
+        names = ["summary_by_group_%s.csv", "summary_by_replicate_%s.csv", "omnibus_test_%s.csv",
+                 "pairwise_tests_%s.csv", "report_%s.md"]
+        figures, tables = ["violin_%s"], ["stats_table_%s", "pairwise_table_%s"]
+    names += ["run_config_%s.json"] + [f + "_legend_text.txt" for f in figures]
+    for fmt in formats:
+        names += ["%s.%s" % (b, fmt) for b in figures + tables]
+        names += ["%s_legend_key.%s" % (f, str(fmt).lstrip(".")) for f in figures]
+    for name in names:
+        _check_link(os.path.join(out, name % tag), out)
+
+
+def _file_tag(out, metric):
+    """The suffix of a run's file names: _safe(metric), and when the folder already holds the files of
+    ANOTHER metric under that suffix ("sig+" and "sig-" are both "sig_"), _2, _3 ... (L12 stats-17).
+    A repeated run finds its own suffix again: run_config_<suffix>.json names the metric."""
+    tag, n = _safe(metric), 1
+    while True:
+        try:
+            with open(os.path.join(out, "run_config_%s.json" % tag), encoding="utf-8") as fh:
+                owner = json.load(fh).get("metric")
+        except (OSError, ValueError, AttributeError):       # none there, or not one of ours
+            return tag
+        if owner is None or owner == metric:
+            return tag
+        n += 1
+        tag = "%s_%d" % (_safe(metric), n)
+
+
+DEFAULT_OUT = "plaque_stats_out"
+
+
 def build_args():
+    # L12 stats-3: every option's default is None ("not typed"), so that only what was typed overrides
+    # a --config file; the real defaults are DEFAULTS and DEFAULT_OUT
     p = argparse.ArgumentParser(description="Publication-ready violin plots + stats for plaque data.")
     p.add_argument("data", nargs="?", help="input CSV/TSV/XLSX (tidy — see the header of this file); "
                                            "comma, semicolon or tab separated; decimal commas are read")
-    p.add_argument("--config", help="JSON config file (overrides defaults; CLI flags override it)")
+    p.add_argument("--config", help="JSON config file (overrides defaults; CLI flags override it); the "
+                                    "run_config_<metric>.json of an earlier run repeats that run (the "
+                                    "folder comes from --out, never from the config file)")
     p.add_argument("--make-example", action="store_true", help="write example + template CSVs and exit")
     p.add_argument("--group"); p.add_argument("--value"); p.add_argument("--replicate")
-    p.add_argument("--metric"); p.add_argument("--out", default="plaque_stats_out")
+    p.add_argument("--metric", help="LONG files: the COLUMN that says what each row measures (default: metric); "
+                                    "--value picks one of its measurements")
+    p.add_argument("--out", help="output folder (default: %s)" % DEFAULT_OUT)
     p.add_argument("--subgroup", help="second factor (e.g. host) — switches to grouped "
                                       "control-comparison mode (paired violins within each group)")
     p.add_argument("--control", help="grouped mode: the control level of --subgroup that the others "
@@ -4359,22 +4956,23 @@ def build_args():
     p.add_argument("--formats", help="comma-separated: png,svg,pdf,tiff")
     p.add_argument("--width", type=float); p.add_argument("--height", type=float)
     p.add_argument("--dpi", type=int); p.add_argument("--seed", type=int)
-    p.add_argument("--log-y", dest="log_y", action="store_true",
+    p.add_argument("--log-y", dest="log_y", action="store_true", default=None,
                    help="log y axis (refused when values are <= 0, see below)")
-    p.add_argument("--log-y-drop-nonpositive", dest="log_y_drop_nonpositive", action="store_true",
+    p.add_argument("--log-y-drop-nonpositive", dest="log_y_drop_nonpositive", action="store_true", default=None,
                    help="with --log-y: hide values <= 0 on the figure (counted on the figure and in "
                         "the report; they stay in the statistics)")
-    p.add_argument("--no-points", dest="show_points", action="store_false")
+    p.add_argument("--no-points", dest="show_points", action="store_false", default=None)
     p.add_argument("--theme", choices=["clean", "grid"])
     p.add_argument("--center", choices=["mean", "median"], help="group summary marker (default mean)")
     p.add_argument("--error", choices=["auto", "sd", "sem", "ci95", "iqr", "none"],
                    help="error bar: auto (sem for mean, iqr for median); with median only iqr, "
                         "ci95 (seeded plate bootstrap of the median) or none")
-    p.add_argument("--no-n", dest="show_n", action="store_false", help="hide the n-plaques labels")
-    p.add_argument("--no-value", dest="show_value", action="store_false",
+    p.add_argument("--no-n", dest="show_n", action="store_false", default=None,
+                   help="hide the n-plaques labels")
+    p.add_argument("--no-value", dest="show_value", action="store_false", default=None,
                    help="hide the mean/median value label")
-    p.add_argument("--frame", dest="frame", action="store_true", help="box the plot (all 4 spines)")
-    p.add_argument("--no-stats-table", dest="stats_table", action="store_false",
+    p.add_argument("--frame", dest="frame", action="store_true", default=None, help="box the plot (all 4 spines)")
+    p.add_argument("--no-stats-table", dest="stats_table", action="store_false", default=None,
                    help="skip the descriptive-stats table PNG")
     p.add_argument("--legend-key", dest="legend_key", action="store_true", default=None,
                    help="write <figure>_legend_key.<fmt> + <figure>_legend_text.txt beside the "
@@ -4384,6 +4982,61 @@ def build_args():
     p.add_argument("--no-legend", dest="legend", action="store_false", default=None,
                    help="do not place the key on the figure itself")
     return p
+
+
+# L12 stats-3: what a --config file may hold: the options, and what run() and the apps record beside them
+_CONFIG_OPTIONS = set(DEFAULTS) | {"out", "sub_order", "size_scale"}
+_CONFIG_RECORD = {"data", "mode", "groups", "subgroups", "metric_column", "unit_requested", "versions",
+                  "p_floor", "figure_size_in_final", "figure_size_in", "figure_size_asked_in",
+                  "figure_size_note", "source", "toolkit_version"}
+
+
+def _read_config(path):
+    """(options, notes) of a --config file: one written by hand, or the run_config_<metric>.json of an
+    earlier run, which gives the options of that run again."""
+    base = os.path.basename(str(path))
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            cfg = json.load(fh)
+    except OSError as e:
+        raise StatsError("could not open the config file %s (%s)." % (base, e.strerror or e))
+    except ValueError as e:
+        raise StatsError("the config file %s is not valid JSON (%s)." % (base, e))
+    if not isinstance(cfg, dict):
+        raise StatsError('the config file %s must hold one JSON object, e.g. {"value": "diameter_mm"}.' % base)
+    opts, notes = {k: v for k, v in cfg.items() if k in _CONFIG_OPTIONS}, []
+    unknown = [k for k in cfg if k not in _CONFIG_OPTIONS and k not in _CONFIG_RECORD]
+    if unknown:
+        import difflib
+        said = []
+        for k in unknown:
+            near = difflib.get_close_matches(str(k).lower().replace("-", "_"), sorted(_CONFIG_OPTIONS), 1)
+            said.append("%r%s" % (k, " (did you mean %r?)" % near[0] if near else ""))
+        notes.append("Not used: the config file %s has %s this program does not know: %s."
+                     % (base, "a key" if len(unknown) == 1 else "keys", ", ".join(said)))
+    if "versions" in cfg:                                  # a record of a run
+        if "metric_column" in cfg:
+            opts["metric"] = cfg["metric_column"]
+        else:                                              # written before 2026-12: the column is not in it
+            if opts.get("value") is None:                  # what was measured, for _use_recorded_metric()
+                opts["_recorded_metric"] = opts.get("metric")
+            opts["metric"] = DEFAULTS["metric"]
+        opts["unit"] = cfg.get("unit_requested") or opts.get("unit")
+    return opts, notes
+
+
+def _use_recorded_metric(raw, args):
+    """A run_config written before 2026-12 names what was measured (`metric`) but not always a --value. It
+    is the value when this file has such a column or metric; else the automatic choice, as before."""
+    name = args.get("_recorded_metric")
+    if name is None or args.get("value") is not None:
+        return
+    cols = [str(c).strip() for c in raw.columns]
+    mcol = _resolve_col(cols, args.get("metric") or DEFAULTS["metric"])
+    if _resolve_col(cols, name) is not None or (
+            mcol is not None and cols.count(mcol) == 1
+            and str(name) in set(_labels(raw.iloc[:, cols.index(mcol)]).dropna())):
+        args["value"] = name
 
 
 def main(argv=None):
@@ -4396,8 +5049,14 @@ def main(argv=None):
 
     args = dict(DEFAULTS)
     if ns.config:
-        with open(ns.config) as fh:
-            args.update(json.load(fh))
+        opts, args["_config_notes"] = _read_config(ns.config)
+        # the folder comes from the command line only: a config's `out` is where ANOTHER run wrote (a repeat
+        # would replace its files), or the name of the ZIP a run_config was taken from
+        folder = opts.pop("out", None)
+        if folder is not None:
+            print("[data] The output folder in the config file (%s) is not used: the files go to %s%s."
+                  % (folder, ns.out or DEFAULT_OUT, "" if ns.out else "; --out names another folder"))
+        args.update(opts)
     for k, v in vars(ns).items():
         if v is not None and k not in ("config", "make_example"):
             args[k] = v
@@ -4408,7 +5067,9 @@ def main(argv=None):
             args[listy] = [x.strip() for x in args[listy].split(",") if x.strip()]
     if isinstance(args.get("palette"), str):
         args["palette"] = clean_palette(args["palette"])          # CT-R1 web F13: ';', no '#'
+    args["out"] = ns.out or DEFAULT_OUT
     args["data"] = ns.data
+    args["_replicate_named"], args["_metric_named"] = ns.replicate is not None, ns.metric is not None
     args["_stamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")
     run(args)
 

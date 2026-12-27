@@ -4,6 +4,7 @@ attribute swapping, and one definition of the journal figure sizes.
 Synthetic inputs with a fixed seed and the shipped example only."""
 import contextlib
 import functools
+import importlib.util
 import io
 import json
 import os
@@ -30,6 +31,16 @@ if not hasattr(ps, "run"):                                  # the folder was imp
     from plaque_stats import plaque_stats as ps  # noqa: E402
 
 EXAMPLE = os.path.join(ROOT, "plaque_stats", "example_data_long.csv")
+
+
+def _web_app():
+    """plaque_stats/app_py.py by its path: the agreement app is called app_py.py too, and another test file
+    of the same run may have put that folder first."""
+    spec = importlib.util.spec_from_file_location("l12_analyze3_stats_app",
+                                                  os.path.join(ROOT, "plaque_stats", "app_py.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _wide():
@@ -204,7 +215,7 @@ def _save_as(monkeypatch, path):
 @pytest.mark.parametrize("preset", ["single", "double"])
 def test_a_preset_gives_the_same_size_and_text_in_the_desktop_web_and_run(tab, monkeypatch, tmp_path,
                                                                           preset):
-    import app_py as web
+    web = _web_app()
     import test_l12_stats2 as web_case
     tab.size_sel.setCurrentIndex(tab.size_sel.findData(preset))
     p = ps.SIZE_PRESETS[preset]

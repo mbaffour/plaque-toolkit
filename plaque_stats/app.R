@@ -306,8 +306,14 @@ center_table <- function(d, rm = NULL, center = "mean", error = "auto", unit = "
 # what the bar and whisker ARE, in the Python engine's words (figure_sentence())
 err_words <- c(sd = "SD", sem = "SEM", ci95 = "95 % CI", iqr = "IQR (25th to 75th percentile)")
 figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n = TRUE, n_units = NULL,
-                            unit = "auto") {
+                            unit = "auto", log_y = FALSE) {
   error <- effective_error(center, error)
+  # L12 stats-15, as in plaque_stats.py. (Without plates the box is drawn from the logarithms, as ggplot2
+  # does on a log axis, so only the tests are named.)
+  log_txt <- if (!isTRUE(log_y)) NULL
+    else if (!superplot) "The y axis is logarithmic, but the tests are on the untransformed values."
+    else if (identical(center, "median")) "The y axis is logarithmic, but the medians and tests are on the untransformed values."
+    else "The y axis is logarithmic, but the means and tests are on the untransformed values (arithmetic, not geometric means)."
   bits <- character(0)
   if (superplot) {
     bits <- c("Violins: all plaques.", if (show_points) "Small points: single plaques.", "Large points: plate means.")
@@ -328,12 +334,12 @@ figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n
       bar <- if (identical(ns, 1L)) "the single plate mean" else paste0("mean of the ", ntxt, "plate means")
       wh <- if (error %in% names(err_words)) paste(err_words[[error]], "of the plate means") else NULL
     }
-    bits <- c(bits, paste0("Bar: ", bar, "."), if (!is.null(wh)) paste0("Whisker: ", wh, ".") else "No whisker.")
+    bits <- c(bits, paste0("Bar: ", bar, "."), if (!is.null(wh)) paste0("Whisker: ", wh, ".") else "No whisker.", log_txt)
     if (show_n) bits <- c(bits, "n = plaques, N = plates.")
   } else {
     # no plates: this app draws a thin box (median and quartiles) over the violin, whatever the centre
     bits <- c(paste0("Violins", if (show_points) " and points" else "", ": all plaques."),
-              "Box: median and IQR (25th to 75th percentile) of the plaques; its whiskers reach the furthest plaque within 1.5 x IQR.")
+              "Box: median and IQR (25th to 75th percentile) of the plaques; its whiskers reach the furthest plaque within 1.5 x IQR.", log_txt)
     if (show_n) bits <- c(bits, "n = plaques.")
   }
   paste(bits, collapse = " ")
@@ -400,6 +406,85 @@ stop_data <- function(...) stop(structure(class = c("plaque_data_problem", "erro
                                           list(message = paste0(...), call = NULL)))
 NUM_RE <- "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][+-]?[0-9]+)?$"
 COMMA_NUM_RE <- "^[+-]?[0-9]+,[0-9]+$"
+# L12 stats-1 / stats-x1: "1,210" can be 1210 or 1.21. What a mark means is decided once per COLUMN from
+# all its cells; the patterns, the rules and the texts are those of number_marks() in plaque_stats.py.
+COMMA_GROUPS_RE <- "^[+-]?[1-9][0-9]{0,2}(,[0-9]{3})+(\\.[0-9]+)?$"
+POINT_GROUPS_RE <- "^[+-]?[1-9][0-9]{0,2}(\\.[0-9]{3})+(,[0-9]+)?$"
+mark_facts <- function(x) {
+  x <- unique(x[nzchar(x)]); filled <- length(x); x <- x[grepl("[0-9]", x)]
+  c3 <- grepl("^[+-]?[1-9][0-9]{0,2},[0-9]{3}$", x); p3 <- grepl("^[+-]?[1-9][0-9]{0,2}\\.[0-9]{3}$", x)
+  num <- grepl(NUM_RE, x); dec <- grepl(COMMA_NUM_RE, x)
+  cg <- grepl(COMMA_GROUPS_RE, x) & !c3; pg <- grepl(POINT_GROUPS_RE, x) & !p3
+  list(comma3 = x[c3], point3 = x[p3], comma_groups = any(cg), point_groups = any(pg),
+       comma_decimal = any(dec & !c3),
+       # a decimal comma that cannot be a thousands separator: 1,5  12,25  0,532  1.210,5
+       comma_proof = utils::head(x[(dec & !c3) | (pg & grepl(",", x, fixed = TRUE))], 1),
+       point_decimal = utils::head(x[num & grepl(".", x, fixed = TRUE) & !p3], 1),
+       integer3 = any(grepl("^[+-]?[0-9]{3,}$", x)),
+       numbers = length(x) > 0 && 2 * sum(num | dec | cg | pg) >= filled)
+}
+# names that hold labels: LABEL_COLUMN_NAMES in plaque_stats.py. A plate called "1,2" proves nothing
+# about how the file writes numbers.
+LABEL_NAMES <- c("group", "subgroup", "replicate", "plate", "sample", "host", "phage", "strain", "condition",
+                 "treatment", "metric", "name", "label", "id", "rep")
+# list(kind, examples): "" as always; "comma" / "point" separate thousands; "comma-decimal" decimal commas, as
+# another column shows; "point-decimal" read as decimals, with a note; "comma?" / "point?" ambiguous: refused
+# when the column is analysed. settled_by, points: what the other columns show, see column_marks()
+number_marks <- function(f, delim, settled_by = NULL, points = FALSE) {
+  res <- function(kind, ex = character(0)) list(kind = kind, examples = ex)
+  c3 <- f$comma3; p3 <- f$point3; semi <- delim == ";"
+  comma_is_decimal <- f$comma_decimal || f$point_groups
+  point_is_decimal <- length(f$point_decimal) > 0 || f$comma_groups
+  if (comma_is_decimal && point_is_decimal)                    # both ways of writing in one column
+    return(if (length(c3) || length(p3)) res("comma?", utils::head(c(c3, p3), 2)) else res(""))
+  if (point_is_decimal) {
+    if (f$comma_groups || (length(c3) && !semi)) return(res("comma", c3))
+    return(if (length(c3)) res("comma?", c(c3[1], c(p3, f$point_decimal)[1])) else res(""))
+  }
+  if (comma_is_decimal) {
+    if (f$point_groups || (length(p3) && semi)) return(res("point", p3))
+    return(if (length(p3)) res("point?", utils::head(c(p3, c3), 2)) else res(""))
+  }
+  other <- if (points) NULL else settled_by                    # what the rest of the file settles
+  if (length(c3) && length(p3)) return(res(if (is.null(other)) "comma?" else "point?", c(c3[1], p3[1])))
+  if (length(c3)) {
+    if (semi) return(if (points) res("comma?", utils::head(c3, 2)) else res(""))
+    return(if (is.null(other)) res("comma?", utils::head(c3, 2)) else res("comma-decimal", c(c3[1], other)))
+  }
+  if (length(p3)) {
+    if (!is.null(other)) return(res("point?", utils::head(p3, 2)))
+    if (semi) return(if (f$integer3 && !points) res("point?", utils::head(p3, 2)) else res("point-decimal", p3))
+  }
+  res("")
+}
+# number_marks() of column `nm`, with what the other columns of the file show (_column_marks() in Python)
+column_marks <- function(facts, nm, delim) {
+  others <- facts[names(facts) != nm]
+  evid <- vapply(names(others), function(n) others[[n]]$numbers && !tolower(trimws(n)) %in% LABEL_NAMES, TRUE)
+  commas <- vapply(others, function(f) length(f$comma_proof) > 0, TRUE)
+  points <- vapply(others, function(f) length(f$point_decimal) > 0 || f$comma_groups, TRUE)
+  by <- names(others)[commas & evid]
+  if (delim == ";") { by <- c(by, names(others)[commas & !evid]); points <- points & evid }
+  number_marks(facts[[nm]], delim, if (length(by)) c(by[1], others[[by[1]]]$comma_proof), any(points))
+}
+marks_problem <- function(col, kind, ex) {
+  one <- ex[1]; whole <- gsub("[,.]", "", one); point <- sub(",", ".", one, fixed = TRUE)
+  paste0("The numbers in column '", col, "' are ambiguous: ", paste0('"', ex, '"', collapse = " and "),
+         " could be thousands (", whole, ") or decimals (", point, "), and the file does not settle which. ",
+         "Write them without a thousands separator (", whole, ") or, if they are decimals, with a decimal ",
+         if (kind == "comma?") paste0("point (", point, ")") else paste0("comma (", sub(".", ",", one, fixed = TRUE), ")"),
+         ", and read the file again.")
+}
+marks_note <- function(col, kind, ex) {
+  if (kind == "comma-decimal")
+    return(paste0("Commas in '", col, "' were taken as decimal commas (", ex[1], " = ", sub(",", ".", ex[1], fixed = TRUE),
+                  "), because column '", ex[2], "' has decimal commas that cannot be thousands (", ex[3], ")"))
+  if (kind == "point-decimal")
+    return(paste0("Points in '", col, "' were read as decimal points (", ex[1],
+                  "); if they separate thousands, write the numbers without them"))
+  paste0(if (kind == "comma") "Commas" else "Points", " in '", col, "' were read as thousands separators",
+         if (length(ex)) paste0(" (", ex[1], " = ", gsub("[,.]", "", ex[1]), ")"))
+}
 
 read_plaque_table <- function(path, name = basename(path)) {
   size <- suppressWarnings(file.size(path))
@@ -473,9 +558,23 @@ read_plaque_table <- function(path, name = basename(path)) {
   if (!nrow(df))
     stop_data("'", name, "' has a header row (", paste(names(df), collapse = ", "),
               ") but no data rows. Add one row per plaque and upload it again.")
+  facts <- lapply(df, mark_facts)                              # L12 stats-1: what the marks mean
   # numbers written with a decimal comma
   for (nm in names(df)) {
     x <- df[[nm]]; filled <- nzchar(x)
+    m <- column_marks(facts, nm, delim)
+    if (nzchar(m$kind)) {
+      grouped <- grepl(if (startsWith(m$kind, "comma")) COMMA_GROUPS_RE else POINT_GROUPS_RE, x)
+      if (tolower(nm) %in% c(GROUP_NAMES, REPLICATE_NAMES, "metric") ||      # a label stays as typed
+          sum(grouped | grepl(NUM_RE, x) | grepl(COMMA_NUM_RE, x)) < 0.5 * sum(filled)) next
+      if (endsWith(m$kind, "?")) {            # tidy_plaque_data() refuses it when it is the value column
+        attr(df[[nm]], "ambiguous") <- marks_problem(nm, m$kind, m$examples)
+        next
+      }
+      if (m$kind %in% c("comma", "point")) x[grouped] <- gsub(if (m$kind == "comma") "," else ".", "", x[grouped], fixed = TRUE)
+      df[[nm]] <- x
+      notes <- c(notes, marks_note(nm, m$kind, m$examples))
+    }
     comma <- grepl(COMMA_NUM_RE, x); dot <- grepl(NUM_RE, x)
     if (!any(comma) || sum(comma | dot) < 0.5 * sum(filled)) next
     # CT-R2 F3: a comma inside a cell of a comma-separated file can only come from quotes
@@ -490,6 +589,7 @@ read_plaque_table <- function(path, name = basename(path)) {
 # share of the filled cells of a column that are numbers; numeric columns count fully
 numeric_share <- function(x) {
   if (is.numeric(x)) return(if (any(is.finite(x))) 1 else 0)
+  if (!is.null(attr(x, "ambiguous"))) return(1)       # offered as a value column, then refused by name
   x <- trimws(as.character(x)); x <- x[!is.na(x) & nzchar(x)]
   if (!length(x)) return(0)
   mean(is.finite(suppressWarnings(as.numeric(x))))
@@ -521,6 +621,30 @@ check_plaque_table <- function(df, name = "the file") {
   invisible(TRUE)
 }
 
+# As _refuse_pooled() in plaque_stats.py: the rows to plot may hold ONE measurement only. A column says what
+# the rows measure when it is called metric, when it holds a measurement of this toolkit, or, beside a
+# `value` column, when it has one of the usual other names.
+refuse_pooled <- function(df, vcol, group, replicate, mcol = NULL) {
+  filled <- nzchar(trimws(as.character(df[[vcol]]))) & !is.na(df[[vcol]])
+  for (nm in setdiff(names(df), c(vcol, group, mcol))) {
+    x <- df[[nm]]; if (is.numeric(x)) next
+    mets <- unique(trimws(as.character(x[filled]))); mets <- mets[!is.na(mets) & nzchar(mets)]
+    low <- tolower(trimws(nm))
+    if (length(mets) < 2) next
+    if (low != "metric" && !anyNA(suppressWarnings(as.numeric(mets)))) next
+    sure <- low == "metric" || any(tolower(mets) %in% names(COLUMN_NAMES))
+    likely <- low %in% c("metrics", "measure", "measurement", "variable", "parameter", "quantity") &&
+      tolower(vcol) == "value" && !identical(nm, replicate)
+    if (!sure && !likely) next
+    rename <- c(if (tolower(vcol) != "value") sprintf("'%s' to 'value'", vcol), if (low != "metric") sprintf("'%s' to 'metric'", nm))
+    stop_data("Column '", nm, "' holds ", length(mets), " metrics (", paste(utils::head(mets, 8), collapse = ", "),
+              if (length(mets) > 8) ", ...", ") and '", vcol, "' has the numbers of all of them; pooling them would mix units. ",
+              if (length(rename)) paste0("Rename the column ", paste(rename, collapse = " and "), " in the file, load it again and choose the metric.")
+              else "Choose another replicate column.",
+              " (If '", nm, "' is not what the rows measure, rename it.)")
+  }
+}
+
 # tidy frame (group factor, replicate, value) from a raw table; attr "info" says what was left
 # out and why, so the app can tell the user instead of dropping rows silently
 tidy_plaque_data <- function(df, group, replicate = NULL, value = NULL, metric = NULL, order = "") {
@@ -529,6 +653,9 @@ tidy_plaque_data <- function(df, group, replicate = NULL, value = NULL, metric =
   d$replicate <- if (!is.null(replicate) && !identical(replicate, "(none)") && replicate %in% names(df))
     as.character(df[[replicate]]) else NA_character_
   vcol <- if (!is.null(lc)) lc$value else value
+  refuse_pooled(if (is.null(lc)) df else df[as.character(df[[lc$metric]]) %in% metric, , drop = FALSE],
+                vcol, group, replicate, lc$metric)
+  if (!is.null(attr(df[[vcol]], "ambiguous"))) stop_data(attr(df[[vcol]], "ambiguous"))
   raw_val <- trimws(as.character(df[[vcol]])); raw_val[is.na(raw_val)] <- ""
   # a numeric column is used as it is (no round trip through text); a text column is parsed
   d$value <- if (is.numeric(df[[vcol]])) as.numeric(df[[vcol]]) else suppressWarnings(as.numeric(raw_val))
@@ -586,8 +713,31 @@ tidy_plaque_data <- function(df, group, replicate = NULL, value = NULL, metric =
 # Statistics: a port of run_stats() in plaque_stats.py (the reference). Where the two could
 # differ the Python rule is followed and named here with the finding it answers.
 # ---------------------------------------------------------------------------------------------
-fmt_p <- function(p) {                          # as _fmt_p(): "n/a", "< 0.001" or 3 decimals
-  vapply(p, function(v) if (is.na(v)) "n/a" else if (v < 1e-3) "< 0.001" else formatC(v, format = "f", digits = 3), "")
+P_STARS <- c(0.05, 0.01, 0.001)
+fmt_p <- function(p) {                          # as fmt_p() in Python: "n/a", "< 0.001" or 3 decimals
+  vapply(p, function(v) {
+    if (is.na(v)) return("n/a")
+    if (v < 1e-3) return("< 0.001")
+    for (nd in 3:20) {      # L12 stats-19: more decimals where rounding would cross a star's threshold
+      text <- formatC(v, format = "f", digits = nd)
+      if (identical(v < P_STARS, as.numeric(text) < P_STARS)) break
+    }
+    text
+  }, "")
+}
+# L12 stats-7, as _decimals() / _short_value() in plaque_stats.py: two decimals from 0.1 up, as always;
+# below that as many as give each of the values two significant digits
+decimals_for <- function(cen, ...) {
+  v <- signif(abs(c(cen, ...)), 12); v <- v[is.finite(v)]
+  if (!length(v) || is.na(cen) || abs(cen) >= 0.1) return(2L)
+  small <- v[v > 0 & v < 0.1 & v > 1e-6 * max(v)]
+  as.integer(min(15, max(2, 1 - floor(log10(small)))))
+}
+num_text <- function(x, nd) if (is.na(x)) "n/a" else sprintf("%.*f", nd, x)     # one value has no SD / SEM
+short_value <- function(x) num_text(x, decimals_for(x))
+plus_minus <- function(cen, half) {             # "2.59 ± 0.06", "0.0021 ± 0.0003"
+  nd <- decimals_for(cen, half)
+  paste(num_text(cen, nd), "\u00b1", num_text(half, nd))
 }
 # "1 plate" / "3 plates" (click-through round 4, N3: the sentence printed "1 plates")
 n_word <- function(n, word) sprintf("%d %s%s", as.integer(n), word, if (isTRUE(n == 1)) "" else "s")
@@ -596,8 +746,15 @@ p_eq <- function(p) {                           # "p < 0.001" / "p = 0.004" / "p
   f <- fmt_p(p); if (startsWith(f, "<")) paste("p", f) else paste("p =", f)
 }
 fmt_p3 <- function(p) {                         # CT-R1 F19: tables, 3 significant digits
-  vapply(p, function(v) if (is.na(v)) "n/a" else if (v < 1e-3) "< 0.001"
-         else formatC(signif(v, 3), digits = 3, format = "g", flag = "#"), "")
+  vapply(p, function(v) {
+    if (is.na(v)) return("n/a")
+    if (v < 1e-3) return("< 0.001")
+    for (nd in 3:17) {                          # L12 stats-19: never "0.0500" beside a star
+      text <- formatC(signif(v, nd), digits = nd, format = "g", flag = "#")
+      if (identical(v < P_STARS, as.numeric(text) < P_STARS)) break
+    }
+    text
+  }, "")
 }
 p_stars <- function(p) {                        # CT-R1 F11: three stars at most, as stars()
   vapply(p, function(v) if (is.na(v)) "n/a" else if (v < 1e-3) "***" else if (v < 1e-2) "**"
@@ -774,6 +931,31 @@ spread_check <- function(groups, unit_word = "plates") {
 # unit: auto | replicate | plaque; parametric: auto | parametric | nonparametric;
 # equal_var: auto (Welch ANOVA + Games-Howell when Levene p < 0.05) | yes (classic ANOVA +
 # Tukey always) | no (Welch + Games-Howell always). Returns the unit that was ACTUALLY tested.
+# L12 stats-9, as _flat() / _no_spread() in plaque_stats.py: a p-value that assumes a spread rests on
+# samples without any (heavily rounded or copied values). No number changes. groups: the tested samples.
+is_flat <- function(v) length(v) >= 2 && diff(range(v)) <= 1e-12 * max(abs(v))
+no_spread <- function(groups, p, parametric, uw) {
+  flat <- names(groups)[vapply(groups, is_flat, TRUE)]
+  res <- function(text = NULL, clause = "") list(text = text, clause = clause)
+  if (!isTRUE(parametric) || !length(flat) || length(groups) < 2) return(res())
+  same <- sprintf("every %s has the same value", if (uw == "plate") "plate mean" else "plaque")
+  check <- "Check whether the values were rounded or copied."
+  and <- if (length(flat) > 1) paste(paste(flat[-length(flat)], collapse = ", "), "and", flat[length(flat)]) else flat
+  if (length(flat) == length(groups)) {
+    if (!is.na(p)) return(res(sprintf(paste("No spread: in %s %s. The test judges a difference by that spread, so its p-value is",
+                                            "not meaningful here. %s"), and, same, check),
+                              "this p-value is not meaningful, because no sample has any spread"))
+    # (R's t-test refuses such data, where the Python engine reports a p-value of 0)
+    if (length(unique(signif(vapply(groups, mean, 0), 12))) > 1)
+      return(res(sprintf("No spread: in %s %s. The test judges a difference by that spread, so there is no p-value. %s",
+                         and, same, check), "no p-value, because no sample has any spread"))
+  } else if (length(groups) == 2 && !is.na(p)) {
+    return(res(sprintf(paste("No spread: in %s %s, so the p-value rests on the spread of %s alone; treat it with",
+                             "caution. %s"), flat, same, setdiff(names(groups), flat), check),
+               sprintf("%s has no spread, so treat this p-value with caution", flat)))
+  }
+  res()
+}
 plaque_run_stats <- function(d, unit = "auto", parametric = "auto", equal_var = "auto") {
   lev <- levels(d$group); k <- length(lev)
   rm <- if (all(is.na(d$replicate))) NULL else
@@ -972,7 +1154,9 @@ plaque_run_stats <- function(d, unit = "auto", parametric = "auto", equal_var = 
     sd = unname(vapply(groups, function(v) if (length(v) > 1) stats::sd(v) else NA_real_, 0)),
     stringsAsFactors = FALSE)
   out$unit_stats$sem <- out$unit_stats$sd / sqrt(out$unit_stats$n)
-  out$warnings <- warns
+  flat <- no_spread(groups[ns >= 2], out$p, use_param, if (unit == "replicate") "plate" else "plaque")
+  out$no_spread_clause <- flat$clause
+  out$warnings <- c(warns, flat$text)
   out$notes <- notes
   out
 }
@@ -999,7 +1183,7 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
   if (identical(center, "median") && !is.null(ct)) return(median_sentence(metric, summ, st, ct, error))
   nm <- sentence_name(metric); metric <- nm$name; u <- nm$unit
   k <- nrow(summ)
-  f2 <- function(x) if (is.na(x)) "n/a" else sprintf("%.2f", x)     # one value has no SD / SEM
+  caution <- if (nzchar(st$no_spread_clause %||% "")) sprintf(" (Note: %s.)", st$no_spread_clause) else ""   # L12 stats-9
   if (k < 2)
     return(sprintf("%s: only one sample (%s) has data, so nothing was compared.", metric,
                    paste(summ$group, collapse = ", ")))
@@ -1012,30 +1196,30 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
                                        if (st$unit == "replicate") "plate" else "plaque"))
     }
     if (st$unit == "replicate")
-      return(sprintf("%s in %s was %s ± %s%s (mean ± SEM of %s; %s) vs %s %s ± %s%s (%s; %s); %s on plate means, %s%s.",
-                     metric, summ$group[1], f2(us$mean[1]), f2(us$sem[1]), u,
+      return(sprintf("%s in %s was %s%s (mean ± SEM of %s; %s) vs %s %s%s (%s; %s); %s on plate means, %s%s.%s",
+                     metric, summ$group[1], plus_minus(us$mean[1], us$sem[1]), u,
                      if (us$n[1] == 1) "1 plate mean" else sprintf("%d plate means", us$n[1]),
                      n_word(summ$n[1], "plaque"),
-                     summ$group[2], f2(us$mean[2]), f2(us$sem[2]), u, n_word(us$n[2], "plate"),
-                     n_word(summ$n[2], "plaque"), st$test, p_eq(st$p), d_txt))
+                     summ$group[2], plus_minus(us$mean[2], us$sem[2]), u, n_word(us$n[2], "plate"),
+                     n_word(summ$n[2], "plaque"), st$test, p_eq(st$p), d_txt, caution))
     nfmt <- function(i) paste0(sprintf("n=%d", summ$n[i]),
                                if (st$have_rep) paste0(", ", n_word(summ$n_plates[i], "plate")) else " plaques")
-    return(sprintf("%s in %s was %s ± %s%s (%s) vs %s %s ± %s%s (%s); %s, %s%s.",
-                   metric, summ$group[1], f2(summ$mean[1]), f2(summ$sd[1]), u, nfmt(1),
-                   summ$group[2], f2(summ$mean[2]), f2(summ$sd[2]), u, nfmt(2), st$test, p_eq(st$p), d_txt))
+    return(sprintf("%s in %s was %s%s (%s) vs %s %s%s (%s); %s, %s%s.%s",
+                   metric, summ$group[1], plus_minus(summ$mean[1], summ$sd[1]), u, nfmt(1),
+                   summ$group[2], plus_minus(summ$mean[2], summ$sd[2]), u, nfmt(2), st$test, p_eq(st$p), d_txt, caution))
   }
   # three or more samples: each sample's numbers for the unit that was tested, then the test
   us <- st$unit_stats
   post <- if (is.na(st$posthoc)) "" else paste0("; pairwise comparisons: ", st$posthoc)
   if (st$unit == "replicate") {
-    items <- sprintf("%s %s ± %s%s (%s; %s)", summ$group, vapply(us$mean, f2, ""), vapply(us$sem, f2, ""), u,
+    items <- sprintf("%s %s%s (%s; %s)", summ$group, mapply(plus_minus, us$mean, us$sem), u,
                      vapply(us$n, n_word, "", "plate"), vapply(summ$n, n_word, "", "plaque"))
-    return(sprintf("%s (mean ± SEM of plate means; n = plates, plaques in brackets): %s. %s on plate means across %d groups, %s%s.",
-                   metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post))
+    return(sprintf("%s (mean ± SEM of plate means; n = plates, plaques in brackets): %s. %s on plate means across %d groups, %s%s.%s",
+                   metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post, caution))
   }
-  items <- sprintf("%s %s ± %s%s (n=%d plaques)", summ$group, vapply(summ$mean, f2, ""), vapply(summ$sd, f2, ""), u, summ$n)
-  sprintf("%s (mean ± SD per plaque): %s. %s across %d groups, %s%s. NOTE: the unit tested was the plaque (pseudoreplication; plaques from one plate are not independent), so add plate replicates.",
-          metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post)
+  items <- sprintf("%s %s%s (n=%d plaques)", summ$group, mapply(plus_minus, summ$mean, summ$sd), u, summ$n)
+  sprintf("%s (mean ± SD per plaque): %s. %s across %d groups, %s%s. NOTE: the unit tested was the plaque (pseudoreplication; plaques from one plate are not independent), so add plate replicates.%s",
+          metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post, caution)
 }
 
 # CT-R3 F5: the paste-ready sentence for --center median, worded as paste_sentence() in plaque_stats.py
@@ -1051,11 +1235,14 @@ median_sentence <- function(metric, summ, st, ct, error = "auto") {
   repl <- identical(st$unit, "replicate")
   on <- if (repl) "plate means" else "single plaques (pseudoreplicated: plaques of one plate are not independent)"
   nun <- st$n_per_group
+  caution <- if (nzchar(st$no_spread_clause %||% "")) sprintf(" (Note: %s.)", st$no_spread_clause) else ""   # L12 stats-9
   val <- function(g) {
     r <- ct[as.character(ct$group) == g, ]
     if (!nrow(r) || is.na(r$cen)) return("n/a")
-    paste0(if (error == "iqr" && is.finite(r$lo) && is.finite(r$hi) && r$hi > r$lo)
-      sprintf("%.2f (%.2f\u2013%.2f)", r$cen, r$lo, r$hi) else sprintf("%.2f", r$cen), u)
+    paste0(if (error == "iqr" && is.finite(r$lo) && is.finite(r$hi) && r$hi > r$lo) {
+      nd <- decimals_for(r$cen, r$lo, r$hi)
+      sprintf("%.*f (%.*f\u2013%.*f)", nd, r$cen, nd, r$lo, nd, r$hi)
+    } else short_value(r$cen), u)
   }
   nn <- function(i) {
     g <- as.character(summ$group[i])
@@ -1073,8 +1260,8 @@ median_sentence <- function(metric, summ, st, ct, error = "auto") {
     }
     res <- if (is.na(st$p)) sprintf("%s on %s could not be computed (p = n/a)", st$test, on)
            else sprintf("%s on %s, %s", st$test, on, p_eq(st$p))
-    return(sprintf("%s in %s was %s (%s; %s) vs %s in %s (%s); %s%s.", metric, g_[1], val(g_[1]), what, nn(1),
-                   val(g_[2]), g_[2], nn(2), res, d_txt))
+    return(sprintf("%s in %s was %s (%s; %s) vs %s in %s (%s); %s%s.%s", metric, g_[1], val(g_[1]), what, nn(1),
+                   val(g_[2]), g_[2], nn(2), res, d_txt, caution))
   }
   vals <- paste0(g_, " ", vapply(g_, val, ""), collapse = "; ")
   nl <- as.integer(nun[g_]); uw <- if (repl) "plate" else "plaque"
@@ -1097,7 +1284,7 @@ median_sentence <- function(metric, summ, st, ct, error = "auto") {
       else sprintf("%s%d of %d pairs have adjusted p < 0.05 (every pair is in the pairwise table).", head, nrow(sig), nrow(pw))
     out <- paste(out, pt)
   }
-  out
+  paste0(out, caution)
 }
 
 # CT-R1 F7: which comparisons get a bracket. auto = the significant ones; with more than 5
@@ -1784,7 +1971,8 @@ server <- function(input, output, session) {
     req(input$group, input$group %in% names(df))
     lc <- long_cols(df)
     if (!is.null(lc)) req(input$metric) else req(input$value, input$value %in% names(df))
-    d <- tidy_plaque_data(df, input$group, input$replicate, input$value, input$metric, input$order %||% "")
+    d <- tryCatch(tidy_plaque_data(df, input$group, input$replicate, input$value, input$metric, input$order %||% ""),
+                  plaque_data_problem = function(e) shiny::validate(conditionMessage(e)))
     info <- attr(d, "info")
     shiny::validate(shiny::need(nrow(d) > 0, paste0(
       "No usable rows: column '", info$value_col, "' has no numbers for the chosen sample column '",
@@ -2127,7 +2315,7 @@ server <- function(input, output, session) {
   figure_sentence_text <- reactive({
     ct <- cen_tab()
     figure_sentence(centre_input(), error_used(), isTRUE(superplot()), !identical(input$show_points, FALSE),
-                    !identical(input$show_n, FALSE), if (is.null(ct)) NULL else ct$n_units, unit_input())
+                    !identical(input$show_n, FALSE), if (is.null(ct)) NULL else ct$n_units, unit_input(), isTRUE(input$log_y))
   })
 
   # CT-R3 F7: the n label of every sample (wording and size picked from the room one sample gets)
@@ -2266,7 +2454,7 @@ server <- function(input, output, session) {
       # box at 75 % opacity); with more than 8 samples they would run into the next violin
       if (nlevels(d_all$group) <= 8) {
         lab <- ct[!is.na(ct$cen) & (!logy | ct$cen > 0), , drop = FALSE]
-        lab$x <- as.numeric(lab$group) + 0.21; lab$lab <- sprintf("%.2f", lab$cen)
+        lab$x <- as.numeric(lab$group) + 0.21; lab$lab <- vapply(lab$cen, short_value, "")
         lab_extra <- if (utils::packageVersion("ggplot2") >= "4.0.0") list(linewidth = 0) else list(label.size = 0)
         if (nrow(lab))
           g <- g + do.call(geom_label, c(list(data = lab, mapping = aes(x = x, y = cen, label = lab),

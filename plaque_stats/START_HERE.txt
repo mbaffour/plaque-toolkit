@@ -17,7 +17,10 @@ THE 3-STEP VERSION
    -> your browser opens at  http://127.0.0.1:8000
    -> upload your file (or click "Load example data"), pick the
       group / plate / measurement columns, tweak options, download.
-3. Your figures + tables are saved in the  results\  folder.
+3. Save your figures + tables with the app's download buttons
+   (the browser puts them in its Downloads folder; the ZIP holds
+   everything). Only "Run CLI (example).bat" and the command line
+   write files by themselves; the example writes into  results\ .
 
 ----------------------------------------------------------------
 THE LAUNCHERS  (just double-click)
@@ -29,7 +32,8 @@ Run Analysis App.bat
 
 Make Example + Template Data.bat
     Writes TEMPLATE.csv + two worked example CSVs into this folder
-    so you can see the exact data format the tools expect.
+    so you can see the exact data format the tools expect. A file
+    of that name that you have changed is kept, never overwritten.
 
 Run CLI (example).bat
     Runs a full analysis on the example data from the command line

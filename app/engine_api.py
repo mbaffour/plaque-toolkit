@@ -773,7 +773,7 @@ def _smoke_stats():
         with contextlib.redirect_stdout(io.StringIO()):
             ps.make_example(tmp)
             res = ps.run({**ps.DEFAULTS, "data": os.path.join(tmp, "example_data_long.csv"),
-                          "metric": "diameter_mm", "out": os.path.join(tmp, "out"),
+                          "value": "diameter_mm", "out": os.path.join(tmp, "out"),
                           "formats": ["png"], "dpi": 40, "_stamp": "", "stats_table": False,
                           "legend_key": False})
         om = res["omni"]
