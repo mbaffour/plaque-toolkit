@@ -164,3 +164,65 @@ def test_perf1_means_and_lawn_are_exactly_the_old_numbers():
             gray, mask, [pst._mask_from_contour(gray.shape, h) for h in hulls[:40]]) == lawn
     everything = [np.array([[0, 0], [399, 0], [399, 299], [0, 299]])]         # no lawn left
     assert pst.estimate_lawn_gray(gray, None, exclude_contours=everything) == float(np.median(gray))
+
+
+# ------------------------------------------------------------------ perf-2 Batch workers and memory
+from app import batch_measure  # noqa: E402
+
+
+def _headers(tmp_path, **sizes):
+    """Photos of the given size (width, height): valid files of a few KB (1-bit, compressed)."""
+    from PIL import Image
+    paths = []
+    for name, size in sizes.items():
+        paths.append(str(tmp_path / (name + ".png")))
+        Image.new("1", size).save(paths[-1])
+    return paths
+
+
+def test_perf2_large_photos_get_fewer_workers(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "cpu_count", lambda: 11)
+    small = _headers(tmp_path, **{"s%d" % i: (1600, 1195) for i in range(6)})     # 0.77 GB each
+    mid = _headers(tmp_path, **{"m%d" % i: (3333, 2500) for i in range(4)})       # 2.7 GB each
+    large = _headers(tmp_path, **{"l%d" % i: (5656, 4242) for i in range(4)})     # 7.4 GB each
+
+    def n(images, gb, workers=None, mode="current"):
+        monkeypatch.setattr(batch_measure, "machine_memory_mb",
+                            lambda: None if gb is None else gb * 1024.0)
+        return batch_measure.pool_workers(workers, len(images), mode, images)
+    assert [n(small, gb) for gb in (4, 8, 16)] == [2, 4, 4]
+    assert [n(mid, gb) for gb in (8, 16, 18, 32)] == [1, 3, 3, 4]
+    assert [n(large, gb) for gb in (8, 18, 32, 64)] == [1, 1, 2, 4]
+    # the largest photos may run at the same time, wherever they are in the folder
+    assert n(small + large[:1], 18) == 3 and n(small[:3] + large[:2] + small[3:], 18) == 1
+    # in doubt: one at a time
+    assert n(small, None) == 1
+    bad = tmp_path / "bad.png"
+    bad.write_bytes(b"x")
+    assert n(small + [str(bad)], 64) == 1
+    # asked-for workers, Precise and small folders are as before
+    assert [n(large, 8, workers=3), n(small, 64, mode="precise"), n(small[:2], 64)] == [3, 1, 1]
+
+
+def test_perf2_the_computers_memory_is_known_here():
+    mb = batch_measure.machine_memory_mb()
+    assert mb is not None and 500 < mb < 1e8
+
+
+def test_perf2_batch_asks_with_the_photos_and_writes_the_same_tables(tmp_path, monkeypatch):
+    import shutil
+    folder = tmp_path / "plates"
+    folder.mkdir()
+    for name in "abcd":
+        shutil.copy(os.path.join(ROOT, "app", "resources", "sample.tif"), str(folder / (name + ".tif")))
+    pools, real = [], batch_measure._new_pool
+    monkeypatch.setattr(batch_measure, "_new_pool", lambda n: pools.append(n) or real(n))
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    out = {}
+    for gb in (2, 4, 64):                   # room for one, for two (0.77 GB each), for all
+        monkeypatch.setattr(batch_measure, "machine_memory_mb", lambda gb=gb: gb * 1024.0)
+        r = batch_measure.batch_measure(str(folder), out_dir=str(tmp_path / ("o%d" % gb)))
+        assert r["errors"] == [] and len(r["summary_df"]) == 4
+        out[gb] = _files(tmp_path / ("o%d" % gb))
+    assert pools == [2, 3]
+    assert out[2] == out[4] == out[64] and "all_plaques.csv" in out[2]

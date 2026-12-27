@@ -674,13 +674,61 @@ def _measure_one(job):
 
 
 # ---- several plates at once (L12 SP-4) -------------------------------------------------- #
-MAX_WORKERS = 4          # each holds its own image and libraries (several hundred MB)
+MAX_WORKERS = 4
 MIN_POOL_IMAGES = 3      # below this a folder is measured in this process (asked-for workers still apply)
 
 
-def pool_workers(workers, n_images, mode):
+# L12 perf-2: what one plate may need while it is measured, from the size of its photo alone:
+# WORKER_MB + MB_PER_MEGAPIXEL x megapixels. The detector keeps about one byte per pixel per
+# plaque (plaque_gui: a full-photo mask each) and the header does not say how many plaques there
+# are, so 300 are assumed. Measured with 300: 8.3 megapixels 2.5 GB (estimate 2.7), 24 megapixels
+# 6.2 GB (estimate 7.4).
+WORKER_MB = 200
+MB_PER_MEGAPIXEL = 300
+
+
+def machine_memory_mb():
+    """The computer's memory in MB, or None when the system does not say."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            class Status(ctypes.Structure):          # MEMORYSTATUSEX
+                _fields_ = ([("length", ctypes.c_ulong), ("load", ctypes.c_ulong)]
+                            + [("f%d" % i, ctypes.c_ulonglong) for i in range(7)])
+            status = Status()
+            status.length = ctypes.sizeof(Status)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return None
+            size = status.f0                         # ullTotalPhys
+        else:
+            size = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except Exception:
+        return None
+    return size / 1048576.0 if size > 0 else None
+
+
+def workers_for_memory(images, most):
+    """L12 perf-2: the largest number of plates, up to ``most``, that fit in HALF of the
+    computer's memory even when the largest photos are measured at the same time. 1 when that
+    cannot be told: the memory is unknown, or a photo's header cannot be read."""
+    import plaque_size_tool as pst
+    memory = machine_memory_mb()
+    sizes = [pst.header_size(path) for path in images]
+    if memory is None or None in sizes:
+        return 1
+    needs = sorted((WORKER_MB + MB_PER_MEGAPIXEL * w * h / 1e6 for w, h in sizes), reverse=True)
+    n = 1
+    while n < min(most, len(needs)) and sum(needs[:n + 1]) <= memory / 2.0:
+        n += 1
+    return n
+
+
+def pool_workers(workers, n_images, mode, images=None):
     """How many processes measure the plates; 1 = in this process, one after another.
-    ``workers`` None = min(4, processors - 1); never more than there are images."""
+    ``workers`` None = min(4, processors - 1), fewer when the photos in ``images`` (their paths)
+    are too large for this computer's memory; never more than there are images. A number the
+    caller asked for is not limited by the memory."""
     import multiprocessing as mp
     # Precise: the deep model stays in one process. Frozen app: a new process would start the
     # app again unless the entry script calls multiprocessing.freeze_support(). A daemon
@@ -696,6 +744,8 @@ def pool_workers(workers, n_images, mode):
         if n_images < MIN_POOL_IMAGES:
             return 1
         workers = min(MAX_WORKERS, (os.cpu_count() or 2) - 1)
+        if workers > 1 and images is not None:
+            workers = workers_for_memory(images, workers)
     return max(1, min(int(workers), n_images))
 
 
@@ -824,7 +874,9 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
 
     workers : int or None
         Processes that measure plates side by side (L12 SP-4). None = min(4, processors - 1),
-        never more than the images; 1 = one after another in this process. Precise, a frozen
+        never more than the images, and fewer for large photos (L12 perf-2: together the plates may
+        need at most half of the computer's memory, see workers_for_memory); 1 = one after another
+        in this process. Precise, a frozen
         app and a pool that cannot start use 1. The tables are the same either way.
 
     Returns
@@ -943,7 +995,7 @@ def batch_measure(folder, plate_mm=100, mode="current", small=None, watershed=Fa
         if progress:                     # "k/N": plates finished, in the order they finish
             progress("%d/%d %s" % (len(results), N, result["said"]))
 
-    cancelled = _measure_all(jobs, pool_workers(workers, N, mode), should_cancel, finished)
+    cancelled = _measure_all(jobs, pool_workers(workers, N, mode, images), should_cancel, finished)
 
     # rows are joined in find_images order, whatever order the plates finished in
     for i in sorted(results):

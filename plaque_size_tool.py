@@ -265,19 +265,27 @@ def check_out_links(out_dir, image_paths):
 LARGE_IMAGE_MP, TOO_LARGE_IMAGE_MP = 100, 1000
 
 
-def check_image_size(image_path):
-    """L12 S5: a file of a few KB can declare gigabytes of pixels. Read the size from the
-    header, before anything is decoded: warn from 100 megapixels (large flatbed scans are
-    real) and raise above 1000 megapixels. An unreadable header is left to the reader."""
+def header_size(image_path):
+    """(width, height) from the file's header, nothing decoded; None when it cannot be read."""
     limit = Image.MAX_IMAGE_PIXELS
     try:
         Image.MAX_IMAGE_PIXELS = None            # only the header is read here
         with Image.open(image_path) as im:
-            width, height = im.size
+            return im.size
     except Exception:
-        return
+        return None
     finally:
         Image.MAX_IMAGE_PIXELS = limit
+
+
+def check_image_size(image_path):
+    """L12 S5: a file of a few KB can declare gigabytes of pixels. Read the size from the
+    header, before anything is decoded: warn from 100 megapixels (large flatbed scans are
+    real) and raise above 1000 megapixels. An unreadable header is left to the reader."""
+    size = header_size(image_path)
+    if size is None:
+        return
+    width, height = size
     mp = width * height / 1e6
     if mp > TOO_LARGE_IMAGE_MP:
         raise ValueError("it declares %d x %d pixels (%.0f megapixels), above the limit of %d; "
