@@ -4191,6 +4191,9 @@ def _check_named_replicate(raw, args):
 
 def _prov(args):
     prov = {k: v for k, v in args.items() if not k.startswith("_")}
+    # L12 stats-3: `metric` and `unit` record what was measured and tested; these two keep what was
+    # asked for, so that --config with this file repeats the run (_read_config)
+    prov.update(metric_column=args.get("metric"), unit_requested=args.get("unit") or "auto")
     if isinstance(prov.get("data"), pd.DataFrame):
         prov["data"] = "<in-memory table, %d rows>" % len(args["data"])
     return prov
@@ -4291,7 +4294,7 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     _check_named_replicate(raw, args)
     df, metric = normalize_grouped(raw, args["group"], args["subgroup"], args["value"],
                                    args["replicate"], args["metric"])
-    notes = data_notes(df) + _unused_plate_note(df, args)
+    notes = data_notes(df) + _unused_plate_note(df, args) + list(args.get("_config_notes") or [])
     present = list(dict.fromkeys(df["group"]))
     group_order = resolve_order(args.get("order"), present)
     if len(group_order) < len(present):
@@ -4389,7 +4392,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     raw, parse_note = _read_input(args)
     _check_named_replicate(raw, args)
     df, metric = normalize(raw, args["group"], args["value"], args["replicate"], args["metric"])
-    notes = data_notes(df) + _unused_plate_note(df, args)
+    notes = data_notes(df) + _unused_plate_note(df, args) + list(args.get("_config_notes") or [])
     present = list(dict.fromkeys(df["group"]))
     order = resolve_order(args.get("order"), present)
     if len(order) < len(present):
@@ -4500,14 +4503,21 @@ def _safe(s):
     return "".join(c if c.isalnum() else "_" for c in str(s))
 
 
+DEFAULT_OUT = "plaque_stats_out"
+
+
 def build_args():
+    # L12 stats-3: every option's default is None ("not typed"), so that only what was typed overrides
+    # a --config file; the real defaults are DEFAULTS and DEFAULT_OUT
     p = argparse.ArgumentParser(description="Publication-ready violin plots + stats for plaque data.")
     p.add_argument("data", nargs="?", help="input CSV/TSV/XLSX (tidy — see the header of this file); "
                                            "comma, semicolon or tab separated; decimal commas are read")
-    p.add_argument("--config", help="JSON config file (overrides defaults; CLI flags override it)")
+    p.add_argument("--config", help="JSON config file (overrides defaults; CLI flags override it); the "
+                                    "run_config_<metric>.json of an earlier run repeats that run, into "
+                                    "the same folder unless --out names another")
     p.add_argument("--make-example", action="store_true", help="write example + template CSVs and exit")
     p.add_argument("--group"); p.add_argument("--value"); p.add_argument("--replicate")
-    p.add_argument("--metric"); p.add_argument("--out", default="plaque_stats_out")
+    p.add_argument("--metric"); p.add_argument("--out", help="output folder (default: %s)" % DEFAULT_OUT)
     p.add_argument("--subgroup", help="second factor (e.g. host) — switches to grouped "
                                       "control-comparison mode (paired violins within each group)")
     p.add_argument("--control", help="grouped mode: the control level of --subgroup that the others "
@@ -4545,22 +4555,23 @@ def build_args():
     p.add_argument("--formats", help="comma-separated: png,svg,pdf,tiff")
     p.add_argument("--width", type=float); p.add_argument("--height", type=float)
     p.add_argument("--dpi", type=int); p.add_argument("--seed", type=int)
-    p.add_argument("--log-y", dest="log_y", action="store_true",
+    p.add_argument("--log-y", dest="log_y", action="store_true", default=None,
                    help="log y axis (refused when values are <= 0, see below)")
-    p.add_argument("--log-y-drop-nonpositive", dest="log_y_drop_nonpositive", action="store_true",
+    p.add_argument("--log-y-drop-nonpositive", dest="log_y_drop_nonpositive", action="store_true", default=None,
                    help="with --log-y: hide values <= 0 on the figure (counted on the figure and in "
                         "the report; they stay in the statistics)")
-    p.add_argument("--no-points", dest="show_points", action="store_false")
+    p.add_argument("--no-points", dest="show_points", action="store_false", default=None)
     p.add_argument("--theme", choices=["clean", "grid"])
     p.add_argument("--center", choices=["mean", "median"], help="group summary marker (default mean)")
     p.add_argument("--error", choices=["auto", "sd", "sem", "ci95", "iqr", "none"],
                    help="error bar: auto (sem for mean, iqr for median); with median only iqr, "
                         "ci95 (seeded plate bootstrap of the median) or none")
-    p.add_argument("--no-n", dest="show_n", action="store_false", help="hide the n-plaques labels")
-    p.add_argument("--no-value", dest="show_value", action="store_false",
+    p.add_argument("--no-n", dest="show_n", action="store_false", default=None,
+                   help="hide the n-plaques labels")
+    p.add_argument("--no-value", dest="show_value", action="store_false", default=None,
                    help="hide the mean/median value label")
-    p.add_argument("--frame", dest="frame", action="store_true", help="box the plot (all 4 spines)")
-    p.add_argument("--no-stats-table", dest="stats_table", action="store_false",
+    p.add_argument("--frame", dest="frame", action="store_true", default=None, help="box the plot (all 4 spines)")
+    p.add_argument("--no-stats-table", dest="stats_table", action="store_false", default=None,
                    help="skip the descriptive-stats table PNG")
     p.add_argument("--legend-key", dest="legend_key", action="store_true", default=None,
                    help="write <figure>_legend_key.<fmt> + <figure>_legend_text.txt beside the "
@@ -4570,6 +4581,47 @@ def build_args():
     p.add_argument("--no-legend", dest="legend", action="store_false", default=None,
                    help="do not place the key on the figure itself")
     return p
+
+
+# L12 stats-3: what a --config file may hold: the options, and what run() and the apps record beside them
+_CONFIG_OPTIONS = set(DEFAULTS) | {"out", "sub_order", "size_scale"}
+_CONFIG_RECORD = {"data", "mode", "groups", "subgroups", "metric_column", "unit_requested", "versions",
+                  "p_floor", "figure_size_in_final", "figure_size_in", "figure_size_asked_in",
+                  "figure_size_note", "source", "toolkit_version"}
+
+
+def _read_config(path):
+    """(options, notes) of a --config file: one written by hand, or the run_config_<metric>.json of an
+    earlier run, which gives the options of that run again."""
+    base = os.path.basename(str(path))
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            cfg = json.load(fh)
+    except OSError as e:
+        raise StatsError("could not open the config file %s (%s)." % (base, e.strerror or e))
+    except ValueError as e:
+        raise StatsError("the config file %s is not valid JSON (%s)." % (base, e))
+    if not isinstance(cfg, dict):
+        raise StatsError('the config file %s must hold one JSON object, e.g. {"value": "diameter_mm"}.' % base)
+    opts, notes = {k: v for k, v in cfg.items() if k in _CONFIG_OPTIONS}, []
+    unknown = [k for k in cfg if k not in _CONFIG_OPTIONS and k not in _CONFIG_RECORD]
+    if unknown:
+        import difflib
+        said = []
+        for k in unknown:
+            near = difflib.get_close_matches(str(k).lower().replace("-", "_"), sorted(_CONFIG_OPTIONS), 1)
+            said.append("%r%s" % (k, " (did you mean %r?)" % near[0] if near else ""))
+        notes.append("Not used: the config file %s has %s this program does not know: %s."
+                     % (base, "a key" if len(unknown) == 1 else "keys", ", ".join(said)))
+    if "versions" in cfg:                                  # a record of a run
+        if "metric_column" in cfg:
+            opts["metric"] = cfg["metric_column"]
+        else:                                              # written before 2026-12: the column is not in it
+            if opts.get("value") is None:
+                opts["value"] = opts.get("metric")
+            opts["metric"] = DEFAULTS["metric"]
+        opts["unit"] = cfg.get("unit_requested") or opts.get("unit")
+    return opts, notes
 
 
 def main(argv=None):
@@ -4582,8 +4634,8 @@ def main(argv=None):
 
     args = dict(DEFAULTS)
     if ns.config:
-        with open(ns.config) as fh:
-            args.update(json.load(fh))
+        opts, args["_config_notes"] = _read_config(ns.config)
+        args.update(opts)
     for k, v in vars(ns).items():
         if v is not None and k not in ("config", "make_example"):
             args[k] = v
@@ -4594,6 +4646,7 @@ def main(argv=None):
             args[listy] = [x.strip() for x in args[listy].split(",") if x.strip()]
     if isinstance(args.get("palette"), str):
         args["palette"] = clean_palette(args["palette"])          # CT-R1 web F13: ';', no '#'
+    args["out"] = args.get("out") or DEFAULT_OUT
     args["data"] = ns.data
     args["_replicate_named"] = ns.replicate is not None
     args["_stamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")

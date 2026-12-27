@@ -211,3 +211,93 @@ def test_stats2_apps_that_chose_no_replicate_get_no_note(tmp_path):
     raw = pd.read_csv(_plates(tmp_path))
     d, _ = ps.normalize(raw, "sample", "diameter_mm", "__no_replicate__", "metric")
     assert "unused_plate_column" not in d.attrs and d["replicate"].isna().all()
+
+
+# ------------------------------------------------------------------ stats-3: run_config repeats its run
+def _grouped_csv(tmp_path):
+    r = np.random.default_rng(3)
+    rows = ["phage,host,plate,diameter_mm"]
+    for g, m in (("P1", 2.0), ("P2", 1.5)):
+        for h, d in (("WT", 0.0), ("dA", 0.5), ("dB", 0.1)):
+            for p in range(3):
+                shift = r.normal(0, 0.05)
+                rows += ["%s,%s,p%d,%.3f" % (g, h, p, r.normal(m + d + shift, 0.2)) for _ in range(6)]
+    return _write(tmp_path / "grouped.csv", "\n".join(rows) + "\n")
+
+
+def _one_column(tmp_path):
+    d = pd.read_csv(WIDE)[["group", "diameter_mm"]]           # no plates, one value column
+    d.to_csv(tmp_path / "one.csv", index=False)
+    return str(tmp_path / "one.csv")
+
+
+SWITCHES = ["--log-y", "--no-points", "--no-n", "--no-value", "--frame", "--no-stats-table", "--title", "T",
+            "--log-y-drop-nonpositive", "--no-legend", "--no-legend-key"]
+RUNS = {
+    "wide, defaults": (WIDE, ["--value", "diameter_mm"]),
+    "wide, every switch": (WIDE, ["--value", "diameter_mm"] + SWITCHES),
+    "long": (LONG, ["--value", "turbidity", "--unit", "plaque", "--center", "median", "--error", "ci95"]),
+    "one value column, none named": (_one_column, []),
+    "wide, tests": (WIDE, ["--value", "area_mm2", "--order", "T7,T4,lambda", "--posthoc", "dunnett", "--control", "T7",
+                           "--detect", "0.5", "--equivalence-margin", "0.4", "--palette", "#112233,#445566,#778899"]),
+    "grouped": (_grouped_csv, ["--group", "phage", "--subgroup", "host", "--replicate", "plate", "--value", "diameter_mm",
+                               "--control", "dA", "--log-y"]),
+}
+
+
+def _outputs(folder):
+    """{file: text} of the CSVs, the report and the legend text, without the time of the run."""
+    out = {}
+    for f in sorted(os.listdir(str(folder))):
+        if f.endswith((".csv", ".md", ".txt")):
+            out[f] = re.sub(r"_Generated .*? ·", "", _text(os.path.join(str(folder), f)))
+        else:
+            out[f] = None
+    return out
+
+
+@pytest.mark.parametrize("name", list(RUNS))
+def test_stats3_the_written_config_repeats_the_run(name, tmp_path):
+    data, argv = RUNS[name]
+    data = data if isinstance(data, str) else data(tmp_path)
+    _cli(data, *argv, "--formats", "png", "--out", tmp_path / "a")
+    cfg = next(f for f in os.listdir(str(tmp_path / "a")) if f.startswith("run_config"))
+    _cli(data, "--config", tmp_path / "a" / cfg, "--out", tmp_path / "b")
+    assert _outputs(tmp_path / "a") == _outputs(tmp_path / "b")
+    a, b = (json.loads(_text(tmp_path / d / cfg)) for d in "ab")
+    assert a.pop("out") != b.pop("out")
+    assert a == b                                              # every recorded setting too
+    # without --out the folder of the config is used
+    shutil.rmtree(str(tmp_path / "a"))
+    _cli(data, "--config", tmp_path / "b" / cfg)
+    assert _outputs(tmp_path / "b") and not (tmp_path / "a").exists()
+
+
+@pytest.mark.parametrize("data,argv", [(LONG, ["--value", "diameter_mm"]), (_one_column, [])])
+def test_stats3_a_config_written_by_an_older_version_can_be_replayed(data, argv, tmp_path):
+    data = data if isinstance(data, str) else data(tmp_path)
+    _cli(data, *argv, "--formats", "png", "--out", tmp_path / "a")
+    p = tmp_path / "a" / "run_config_diameter_mm.json"
+    cfg = json.loads(_text(p))
+    assert cfg["metric"] == "diameter_mm"                      # the meaning old readers know
+    del cfg["metric_column"], cfg["unit_requested"]
+    p.write_text(json.dumps(cfg))
+    _cli(data, "--config", p, "--out", tmp_path / "b")
+    for f in ("omnibus_test_diameter_mm.csv", "pairwise_tests_diameter_mm.csv"):
+        assert _text(tmp_path / "a" / f) == _text(tmp_path / "b" / f)
+
+
+def test_stats3_a_hand_written_config_is_honoured_and_its_unknown_keys_named(tmp_path, capsys):
+    cfg = tmp_path / "c.json"
+    cfg.write_text(json.dumps({"value": "diameter_mm", "log_y": True, "show_points": False, "formats": "png",
+                               "out": str(tmp_path / "o"), "parametic": "nonparametric", "bogus_key": 1}))
+    _cli(WIDE, "--config", cfg, "--title", "typed")
+    got = json.loads(_text(tmp_path / "o" / "run_config_diameter_mm.json"))
+    assert (got["log_y"], got["show_points"], got["title"]) == (True, False, "typed")
+    assert "bogus_key" not in got and "parametic" not in got
+    for text in (capsys.readouterr().out, _text(tmp_path / "o" / "report_diameter_mm.md")):
+        assert "keys this program does not know: 'parametic' (did you mean 'parametric'?), 'bogus_key'." in text
+    for bad, words in (("{", "not valid JSON"), ("[1]", "one JSON object")):
+        cfg.write_text(bad)
+        with pytest.raises(ps.StatsError, match=words):
+            _cli(WIDE, "--config", cfg)
