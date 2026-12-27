@@ -666,3 +666,17 @@ def test_security1_make_example_too(tmp_path):
     with pytest.raises(ps.StatsError, match="symbolic link"):
         ps.make_example(str(tmp_path / "f"))
     assert not (tmp_path / "new.csv").exists()
+
+
+# ------------------------------------------------------------------ stats-16 / stats-x2: the two text files
+def test_stats16_the_text_files_name_what_is_written_and_where(tmp_path):
+    readme = _text(os.path.join(STATS, "results", "README.txt"))
+    named = {m.replace("<metric>", "diameter_mm") for m in re.findall(r"^  (\S+?)(?:\.\w+|\.\*)(?= )", readme, re.M)}
+    _cli(WIDE, "--value", "diameter_mm", "--formats", "png", "--out", tmp_path / "a")
+    assert named == {os.path.splitext(f)[0] for f in os.listdir(str(tmp_path / "a"))}
+    _cli(_grouped_csv(tmp_path), "--group", "phage", "--subgroup", "host", "--replicate", "plate", "--value", "diameter_mm",
+         "--formats", "png", "--no-legend-key", "--out", tmp_path / "g")
+    for f in os.listdir(str(tmp_path / "g")):
+        assert os.path.splitext(f)[0].replace("diameter_mm", "<metric>") in readme, f
+    start = _text(os.path.join(STATS, "START_HERE.txt"))
+    assert "saved in the  results" not in start and "the app's download buttons" in " ".join(start.split())
