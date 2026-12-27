@@ -24,13 +24,16 @@ echo.
 
 
 
-set "RSCRIPT=C:\Program Files\R\R-4.5.0\bin\Rscript.exe"
+rem L12 packaging-9: the newest R-x.y.z folder under either Program Files, whatever its version;
+rem then Rscript on the PATH. (It used to look for R 4.5.0 only.)
+set "RSCRIPT="
+set "RBEST="
+for /d %%R in ("%ProgramFiles%\R\R-*" "%ProgramFiles(x86)%\R\R-*") do call :newer "%%~R"
+if defined RSCRIPT goto :haveR
 
-if exist "%RSCRIPT%" goto :haveR
 
 
-
-echo R 4.5.0 not found at the default location; trying Rscript on PATH...
+echo No R found in the Program Files folders; trying Rscript on PATH...
 
 where Rscript >nul 2>nul
 
@@ -92,3 +95,19 @@ pause
 
 endlocal
 
+goto :eof
+
+
+rem --- keep folder %1 when its version is higher than the best so far ----------
+rem The numbers are padded to three digits, so that 4.10 counts as newer than 4.9.
+:newer
+if not exist "%~1\bin\Rscript.exe" exit /b 0
+set "RMIN=00"
+for /f "tokens=2,3* delims=-." %%a in ("%~nx1") do set "RMAJ=00%%a" & set "RMIN=00%%b" & set "RPAT=%%c"
+rem no minor number: not a release folder (R-devel)
+if "%RMIN%"=="00" exit /b 0
+set "RVER=%RMAJ:~-3%.%RMIN:~-3%.%RPAT%"
+if defined RBEST if "%RVER%" LEQ "%RBEST%" exit /b 0
+set "RBEST=%RVER%"
+set "RSCRIPT=%~1\bin\Rscript.exe"
+exit /b 0
