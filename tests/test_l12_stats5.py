@@ -619,3 +619,50 @@ def test_perf4_the_memory_is_bounded(monkeypatch):
     a = ps._density(np.arange(5.0))
     a["vals"][:] = 0                                             # a caller's copy, not the remembered one
     assert ps._density(np.arange(5.0))["vals"].max() > 0
+
+
+# ------------------------------------------------------------------ security-1: planted links
+def _link(target, path):
+    try:
+        os.symlink(str(target), str(path))
+    except (OSError, NotImplementedError):
+        pytest.skip("this system does not let the test make a symbolic link")
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_security1_no_output_is_written_through_a_link_out_of_the_folder(grouped, tmp_path):
+    data = [_grouped_csv(tmp_path), "--group", "phage", "--replicate", "plate", "--value", "diameter_mm",
+            "--formats", "png,svg"] + (["--subgroup", "host"] if grouped else [])
+    _cli(*data, "--out", tmp_path / "ok")
+    names = sorted(os.listdir(str(tmp_path / "ok")))                 # every file of a real run
+    assert len(names) == (9 if grouped else 15), names
+    victim = tmp_path / "victim.txt"
+    victim.write_text("mine")
+    out = tmp_path / "o"
+    for name in names:
+        for target in (victim, tmp_path / "not_there.txt"):          # a dangling link would create a file
+            out.mkdir()
+            _link(target, out / name)
+            with pytest.raises(ps.StatsError, match="is a symbolic link out of the output folder"):
+                _cli(*data, "--out", out)
+            assert victim.read_text() == "mine" and not (tmp_path / "not_there.txt").exists(), name
+            assert os.listdir(str(out)) == [name]                    # nothing was written before the stop
+            shutil.rmtree(str(out))
+
+
+def test_security1_links_the_user_made_for_the_folder_still_work(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    _link(real, tmp_path / "o")
+    (real / "old.md").write_text("x")
+    _link(real / "old.md", real / "report_diameter_mm.md")           # inside the folder
+    _cli(WIDE, "--value", "diameter_mm", "--formats", "png", "--out", tmp_path / "o")
+    assert (real / "old.md").read_text(encoding="utf-8").startswith("# Plaque statistics report")
+
+
+def test_security1_make_example_too(tmp_path):
+    (tmp_path / "f").mkdir()
+    _link(tmp_path / "new.csv", tmp_path / "f" / "TEMPLATE.csv")
+    with pytest.raises(ps.StatsError, match="symbolic link"):
+        ps.make_example(str(tmp_path / "f"))
+    assert not (tmp_path / "new.csv").exists()

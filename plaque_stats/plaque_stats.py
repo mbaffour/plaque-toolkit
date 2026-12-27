@@ -3801,6 +3801,7 @@ def make_example(folder):
 
     def write(df, name):
         path = os.path.join(folder, name)
+        _check_link(path, folder, "")
         text = df.to_csv(index=False)
         if os.path.exists(path):
             with open(path, "rb") as fh:                 # (line ends differ between systems)
@@ -4539,6 +4540,7 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
         notes.append(log_note[0].upper() + log_note[1:] + ".")
     out = args["out"]; os.makedirs(out, exist_ok=True)
     mt = _file_tag(out, metric)
+    _check_links(out, mt, True, args["formats"])
 
     stats_call = grouped_stats if computed is None else computed.replay(grouped_stats)
     summ, comp, unit, info = stats_call(df, group_order, sub_order, control,
@@ -4630,6 +4632,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     _, log_note = _log_guard(df["value"].values, o)
     out = args["out"]; os.makedirs(out, exist_ok=True)
     mt = _file_tag(out, metric)               # suffix outputs by metric so runs don't overwrite
+    _check_links(out, mt, False, args["formats"])
 
     stats_call = run_stats if computed is None else computed.replay(run_stats)
     omni, posthoc, unit, have_rep = stats_call(
@@ -4728,6 +4731,35 @@ def run(args, *, computed=None, draw=None, save_figure=None):
 
 def _safe(s):
     return "".join(c if c.isalnum() else "_" for c in str(s))
+
+
+def _check_link(path, folder, option=" with --out"):
+    """L12 security-1: writing through a symbolic link changes the file it points to, anywhere on the
+    disk. A link out of the output folder is refused (the folder itself may be a link: that is the
+    folder the user chose)."""
+    if not os.path.islink(path):
+        return
+    inside, target = os.path.realpath(folder), os.path.realpath(path)
+    if not target.startswith(os.path.join(inside, "")):
+        raise StatsError("%s is a symbolic link out of the output folder, so writing there would change the "
+                         "file it points to; remove the link or choose another folder%s." % (path, option))
+
+
+def _check_links(out, tag, grouped, formats):
+    """Stop BEFORE anything is written when a file this run writes (or replaces) is such a link."""
+    if grouped:
+        names = ["grouped_summary_%s.csv", "control_comparisons_%s.csv", "grouped_report_%s.md"]
+        figures, tables = ["grouped_%s"], []
+    else:
+        names = ["summary_by_group_%s.csv", "summary_by_replicate_%s.csv", "omnibus_test_%s.csv",
+                 "pairwise_tests_%s.csv", "report_%s.md"]
+        figures, tables = ["violin_%s"], ["stats_table_%s", "pairwise_table_%s"]
+    names += ["run_config_%s.json"] + [f + "_legend_text.txt" for f in figures]
+    for fmt in formats:
+        names += ["%s.%s" % (b, fmt) for b in figures + tables]
+        names += ["%s_legend_key.%s" % (f, str(fmt).lstrip(".")) for f in figures]
+    for name in names:
+        _check_link(os.path.join(out, name % tag), out)
 
 
 def _file_tag(out, metric):
