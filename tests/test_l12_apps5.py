@@ -191,3 +191,51 @@ def test_measure_saves_refuse_a_linked_output_and_say_so(tab, monkeypatch, what,
     os.remove(os.path.join(out, name))
     getattr(tab, what)()
     assert os.path.isfile(os.path.join(out, name)) and _intact(v)
+
+
+# ------------------------------------------------------------ security-2: formula-like names
+def test_the_validation_table_marks_formula_like_names(qtbot, tmp_path, monkeypatch):
+    pytest.importorskip("pytestqt")
+    import json
+    from app import ui, validate
+    win = ui.MainWindow()
+    qtbot.addWidget(win)
+    lab = tmp_path / "lab"
+    lab.mkdir()
+    shutil.copy(SAMPLE, str(lab / "=1+1.tif"))
+    shutil.copy(SAMPLE, str(lab / "plain.tif"))
+    for stem in ("=1+1", "plain"):
+        (lab / ("%s.json" % stem)).write_text(json.dumps({
+            "meta": {"image": stem + ".tif", "schema": "plaque-groundtruth-v1"},
+            "plaques": [{"index": 1, "x_px": 5, "y_px": 5, "r_px": 9, "area_px": 254.0, "diam_mm": None,
+                         "source": "manual", "kind": "circle"}]}))
+    tab = win.validate_tab
+    tab._res = res = validate.validate(str(lab), modes=("current",))
+    out = tab._save(str(tmp_path / "v.csv"))
+    with open(out[1], newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert [(r["label_file"], r["image"]) for r in rows] == [
+        ("'=1+1.json", "'=1+1.tif"), ("plain.json", "plain.tif")]
+    assert list(res["per_plate_df"]["image"]) == ["=1+1.tif", "plain.tif"]       # on screen: as it is
+    # nothing else in the file is touched
+    want = res["per_plate_df"].assign(label_file=["'=1+1.json", "plain.json"],
+                                      image=["'=1+1.tif", "plain.tif"])
+    with open(out[1], encoding="utf-8", newline="") as fh:
+        assert fh.read() == want.to_csv(index=False, float_format="%.6g", lineterminator=os.linesep)
+
+
+def test_the_viralplaque_tables_mark_formula_like_names(tmp_path, monkeypatch):
+    import run_viralplaque as rv
+    for sample, photo in (("=S1", "=p.tif"), ("WT", "a.tif")):
+        (tmp_path / sample).mkdir()
+        (tmp_path / sample / photo).write_bytes(b"")
+    monkeypatch.setattr(rv, "check_imagej", lambda: None)
+    monkeypatch.setattr(rv, "run_one", lambda img, *a, **k: {
+        "count": 1, "median_mm": 1.5, "mean_mm": 1.5, "diams": [1.5], "note": "-x" if "=" in img else ""})
+    monkeypatch.setattr(sys, "argv", ["x", "--root", str(tmp_path)])
+    rv.main()
+    assert (tmp_path / "viralplaque_summary.csv").read_text().splitlines() == [
+        "SAMPLE,REPLICATE,PLATE,vp_count,vp_median_mm,vp_mean_mm,note",
+        "'=S1,1,'=p,1,1.5,1.5,'-x", "WT,1,a,1,1.5,1.5,"]
+    assert (tmp_path / "plot_data_viralplaque.csv").read_text().splitlines() == [
+        "SAMPLE,REPLICATE,PLATE,DIAMETER_MM", "'=S1,1,'=p,1.5", "WT,1,a,1.5"]

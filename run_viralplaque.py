@@ -14,6 +14,7 @@ matplotlib.use("Agg")
 import plaque_gui as pgui
 import plaque_size_tool as pst
 from measure_samples import IMG_EXT
+from summarize_plates import _safe_cell
 
 # --- Java / ImageJ locations -------------------------------------------------
 # These used to be hard-coded to one Windows machine (PT-5). They are now resolved
@@ -95,6 +96,12 @@ def run_one(img, outdir, method="lowres", plate_mm=100.0, small=True):
                 diams=dia.tolist())
 
 
+def _marked(rows):
+    """The table of `rows`, its sample, photo and note texts written so that a spreadsheet does
+    not run one that looks like a formula (L12 security-2; the rule of summary.csv)."""
+    return pd.DataFrame([{k: _safe_cell(v) for k, v in r.items()} for r in rows])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="Plaques to measure")
@@ -135,8 +142,8 @@ def main():
                          "note": r.get("note", "")})
             print("done %-6s %-12s vp_count=%s vp_median=%s" % (sample, base_name, r["count"], r["median_mm"]))
 
-    pd.DataFrame(tidy).to_csv(os.path.join(root, "plot_data_viralplaque.csv"), index=False)
-    vp = pd.DataFrame(rows)
+    _marked(tidy).to_csv(os.path.join(root, "plot_data_viralplaque.csv"), index=False)
+    vp = _marked(rows)
     vp.to_csv(os.path.join(root, "viralplaque_summary.csv"), index=False)
     print("WROTE viralplaque_summary.csv + plot_data_viralplaque.csv | plates:", len(vp),
           "| plaques:", len(tidy))

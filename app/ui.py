@@ -3770,9 +3770,14 @@ class ValidateTab(QWidget):
             return None
         base = path[:-4] if path.lower().endswith(".csv") else path
         out = (base + "_per_engine.csv", base + "_per_plate.csv")
+        import label_store
         try:
             self._res["per_mode_df"].to_csv(out[0], index=False, float_format="%.6g")
-            self._res["per_plate_df"].to_csv(out[1], index=False, float_format="%.6g")
+            # L12 security-2: the photo names, on a copy (the table on screen shows them as they are)
+            plates = self._res["per_plate_df"].copy()
+            for c in ("label_file", "image", "error"):
+                plates[c] = plates[c].map(label_store.csv_cell)
+            plates.to_csv(out[1], index=False, float_format="%.6g")
         except OSError as e:
             QMessageBox.warning(self, "Could not save", messages.plain("Saving the results failed:\n%s" % e))
             return None
