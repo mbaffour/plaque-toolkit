@@ -1874,6 +1874,7 @@ class StudyTab(QWidget):
         (CT-R1 F5: None / NA / 007 / 1.0 used to become nan / 7.0 / 1.0)."""
         src_df = df                      # keeps the file line numbers (attrs) for messages
         df = df.copy()
+        df.attrs = {}                    # L12 perf-10: pandas copies them again at every step
         df.columns = [str(c).strip().lower() for c in df.columns]
         if "group" not in df.columns:
             self._warn("The study file needs a 'group' column."); return
@@ -1916,42 +1917,52 @@ class StudyTab(QWidget):
                        "plaques). Fix these cells and load the file again."
                        % (source, len(bad), "; ".join(where), "; …" if len(bad) > 8 else ""))
             return
-        samples, plates, index = [], [], {}
-        for _, r in df.iterrows():
-            g = str(r["group"]).strip()
+        # L12 perf-10: plain lists, one per column, instead of a pandas row object per plaque (5 s
+        # for 200 000 rows). df.values gives the cells the types the rows had.
+        cells = df.values
+
+        def column(name):
+            return cells[:, df.columns.get_loc(name)].tolist()
+
+        def labels(name):
+            return [str(v).strip() for v in column(name)]
+        n_rows = len(df)
+        no_text, no_size = [""] * n_rows, [np.nan] * n_rows
+        rows = zip(labels("group"), labels(scol) if scol else no_text,
+                   labels(rcol) if rcol else ["plate1"] * n_rows,
+                   column(dcol) if dcol else no_size, column(acol) if acol else no_size,
+                   *[labels(c) if c in df.columns else no_text
+                     for c in ("source", "left_out_plaques", "left_out_why")])
+        samples, plates, index, known = [], [], {}, set()
+        for g, sg, rep, d, a, source_text, lo, why in rows:
             if not g:
                 continue
-            sg = str(r[scol]).strip() if scol else ""
-            rep = str(r[rcol]).strip() if rcol else "plate1"
-            d = r[dcol] if dcol else np.nan
-            a = r[acol] if acol else np.nan
-            if not any(x["group"] == g and x["subgroup"] == sg for x in samples):
+            if (g, sg) not in known:
+                known.add((g, sg))
                 samples.append({"group": g, "subgroup": sg})
             if rcol and not rep:
                 if d == d or a == a:
                     rep = "plate1"                  # values with a blank plate id: one pooled plate
                 else:
                     continue                         # an empty-sample placeholder row
-            key = (g, sg, rep)
-            if key not in index:
-                index[key] = {"group": g, "subgroup": sg, "replicate": rep, "diam": [], "area": [],
-                              "source": str(r["source"]).strip() if "source" in df.columns else "",
-                              "left_out": 0, "left_out_why": ""}
-                plates.append(index[key])
+            plate = index.get((g, sg, rep))
+            if plate is None:
+                plate = index[(g, sg, rep)] = {
+                    "group": g, "subgroup": sg, "replicate": rep, "diam": [], "area": [],
+                    "source": source_text, "left_out": 0, "left_out_why": ""}
+                plates.append(plate)
             # CT-R2 F7: the left-out account saved with the plate comes back with it
-            lo = str(r["left_out_plaques"]).strip() if "left_out_plaques" in df.columns else ""
-            if lo and not index[key]["left_out"]:
+            if lo and not plate["left_out"]:
                 try:
-                    index[key]["left_out"] = int(float(lo))
+                    plate["left_out"] = int(float(lo))
                 except ValueError:
                     pass
-            why = str(r["left_out_why"]).strip() if "left_out_why" in df.columns else ""
-            if why and not index[key]["left_out_why"]:
-                index[key]["left_out_why"] = why
+            if why and not plate["left_out_why"]:
+                plate["left_out_why"] = why
             if d == d:
-                index[key]["diam"].append(float(d))
+                plate["diam"].append(float(d))
             if a == a:
-                index[key]["area"].append(float(a))
+                plate["area"].append(float(a))
         self._samples, self._plates = samples, plates
         self._refresh_tree(dirty=False)
         self._dirty = False
@@ -1966,19 +1977,13 @@ class StudyTab(QWidget):
     def _bad_sizes(raw, num, mask, col):
         """CT-R2 F5: [(row, column, cell, why)] for the non-empty cells of a size column that are
         not a positive number (Load study used to drop text silently and analyse 0 and -1.0)."""
-        out = []
         txt = raw.astype(str).str.strip()
-        for i in range(len(raw)):
-            if mask is not None and not bool(mask.iloc[i]):
-                continue
-            cell = txt.iloc[i]
-            if not cell or pd.isna(raw.iloc[i]):
-                continue
-            v = num.iloc[i]
-            if v != v:
-                out.append((i, col, cell, "not a number"))
-            elif v <= 0:
-                out.append((i, col, cell, "zero or negative"))
+        text_only = num.isna()
+        bad = (text_only | (num <= 0)) & txt.ne("") & raw.notna()       # L12 perf-10: whole columns
+        if mask is not None:
+            bad &= mask.astype(bool)
+        out = [(int(i), col, txt.iloc[i], "not a number" if text_only.iloc[i] else "zero or negative")
+               for i in np.flatnonzero(bad.to_numpy())]
         return out
 
     # ================================================================ ANALYSIS

@@ -346,3 +346,161 @@ def test_perf3_no_background_thread_where_the_collector_is_on():
             "w.start(); w._thread.join(); assert w.ready()\nprint('FINE')" % ROOT)
     r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True)
     assert "FINE" in r.stdout, r.stderr
+
+
+# ------------------------------------------------------------------ perf-10 loading a large study
+def _old_bad_sizes(raw, num, mask, col):            # fb08e94, app/study_tab.py:1955
+    out = []
+    txt = raw.astype(str).str.strip()
+    for i in range(len(raw)):
+        if mask is not None and not bool(mask.iloc[i]):
+            continue
+        cell = txt.iloc[i]
+        if not cell or pd.isna(raw.iloc[i]):
+            continue
+        v = num.iloc[i]
+        if v != v:
+            out.append((i, col, cell, "not a number"))
+        elif v <= 0:
+            out.append((i, col, cell, "zero or negative"))
+    return out
+
+
+def _old_rows(df, scol, rcol, dcol, acol):          # fb08e94, app/study_tab.py:1908
+    samples, plates, index = [], [], {}
+    for _, r in df.iterrows():
+        g = str(r["group"]).strip()
+        if not g:
+            continue
+        sg = str(r[scol]).strip() if scol else ""
+        rep = str(r[rcol]).strip() if rcol else "plate1"
+        d = r[dcol] if dcol else np.nan
+        a = r[acol] if acol else np.nan
+        if not any(x["group"] == g and x["subgroup"] == sg for x in samples):
+            samples.append({"group": g, "subgroup": sg})
+        if rcol and not rep:
+            if d == d or a == a:
+                rep = "plate1"
+            else:
+                continue
+        key = (g, sg, rep)
+        if key not in index:
+            index[key] = {"group": g, "subgroup": sg, "replicate": rep, "diam": [], "area": [],
+                          "source": str(r["source"]).strip() if "source" in df.columns else "",
+                          "left_out": 0, "left_out_why": ""}
+            plates.append(index[key])
+        lo = str(r["left_out_plaques"]).strip() if "left_out_plaques" in df.columns else ""
+        if lo and not index[key]["left_out"]:
+            try:
+                index[key]["left_out"] = int(float(lo))
+            except ValueError:
+                pass
+        why = str(r["left_out_why"]).strip() if "left_out_why" in df.columns else ""
+        if why and not index[key]["left_out_why"]:
+            index[key]["left_out_why"] = why
+        if d == d:
+            index[key]["diam"].append(float(d))
+        if a == a:
+            index[key]["area"].append(float(a))
+    return samples, plates
+
+
+def _tables():
+    """Awkward study tables: as text (what a file gives) and with typed columns."""
+    from app import study_tab as T
+    rng = np.random.default_rng(11)
+
+    def pick(values, n):
+        return [values[i] for i in rng.integers(0, len(values), n)]
+    for case in range(24):
+        n = 60
+        d = {"group": pick(["WT", " WT ", "None", "007", "1.0", "", "  ", "mut"], n),
+             "diameter_mm": pick(["1.25", "2,5", "", " 0.7 ", "3"], n) if case % 2 else
+             pick(["1.25", "2.5", "", "1e-1"], n)}
+        if case % 3:
+            d["replicate"] = pick(["plate1", "p2", "", " ", "3", "NA"], n)
+        if case % 4 > 1:
+            d["subgroup"] = pick(["", "drug", "None", " drug"], n)
+        if case % 5 > 1:
+            d["area_mm2"] = pick(["", "4.5", "0.25"], n)
+        if case % 5 > 2:
+            d["source"] = pick(["a.csv", "", " b.csv"], n)
+            d["left_out_plaques"] = pick(["", "0", "x", "2.0", "3", "nan"], n)
+            d["left_out_why"] = pick(["", "CORE?", " flagged "], n)
+        yield pd.DataFrame(d), T
+    # typed columns: a whole-number group beside float sizes was read as "1.0" by the row loop
+    num = {"group": rng.integers(1, 4, 40), "replicate": rng.integers(1, 3, 40),
+           "diameter_mm": np.where(rng.random(40) < .2, np.nan, rng.uniform(.5, 3, 40))}
+    yield pd.DataFrame(num), T
+    yield pd.DataFrame(dict(num, source="x.csv")), T
+    yield pd.DataFrame(dict(num, left_out_plaques=np.where(rng.random(40) < .5, np.nan, 2.0))), T
+    # the tab's Long export
+    yield pd.DataFrame({"group": pick(["A", "B"], 40), "replicate": pick(["p1", "p2", ""], 40),
+                        "metric": pick(["Diameter (mm)", "Area (mm2)", "turbidity"], 40),
+                        "value": pick(["1.5", "2", "", "0.3"], 40)}), T
+
+
+@pytest.fixture
+def tab(qtbot):
+    from app import study_tab
+    t = study_tab.StudyTab()
+    qtbot.addWidget(t)
+    yield t
+    t._dirty = False
+
+
+def test_perf10_the_loaded_study_is_the_same(tab, monkeypatch):
+    calls = []
+    real = pd.DataFrame.iterrows
+    seen = 0
+    for df, T in _tables():
+        want = df.copy()
+        want.columns = [c.strip().lower() for c in want.columns]
+        for c in want.columns:
+            if want[c].dtype == object:
+                want[c] = want[c].fillna("").astype(str).str.strip()
+        if "metric" in want.columns:
+            is_d = want["metric"].str.lower().str.contains("diam")
+            is_a = want["metric"].str.lower().str.contains("area")
+            vals = T._numbers(want["value"].where(is_d | is_a, ""))[0]
+            want = want.assign(_d=vals.where(is_d), _a=vals.where(is_a))
+            dcol, acol = "_d", "_a"
+        else:
+            dcol, acol = "diameter_mm", "area_mm2" if "area_mm2" in want.columns else None
+            for c in filter(None, (dcol, acol)):
+                want[c] = T._numbers(want[c])[0]
+        samples, plates = _old_rows(want, "subgroup" if "subgroup" in want.columns else None,
+                                    "replicate" if "replicate" in want.columns else None, dcol, acol)
+        monkeypatch.setattr(pd.DataFrame, "iterrows", lambda *a: calls.append(1) or real(*a))
+        tab._samples, tab._plates = [], []
+        tab._load_frame(df, "case")
+        monkeypatch.setattr(pd.DataFrame, "iterrows", real)
+        seen += 1
+        assert repr(tab._samples) == repr(samples) and repr(tab._plates) == repr(plates)
+    assert seen == 28 and calls == []               # and no row object per plaque any more
+
+
+def test_perf10_the_refused_cells_are_the_same(tab):
+    from app import study_tab as T
+    rng = np.random.default_rng(5)
+    cells = np.array(["1.5", "0", "-2", "", " ", "abc", "nan", "2,5", "1e3", "-0.0", "0.4"], object)
+    for n in (0, 1, 80):
+        raw = pd.Series(cells[rng.integers(0, len(cells), n)], dtype=object)
+        typed = pd.Series(rng.choice([1.5, 0.0, -1.0, np.nan], n), dtype=float)
+        for s in (raw, typed):
+            num = T._numbers(s)[0]
+            for mask in (None, pd.Series(rng.random(n) < .5, dtype=bool)):
+                assert tab._bad_sizes(s, num, mask, "c") == _old_bad_sizes(s, num, mask, "c")
+
+
+def test_perf10_the_message_still_names_the_line_of_the_file(tab, tmp_path):
+    """The line numbers travel with the table that was read, not with the working copy."""
+    from app import study_tab as T
+    p = tmp_path / "s.csv"
+    p.write_text("# note\ngroup,replicate,diameter_mm\n\nA,p1,1.5\nA,p1,oops\nB,p1,0\n")
+    df = T._read_text_table(str(p))
+    tab._load_frame(df, "s.csv")
+    assert "s.csv has 2 cell(s)" in tab.err.text()
+    assert "line 5: diameter_mm 'oops' (not a number)" in tab.err.text()
+    assert "line 6: diameter_mm '0' (zero or negative)" in tab.err.text()
+    assert df.attrs["line_numbers"] == [4, 5, 6]
