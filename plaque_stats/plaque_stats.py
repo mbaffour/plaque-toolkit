@@ -1050,9 +1050,21 @@ def tukey(groups):
     ok = [g for g in labels if len(groups[g]) >= 2]
     out = {}
     if len(ok) >= 2:
-        res = st.tukey_hsd(*[np.asarray(groups[g], float) for g in ok])
-        for i, j in itertools.combinations(range(len(ok)), 2):
-            out[(ok[i], ok[j])] = float(res.pvalue[i, j])
+        # L12 perf-5: scipy.stats.tukey_hsd evaluates the studentized range for all k x k cells, each
+        # pair twice and the diagonal; that integral is nearly all of its time (40 samples: 20 s). The
+        # same formula, in the same order of operations, for one triangle: the p-values are identical
+        # bit for bit (tests/test_l12_stats5.py compares them with tukey_hsd).
+        vals = [np.asarray(groups[g], float) for g in ok]
+        k = len(vals)
+        n = np.asarray([v.size for v in vals])
+        means = np.asarray([np.mean(v) for v in vals])
+        nobs = np.sum(n)
+        mse = np.sum([np.var(v, ddof=1) for v in vals] * (n - 1)) / (nobs - k)
+        norm = 2 / n[0] if np.unique(n).size == 1 else 1 / n + 1 / n[None].T
+        t_stat = np.abs(means[None].T - means) / np.sqrt(norm * mse / 2)
+        upper = np.triu_indices(k, 1)
+        for i, j, p in zip(*upper, st.studentized_range.sf(t_stat[upper], k, nobs - k)):
+            out[(ok[i], ok[j])] = float(p)
     for i, j in itertools.combinations(range(len(labels)), 2):
         out.setdefault((labels[i], labels[j]), float("nan"))
     return out

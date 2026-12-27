@@ -544,3 +544,32 @@ def test_stats19_a_printed_p_is_always_on_the_side_of_its_stars():
             text = ps.fmt_p(p)
             shown = 0.0 if text.startswith("<") else float(text)
             assert (shown < t) == (p < t), (p, text)
+
+
+# ------------------------------------------------------------------ perf-5: Tukey, once per pair
+@pytest.mark.parametrize("k,unequal", [(2, False), (3, False), (3, True), (12, False), (12, True), (40, True)])
+def test_perf5_tukey_is_scipys_bit_for_bit(k, unequal, monkeypatch):
+    from scipy import stats as st
+    r = np.random.default_rng(5 + k)
+    groups = {"g%d" % i: r.normal(1 + 0.03 * i, 0.1, 5 - (i % 3 if unequal else 0)) for i in range(k)}
+    groups["single"] = np.array([1.0])                                  # one plate: n/a, as before
+    res = st.tukey_hsd(*[v for v in groups.values() if len(v) >= 2])
+    cells = []
+    real = st.studentized_range.sf
+    monkeypatch.setattr(st.studentized_range, "sf", lambda q, *a: (cells.append(np.size(q)), real(q, *a))[1])
+    got = ps.tukey(groups)
+    assert cells == [k * (k - 1) // 2]                                  # each pair once
+    names = list(groups)[:-1]
+    for i in range(k):
+        for j in range(i + 1, k):
+            assert got[(names[i], names[j])] == float(res.pvalue[i, j])
+        assert np.isnan(got[(names[i], "single")])
+    assert len(got) == (k + 1) * k // 2
+
+
+def test_perf5_tukey_without_spread_is_scipys_too():
+    from scipy import stats as st
+    for vals in ([[2.0] * 3, [2.0] * 3, [2.0] * 3], [[2.0] * 3, [2.1] * 3, [2.1] * 3]):
+        with np.errstate(all="ignore"):
+            want, got = st.tukey_hsd(*vals).pvalue, ps.tukey(dict(zip("ABC", map(np.array, vals))))
+        np.testing.assert_array_equal([got[("A", "B")], got[("A", "C")], got[("B", "C")]], [want[0, 1], want[0, 2], want[1, 2]])
