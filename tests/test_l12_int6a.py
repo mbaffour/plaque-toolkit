@@ -524,3 +524,50 @@ for (p in a[-1]) {
     for text, (column, levels, _v) in zip(got[len(LABELS):], long_files):
         if column != "Metric":                               # (a real LONG layout: its metric menu picks the rows)
             assert text.startswith("Column '%s' holds 2 metrics (%s)" % (column, ", ".join(levels))), text
+
+
+# ------------------------------------------------------------------ 10: two diameters of a long file are not one
+@pytest.mark.parametrize("kind,metrics", [
+    ("diameter", ("mean_diameter_mm", "max_diameter_mm")), ("area", ("Area (mm2)", "hull_area_mm2")),
+    ("diameter", ("diameter_mm", "area_mm2", "max_diameter_mm"))])
+def test_10_two_diameters_or_areas_of_a_long_file_are_refused_by_name(kind, metrics, tab, pick, tmp_path):
+    """Load study took 48 diameters from 24 plaques, mean and maximum together."""
+    path = _long(tmp_path, metrics)
+    names = [m for m in metrics if kind in m.lower()]
+    words = ("The long file has 2 %s metrics (%s), and they would be analysed as one. Keep only the rows of the one you "
+             "want in the file and load it again." % (kind, ", ".join(names)))
+    tab._samples, tab._plates = [{"group": "before", "subgroup": ""}], []
+    assert _load(tab, pick, path) == "Not loaded: long.csv. " + words
+    assert [s["group"] for s in tab._samples] == ["before"]             # the study on screen stays
+    assert _add(tab, pick, path) == "long.csv: %s Skipped." % words and tab._plates == []
+    pick["file"] = path
+    tab.assign_btn.click()
+    assert tab.err.text() == "long.csv: %s Skipped." % words and tab._plates == []
+    # following the advice loads the one that was kept, plaque for plaque
+    d = pd.read_csv(path)
+    d = d[~d["metric"].isin(names[1:])]
+    d.to_csv(path, index=False)
+    for read in (_load, _add):
+        if read is _load or kind == "diameter":
+            assert read(tab, pick, path) == ""
+            got = _values(tab, "diam" if kind == "diameter" else "area")
+            assert sum(got.values(), []) == list(d["value"][d["metric"] == names[0]]) and len(got) == 6
+
+
+def test_10_files_with_one_of_each_load_as_before(tab, pick, tmp_path):
+    # other units, other measurements, one name in two spellings, a second name without any number
+    path = _long(tmp_path, ("diameter_mm", "area_mm2", "diameter_px", "turbidity"))
+    d = pd.read_csv(path)
+    d.loc[d.index[-1], "metric"] = "Turbidity"
+    spelled = d.assign(metric=[m.replace("diameter_mm", "Diameter_MM") if i % 2 else m for i, m in enumerate(d["metric"])])
+    empty = pd.concat([d, pd.DataFrame({"group": ["A"], "replicate": ["p0"], "metric": ["max_diameter_mm"], "value": [""]})])
+    for table in (d, spelled, empty):
+        table.to_csv(path, index=False)
+        for read in (_load, _add):
+            assert read(tab, pick, path) == ""
+            assert [len(sum(_values(tab, k).values(), [])) for k in ("diam", "area")] == [24, 24]
+    # the tab's own Long export comes back
+    tab._load_frame(ST._read_text_table(WIDE))
+    before = _values(tab, "diam"), _values(tab, "area")
+    ST._write_csv(tab._long_frame(), path)
+    assert _load(tab, pick, path) == "" and (_values(tab, "diam"), _values(tab, "area")) == before

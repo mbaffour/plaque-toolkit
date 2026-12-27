@@ -282,15 +282,32 @@ def _sample_cols(df):
     return None, None
 
 
+def _long_sizes(metric, value):
+    """(is a diameter, is an area) for the rows of a long file, from its metric and value columns. ValueError
+    when it has two diameters or two areas (mean_diameter_mm and max_diameter_mm): every plaque would count
+    twice, in one sample."""
+    names = metric.astype(str).str.strip()
+    low = names.str.lower()
+    is_d = low.map(lambda m: "diam" in m and not _NOT_MM_RE.search(m)).astype(bool)
+    is_a = low.map(lambda m: "area" in m and not _NOT_MM_RE.search(m)).astype(bool)
+    filled = value.notna() & value.astype(str).str.strip().ne("")
+    for mask, what in ((is_d, "diameter"), (is_a, "area")):
+        said = {n.lower(): n for n in names[mask & filled].unique()[::-1]}       # one name in two spellings is one
+        if len(said) > 1:
+            raise ValueError("The long file has %d %s metrics (%s), and they would be analysed as one. Keep only "
+                             "the rows of the one you want in the file and load it again."
+                             % (len(said), what, ", ".join(list(said.values())[::-1])))
+    return is_d, is_a
+
+
 def _widen_long(df):
     """The tab's "Long" export (metric / value columns) as diameter_mm / area_mm2 columns, so a
-    combined long file splits like the wide one and the two metrics are never read as one."""
+    combined long file splits like the wide one and the two metrics are never read as one.
+    ValueError: see _long_sizes."""
     met, val = _lower_col(df, "metric"), _lower_col(df, "value")
     if met is None or val is None or _diam_col(df) is not None or _area_col(df) is not None:
         return df
-    m = df[met].astype(str).str.strip().str.lower()
-    is_d = m.map(lambda x: "diam" in x and not _NOT_MM_RE.search(x))
-    is_a = m.map(lambda x: "area" in x and not _NOT_MM_RE.search(x))
+    is_d, is_a = _long_sizes(df[met], df[val])
     if not (is_d.any() or is_a.any()):
         return df
     out = df.assign(diameter_mm=df[val].where(is_d, ""), area_mm2=df[val].where(is_a, ""))
@@ -383,7 +400,7 @@ def _one_measurement(df, col, group=None, subgroup=None):
     (a long file whose metric column has another name): the engine's rule and its sentence, with what
     to do about it here in place of the command line's options."""
     ps = _reader_engine()
-    if ps is None:
+    if ps is None or col in (df.attrs.get("read_from") or {}):        # _widen_long took the rows of one
         return
     try:
         ps._refuse_pooled(df, col, group, subgroup, _lower_col(df, "replicate", "plate", "rep"), None, "metric")
@@ -1534,7 +1551,10 @@ class StudyTab(QWidget):
             return fail("%s Skipped." % str(e).rstrip())          # CT-R2 F20: no '. —'
         scol, subcol = _sample_cols(df)
         # (also a long file of ONE sample: its `value` column was offered as the diameter, areas included)
-        df = _widen_long(df)
+        try:
+            df = _widen_long(df)
+        except ValueError as e:
+            return fail("%s: %s Skipped." % (name, e))
         keep, flags = _size_mask(df)                   # CT-R1 detection D10a
         if flags is None and no_qc is not None and len(df):
             no_qc.append(name)
@@ -1984,9 +2004,10 @@ class StudyTab(QWidget):
         typed = dict(zip(df.columns, src_df.columns))         # the names as they are in the file
         if long_mode:
             # CT-R1 F25: the tab's own "Long" export loads too
-            met = df["metric"].astype(str).str.strip().str.lower()
-            is_d = met.map(lambda m: "diam" in m and not _NOT_MM_RE.search(m))
-            is_a = met.map(lambda m: "area" in m and not _NOT_MM_RE.search(m))
+            try:
+                is_d, is_a = _long_sizes(df["metric"], df["value"])
+            except ValueError as e:
+                self._warn("Not loaded: %s. %s" % (source, e)); return
             if not (is_d.any() or is_a.any()):
                 self._warn("The long-format file has no diameter or area metric."); return
             size_rows = is_d | is_a        # other metrics (turbidity …) may be 0: not checked here
