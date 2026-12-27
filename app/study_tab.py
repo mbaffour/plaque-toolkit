@@ -380,9 +380,10 @@ def _read_numbers(df, col, cells=None):
     all of them. L12 stats-1: "1,210" was read as 1.21 here. What the commas and points mean is the
     statistics engine's decision, from the whole column and the rest of the file, so this tab and the
     command line read a file alike; a column that could mean either raises ValueError with the
-    engine's sentence. The Light build has no engine and reads as before."""
+    engine's sentence. The Light build has no engine and reads as before; so does a column that already
+    holds numbers (never from a file: _read_text_table gives text)."""
     cells = df[col] if cells is None else cells
-    ps = _reader_engine()
+    ps = None if pd.api.types.is_numeric_dtype(cells) else _reader_engine()
     if ps is None:
         return _numbers(cells) + ("",)
     col = (df.attrs.get("read_from") or {}).get(col, col)       # a long file's `value` (_widen_long)
