@@ -2210,6 +2210,9 @@ def figure_sentence(opts, have_rep, n_units=None, grouped=False):
                 wh += " of the plaques (plaques on one plate are not independent, so it is too narrow)"
     bits.append("Bar: %s." % bar)
     bits.append("Whisker: %s." % wh if wh else "No whisker.")
+    if o.get("log_y"):                         # L12 stats-15: a reader of a log axis expects logged means
+        bits.append("The y axis is logarithmic, but the %s and tests are on the untransformed values%s."
+                    % (("medians", "") if center == "median" else ("means", " (arithmetic, not geometric means)")))
     if o.get("show_n", True):
         bits.append("n = plaques, N = plates." if have_rep else "n = plaques.")
     return " ".join(bits)

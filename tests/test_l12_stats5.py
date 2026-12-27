@@ -432,3 +432,19 @@ def test_stats5_a_complete_design_gets_no_such_sentence(tmp_path, capsys):
          "--formats", "png", "--out", tmp_path / "a")
     text = capsys.readouterr().out + "".join(v or "" for v in _outputs(tmp_path / "a").values())
     assert "ot compared" not in text and "Left out" not in text
+
+
+# ------------------------------------------------------------------ stats-15: a log axis is not a log test
+@pytest.mark.parametrize("argv,words", [
+    ([], "The y axis is logarithmic, but the means and tests are on the untransformed values (arithmetic, not geometric means)."),
+    (["--center", "median"], "The y axis is logarithmic, but the medians and tests are on the untransformed values."),
+    (["--subgroup", "host"], "The y axis is logarithmic, but the means and tests are on the untransformed values")])
+def test_stats15_a_log_axis_is_explained(argv, words, tmp_path):
+    data = [_grouped_csv(tmp_path), "--group", "phage", "--replicate", "plate", "--value", "diameter_mm", "--formats", "png"]
+    for name, more in (("log", ["--log-y"]), ("lin", [])):
+        _cli(*data, *argv, *more, "--out", tmp_path / name)
+        texts = [v for k, v in _outputs(tmp_path / name).items() if k.endswith(("_legend_text.txt", ".md"))]
+        assert len(texts) == 2
+        assert all((words in t) == (name == "log") and ("logarithmic" in t) == (name == "log") for t in texts)
+    a, b = _outputs(tmp_path / "log"), _outputs(tmp_path / "lin")
+    assert {k: v for k, v in a.items() if k.endswith(".csv")} == {k: v for k, v in b.items() if k.endswith(".csv")}
