@@ -35,6 +35,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import codecs
 import copy
 import inspect
 import io
@@ -510,6 +511,29 @@ def _check_workbook_size(path):
                                                                total / (1024.0 * 1024.0), XLSX_MAX_UNPACKED_MB))
 
 
+def _keep_byte(err):
+    """The five bytes Windows-1252 does not define stay five different characters (not one "?"), so
+    that two names can never become one."""
+    return "".join(chr(b) for b in err.object[err.start:err.end]), err.end
+
+
+codecs.register_error("plaque_stats.keep_byte", _keep_byte)
+
+
+def _decode_text(blob):
+    """(text, note) of a text file (L12 stats-4): UTF-8, else Windows-1252 -- what Excel's plain "CSV"
+    writes -- with a note, as app.R does. Bytes that are not UTF-8 used to be replaced by one and the
+    same mark, which made one sample of "phage é" and "phage è"."""
+    if blob.startswith(codecs.BOM_UTF8):
+        blob = blob[len(codecs.BOM_UTF8):]
+    try:
+        return blob.decode("utf-8"), ""
+    except UnicodeDecodeError:
+        return (blob.decode("cp1252", errors="plaque_stats.keep_byte"),
+                "not UTF-8, so read as Windows-1252 text (an Excel CSV): check names with accents or "
+                "symbols, or save the file as \"CSV UTF-8\"")
+
+
 def read_table(path, return_info=False, *, text_columns=None):
     """Read a CSV / TSV / TXT / XLSX table the way a person typed it (CT-R1 SM-F1, SM-F2, web F4).
 
@@ -533,12 +557,14 @@ def read_table(path, return_info=False, *, text_columns=None):
                    plus label-named columns (group, replicate, plate, sample, ...) and columns
                    with leading-zero ids such as 007. "all" = keep everything as text (then use
                    numeric_columns() to list the value columns).
+    A file that is not UTF-8 is read as Windows-1252 (Excel's plain CSV), and the note says so.
     return_info  : also return {"delimiter", "decimal", "rows", "columns", "comment_lines",
                    "note"} -- `note` is one short sentence for a GUI ("read 219 rows x 5
                    columns; semicolon-separated; decimal comma").
     Returns the DataFrame, or (DataFrame, info) with return_info=True."""
     ext = os.path.splitext(str(path))[1].lower()
     info = {"delimiter": None, "decimal": ".", "rows": 0, "columns": [], "comment_lines": 0}
+    encoding_note = ""
     base = os.path.basename(str(path))
     if ext in (".xlsx", ".xls"):
         # CT-R2: a file named .xlsx that is not a workbook (or an unreadable one) gave a traceback
@@ -554,13 +580,14 @@ def read_table(path, return_info=False, *, text_columns=None):
                    "name?)" % (base, ext.lstrip(".") or "csv"))
         try:
             with open(path, "rb") as fh:
-                head = fh.read(4096)
+                blob = fh.read()
+            head = blob[:4096]
             # CT-R2 (g): an .xlsx (zip), an old .xls (OLE) or any binary file renamed .csv gave
             # pandas' "Error tokenizing data. C error: ..."
             if head.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")) or b"\x00" in head:
                 raise StatsError(not_csv)
-            with open(path, "r", encoding="utf-8-sig", errors="replace", newline="") as fh:
-                lines = fh.read().splitlines()
+            text, encoding_note = _decode_text(blob)
+            lines = text.splitlines()
         except OSError as e:
             raise StatsError("could not open %s (%s)." % (base, e.strerror or e))
         # CT-R2 N6: a line starting with '#' is a comment only BEFORE the header row (the shipped
@@ -636,6 +663,8 @@ def read_table(path, return_info=False, *, text_columns=None):
     bits = ["read %d row%s x %d columns" % (len(df), "" if len(df) == 1 else "s", df.shape[1])]
     if info["delimiter"] not in (None, "excel", ","):
         bits.append("%s-separated" % _DELIM_NAMES.get(info["delimiter"], info["delimiter"]))
+    if encoding_note:
+        bits.append(encoding_note)
     if info["decimal"] == ",":
         bits.append("decimal commas read as decimal points")
     bits += mark_notes

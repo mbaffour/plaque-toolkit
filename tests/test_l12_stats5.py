@@ -301,3 +301,29 @@ def test_stats3_a_hand_written_config_is_honoured_and_its_unknown_keys_named(tmp
         cfg.write_text(bad)
         with pytest.raises(ps.StatsError, match=words):
             _cli(WIDE, "--config", cfg)
+
+
+# ------------------------------------------------------------------ stats-4: a file that is not UTF-8
+def test_stats4_a_windows_1252_file_keeps_its_names_apart(tmp_path, capsys):
+    rows = ["group,replicate,diameter_mm"]
+    for g, m in (("phage é", 2.0), ("phage è", 3.0), ("T4", 2.5)):
+        rows += ["%s,p%d,%.2f" % (g, p, m + 0.02 * p + 0.01 * i) for p in range(3) for i in range(4)]
+    text = "\n".join(rows) + "\n"
+    old = _write(tmp_path / "old.csv", text, "cp1252")
+    df, info = ps.read_table(old, return_info=True)
+    assert list(dict.fromkeys(df["group"])) == ["phage é", "phage è", "T4"]
+    assert "read as Windows-1252 text (an Excel CSV)" in info["note"]
+    _cli(old, "--value", "diameter_mm", "--formats", "png", "--out", tmp_path / "a")
+    assert "Windows-1252" in capsys.readouterr().out and "Windows-1252" in _text(tmp_path / "a" / "report_diameter_mm.md")
+    # the same names and numbers as the UTF-8 file, with or without a byte order mark, which gets no note
+    for enc in ("utf-8", "utf-8-sig"):
+        d2, i2 = ps.read_table(_write(tmp_path / "new.csv", text, enc), return_info=True)
+        pd.testing.assert_frame_equal(df, d2)
+        assert "1252" not in i2["note"]
+
+
+def test_stats4_bytes_windows_1252_does_not_define_stay_apart(tmp_path):
+    p = tmp_path / "b.csv"
+    p.write_bytes(b"group,replicate,d\n" + b"".join(b"x%c,p1,1.%d\n" % (b, i) for i, b in
+                                                      enumerate((0x81, 0x8d, 0x8f, 0x90, 0x9d))))
+    assert ps.read_table(str(p))["group"].nunique() == 5
