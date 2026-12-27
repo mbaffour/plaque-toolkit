@@ -441,3 +441,86 @@ def test_3_the_browser_app_names_a_plate_column_that_is_not_used(column, web, tm
     # the plate column taken for something else is not "unused"
     a = web.compute(df, _web_sel(web, df, replicate=web.NONE, group=column, order=web.group_levels(df, column)), info)
     assert not any("which was not used" in n for n in a["notes"])
+
+
+# ------------------------------------------------------------------ 9: a label column of a WIDE file is no metric column
+def _wide(tmp_path, column, levels, value="diameter_mm", name="wide.csv"):
+    """2 samples x 3 plates x 8 plaques, one number each; `column` labels every plaque with one of `levels`."""
+    r = np.random.default_rng(5)
+    rows = ["sample,plate,%s,%s" % (column, value)]
+    for g in "AB":
+        for p in range(3):
+            rows += ["%s,p%d,%s,%.3f" % (g, p, levels[i % len(levels)], r.normal(2, .2)) for i in range(8)]
+    return _write(tmp_path / name, "\n".join(rows) + "\n")
+
+
+LABELS = {      # the re-verifier's two files, and other ways to write them
+    "class": ("class", ("turbidity", "clear")),
+    "method": ("method", ("diameter_mm", "area_mm2")),
+    "measured by": ("measure", ("diameter_mm", "area_mm2")),
+}
+LONG_FILES = {  # (metric column, its names, number column, command-line options): refused by whatever route
+    "value, a column of any name": ("what", ("diameter_mm", "area_mm2"), "value", []),
+    "value, one known name": ("class", ("turbidity", "clear"), "value", []),
+    "Value and Metric": ("Metric", ("diameter_mm", "area_mm2"), "Value", []),
+    "a column called metric": ("metric", ("size", "haze"), "diameter_mm", ["--value", "diameter_mm"]),
+    "the column --metric names": ("what", ("diameter_mm", "area_mm2"), "number", ["--value", "number", "--metric", "what"]),
+    "a usual name": ("parameter", ("size", "haze"), "value", ["--value", "value"]),
+}
+
+
+@pytest.mark.parametrize("name", list(LABELS))
+def test_9_a_label_column_of_a_wide_file_is_not_a_metric_column(name, tab, web, pick, tmp_path):
+    column, levels = LABELS[name]
+    path = _wide(tmp_path, column, levels)
+    whole = pd.read_csv(path)
+    # the command line: the numbers of the same file without that column
+    whole.drop(columns=column).to_csv(tmp_path / "without.csv", index=False)
+    for data, out in ((path, "a"), (tmp_path / "without.csv", "b")):
+        _cli(data, "--group", "sample", "--replicate", "plate", "--value", "diameter_mm", "--formats", "png", "--out", tmp_path / out)
+    for f in ("omnibus_test", "pairwise_tests", "summary_by_group", "summary_by_replicate"):
+        assert _text(tmp_path / "a" / (f + "_diameter_mm.csv")) == _text(tmp_path / "b" / (f + "_diameter_mm.csv"))
+    assert list(pd.read_csv(tmp_path / "a" / "summary_by_group_diameter_mm.csv")["n"]) == [24, 24]
+    # the browser app and the desktop tab
+    df, info = web.read_upload(path)
+    assert len(web.compute(df, _web_sel(web, df), info)["d"]) == 48
+    assert _add(tab, pick, path) == "" and sum(len(p["diam"]) for p in tab._plates) == 48
+
+
+@pytest.mark.parametrize("name", list(LONG_FILES))
+def test_9_a_long_file_is_still_refused_by_every_route(name, tmp_path):
+    column, levels, value, argv = LONG_FILES[name]
+    path = _wide(tmp_path, column, levels, value)
+    with pytest.raises(ps.StatsError, match="holds 2 metrics \\(%s\\)" % ", ".join(levels)):
+        _cli(path, "--group", "sample", "--replicate", "plate", *argv, "--out", tmp_path / "o")
+    assert not (tmp_path / "o").exists()
+
+
+def test_9_the_r_app_decides_alike(tmp_path):
+    exe = shutil.which("Rscript")
+    if not exe:
+        pytest.skip("R not installed")
+    pkgs = 'c("shiny","ggplot2","dplyr","tidyr","readr","DT","ggpubr","svglite","jsonlite")'
+    if subprocess.run([exe, "-e", "q(status = !all(sapply(%s, requireNamespace, quietly = TRUE)))" % pkgs],
+                      capture_output=True).returncode:
+        pytest.skip("the R app's packages are not installed")
+    long_files = [v[:3] for v in LONG_FILES.values() if v[2] != "number"]       # the R app has no --metric
+    files = [(c, lev, "diameter_mm") for c, lev in LABELS.values()] + long_files
+    paths = [_wide(tmp_path, *f, name="%d.csv" % i) for i, f in enumerate(files)]
+    (tmp_path / "p.R").write_text(r"""
+a <- commandArgs(trailingOnly = TRUE)
+suppressMessages(suppressWarnings(source(a[1], chdir = TRUE)))
+for (p in a[-1]) {
+  df <- read_plaque_table(p)$df
+  v <- intersect(c("diameter_mm", "value", "Value"), names(df))[1]
+  cat("##", tryCatch(nrow(tidy_plaque_data(df, "sample", "plate", v)), plaque_data_problem = conditionMessage), "\n")
+}
+""", encoding="utf-8")
+    r = subprocess.run([exe, str(tmp_path / "p.R"), os.path.join(STATS, "app.R")] + paths, capture_output=True, text=True,
+                       timeout=300, cwd=STATS)
+    assert r.returncode == 0, r.stderr[-3000:]
+    got = [ln[3:].strip() for ln in r.stdout.splitlines() if ln.startswith("## ")]
+    assert got[:len(LABELS)] == ["48"] * len(LABELS)
+    for text, (column, levels, _v) in zip(got[len(LABELS):], long_files):
+        if column != "Metric":                               # (a real LONG layout: its metric menu picks the rows)
+            assert text.startswith("Column '%s' holds 2 metrics (%s)" % (column, ", ".join(levels))), text

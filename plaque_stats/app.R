@@ -622,8 +622,9 @@ check_plaque_table <- function(df, name = "the file") {
 }
 
 # As _refuse_pooled() in plaque_stats.py: the rows to plot may hold ONE measurement only. A column says what
-# the rows measure when it is called metric, when it holds a measurement of this toolkit, or, beside a
-# `value` column, when it has one of the usual other names.
+# the rows measure when it is called metric or, when the numbers are in a column called `value`, when it
+# holds a measurement of this toolkit or has one of the usual other names. A label of a WIDE file (class =
+# turbidity / clear beside diameter_mm) proves nothing.
 refuse_pooled <- function(df, vcol, group, replicate, mcol = NULL) {
   filled <- nzchar(trimws(as.character(df[[vcol]]))) & !is.na(df[[vcol]])
   for (nm in setdiff(names(df), c(vcol, group, mcol))) {
@@ -632,9 +633,10 @@ refuse_pooled <- function(df, vcol, group, replicate, mcol = NULL) {
     low <- tolower(trimws(nm))
     if (length(mets) < 2) next
     if (low != "metric" && !anyNA(suppressWarnings(as.numeric(mets)))) next
-    sure <- low == "metric" || any(tolower(mets) %in% names(COLUMN_NAMES))
-    likely <- low %in% c("metrics", "measure", "measurement", "variable", "parameter", "quantity") &&
-      tolower(vcol) == "value" && !identical(nm, replicate)
+    long <- tolower(vcol) == "value"
+    sure <- low == "metric" || (long && any(tolower(mets) %in% names(COLUMN_NAMES)))
+    likely <- long && low %in% c("metrics", "measure", "measurement", "variable", "parameter", "quantity") &&
+      !identical(nm, replicate)
     if (!sure && !likely) next
     rename <- c(if (tolower(vcol) != "value") sprintf("'%s' to 'value'", vcol), if (low != "metric") sprintf("'%s' to 'metric'", nm))
     stop_data("Column '", nm, "' holds ", length(mets), " metrics (", paste(utils::head(mets, 8), collapse = ", "),
