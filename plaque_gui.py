@@ -219,8 +219,8 @@ def run_detection(image_path, plate_size, small, sensitive=False, scale=None, in
                  "radius": float(prad),
                  "diam_px": float(plate_df.loc[dish_idx, "ENCL_DIAMETER_PXL"]),
                  "axis_ratio": axis_ratio}
-    auto_masks = [pst._mask_from_contour(orig_gray.shape, p["contour"]) for p in plaques]
-    lawn_gray = pst.estimate_lawn_gray(orig_gray, dish_mask, auto_masks)
+    lawn_gray = pst.estimate_lawn_gray(orig_gray, dish_mask,     # L12 perf-1: no mask per plaque
+                                       exclude_contours=[p["contour"] for p in plaques])
 
     display_rgb = cv2.cvtColor(orig, cv2.COLOR_BGR2RGB)
     return display_rgb, orig, high_contrast, plaques, pxl_per_mm, candidates, lawn_gray, plate
@@ -344,8 +344,8 @@ def _run_scaled(image_path, plate_size, scale, sensitive, info):
 
     orig_gray = cv2.cvtColor(orig, cv2.COLOR_BGR2GRAY)
     dish_mask = pst._mask_from_contour(orig_gray.shape, plate["hull"]) if plate is not None else None
-    auto_masks = [pst._mask_from_contour(orig_gray.shape, p["contour"]) for p in plaques]
-    lawn_gray = pst.estimate_lawn_gray(orig_gray, dish_mask, auto_masks)
+    lawn_gray = pst.estimate_lawn_gray(orig_gray, dish_mask,     # L12 perf-1: no mask per plaque
+                                       exclude_contours=[p["contour"] for p in plaques])
 
     if info is not None:
         info.update({"scale": scale, "dish_source": dish_source, "dish_reason": dish_reason,
