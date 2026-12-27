@@ -261,3 +261,37 @@ def test_the_fiji_file_label_and_the_editor_hint_show_a_file_name_as_text(tab, q
     monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (str(csv_path), "")))
     dlg._choose()
     assert dlg.file_lbl.text() == HTML + ".csv" and dlg.file_lbl.textFormat() == Qt.PlainText
+
+
+# ------------------------------------------------------------ security-8: the example folder
+@needs_links
+@pytest.mark.parametrize("which", ["launcher", "app"])
+def test_the_example_data_never_goes_through_a_shared_folder(tmp_path, which):
+    """The app's files in a folder without the example that cannot be written to, and the old fixed
+    folder made beforehand by somebody else."""
+    v = _plant(tmp_path / "tmp" / "plaque_stats_example", "example_data_long.csv")
+    (tmp_path / "tmp" / "plaque_stats_example" / "example_data_wide.csv").write_text("group\nPLANTED\n")
+    code = """
+import os, sys
+sys.path.insert(0, os.path.join(%r, "plaque_stats"))
+import plaque_stats_launch as L
+if %r == "launcher":
+    L._base_dir = lambda: %r
+    L._dir_is_writable = lambda d: False
+    a = os.path.join(L._ensure_example_data(), "example_data_wide.csv"); b = a
+else:
+    import app_py
+    app_py.HERE, app_py.sys.prefix = %r, %r
+    a, b = app_py._example_wide_path(), app_py._example_wide_path()
+assert a == b, (a, b)
+print("@@".join(["", os.path.dirname(a), open(a).readline().strip(), oct(os.stat(os.path.dirname(a)).st_mode)[-3:]]))
+""" % (ROOT, which, str(tmp_path / "none"), str(tmp_path / "none"), str(tmp_path / "none"))
+    env = {k: x for k, x in os.environ.items() if k != "PLAQUE_STATS_EXAMPLE_DIR"}
+    r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True,
+                       env=dict(env, TMPDIR=str(tmp_path / "tmp"), MPLBACKEND="Agg"))
+    assert r.returncode == 0, r.stderr
+    folder, header, mode = r.stdout.strip().split("@@")[1:]
+    assert header == "group,replicate,diameter_mm,area_mm2,turbidity" and mode == "700"
+    assert os.path.basename(folder) != "plaque_stats_example" and not os.path.exists(folder)  # gone at exit
+    with open(v) as fh:
+        assert fh.read() == "PRECIOUS"
