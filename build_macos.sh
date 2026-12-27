@@ -10,7 +10,7 @@
 #  What it does:
 #    1. (re)generates app/resources/icon.icns from icon.png using macOS sips+iconutil
 #    2. runs PyInstaller with build/plaque_app_macos.spec  -> dist/Plaque Toolkit.app
-#    3. smoke-tests the frozen app headlessly
+#    3. smoke-tests the frozen app headlessly (engine, window + figure export, Precise)
 #    4. optionally builds a .dmg (create-dmg if installed, else hdiutil)
 #
 #  Like the Windows Full build, this BUNDLES torch/ultralytics + the model weights,
@@ -36,6 +36,24 @@ MAKE_DMG=1
 # Pick the runner: prefer conda/mamba run on the torch-equipped build env, else PLAQUE_PY.
 # The build env must have torch (CPU) + ultralytics + scikit-image; override with PLAQUE_ENV.
 ENV="${PLAQUE_ENV:-plaqueapp}"
+# L12 packaging-x2: environment.yml creates 'plaque', which has neither PyInstaller nor the Precise
+# packages. These are the packages .github/workflows/build-macos.yml installs; numpy<2 goes last.
+# "conda create" is not printed for an environment that exists, and never with -y: conda would then
+# delete an existing environment of that name without asking.
+build_env_help() {   # $1 = exists | missing | unknown (no conda to ask)
+  if [[ "$1" == exists ]]; then
+    echo "  The build needs these packages in it (pip leaves the ones that are already there):" >&2
+  else
+    echo "  environment.yml does not create a build environment: its 'plaque' is for running the app, without" >&2
+    echo "  PyInstaller, torch, torchvision, ultralytics and scikit-image. Create the build environment once with:" >&2
+    [[ "$1" == unknown ]] && echo "  (leave the first line out if you already have an environment '$ENV')" >&2
+    echo "    conda create -n $ENV python=3.11" >&2
+  fi
+  echo "    conda run -n $ENV python -m pip install pyinstaller PySide6 opencv-python pillow pillow-heif \\" >&2
+  echo "      'pandas>=1.3,<3' imutils 'matplotlib>=3.9' scikit-image scipy torch torchvision ultralytics" >&2
+  echo "    conda run -n $ENV python -m pip install 'numpy<2'" >&2
+  echo "  Or set PLAQUE_PY to a python that has these packages, or PLAQUE_ENV to another environment's name." >&2
+}
 RUN=()
 if [[ -n "${PLAQUE_PY:-}" && -x "${PLAQUE_PY}" ]]; then
   # Module name is "PyInstaller" (capital P). Python's -m lookup is case-sensitive even where
@@ -45,10 +63,20 @@ else
   for c in conda mamba micromamba; do
     if command -v "$c" >/dev/null 2>&1; then RUN=("$c" run -n "$ENV" pyinstaller); break; fi
   done
+  if [[ ${#RUN[@]} -gt 0 ]] && ! "${RUN[0]}" run -n "$ENV" python -c "import PyInstaller" >/dev/null 2>&1; then
+    if "${RUN[0]}" run -n "$ENV" true >/dev/null 2>&1; then
+      echo "ERROR: the environment '$ENV' has no PyInstaller." >&2
+      build_env_help exists
+    else
+      echo "ERROR: there is no environment '$ENV'." >&2
+      build_env_help missing
+    fi
+    exit 1
+  fi
 fi
 if [[ ${#RUN[@]} -eq 0 ]]; then
-  echo "ERROR: no conda/mamba found and PLAQUE_PY not set. Create the build env first" >&2
-  echo "  (needs torch + ultralytics + scikit-image), e.g. conda env create -f environment.yml" >&2
+  echo "ERROR: no conda/mamba found and PLAQUE_PY not set, so the build environment '$ENV' cannot be found." >&2
+  build_env_help unknown
   exit 1
 fi
 echo "Using runner: ${RUN[*]}  (env: ${ENV})"
@@ -97,6 +125,15 @@ if ! QT_QPA_PLATFORM=offscreen PLAQUE_SMOKE_REQUIRE_STATS=1 "$BIN" --smoke; then
   exit 1
 fi
 echo "SMOKE OK"
+# L12 packaging-1: --smoke writes only a PNG, so it passed on an app that could not save SVG or PDF.
+# --uitest builds the window and runs the Analyze tab's "Export everything" (every format + legend keys).
+echo "Testing the window and the figure export of the frozen app ..."
+if ! QT_QPA_PLATFORM=offscreen "$BIN" --uitest; then
+  echo "ERROR: frozen --uitest failed: the window, the Fiji export or the Analyze export does not work." >&2
+  echo "       If the message above names matplotlib.backends, check build/plaque_app_macos.spec." >&2
+  exit 1
+fi
+echo "UITEST OK"
 echo "Smoke-testing the BUNDLED Precise engine (torch + PlaqSeg, in-process) ..."
 # PT-6: check BOTH the exit status and the reported verdict. --precise-smoke now
 # returns non-zero when the engine finds nothing on the bundled sample; matching the

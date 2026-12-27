@@ -2,7 +2,9 @@
 rem ============================================================
 rem  ONE plate, ORIGINAL published Plaque Size Tool behaviour.
 rem  Hardwired to --published (reproduces Trofimova & Jaschke 2021 output:
-rem  same plaque count; diameters within <=0.04 mm of the literal original).
+rem  identical on neutral-grey TIFF/PNG plates; on colour-cast or JPEG photos single
+rem  diameters can differ by up to 0.5 mm from the original program: see
+rem  docs\UPSTREAM_EXACT.md and the --upstream-exact option).
 rem  Drag ONE plate photo onto this file. HEIC (iPhone) is supported.
 rem ============================================================
 setlocal
