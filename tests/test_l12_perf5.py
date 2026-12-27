@@ -351,9 +351,9 @@ QTimer.singleShot(0, when_shown)
 '''
 
 
-def _launch(body, tmp_path):
+def _launch(body, tmp_path, first=""):
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PLAQUE_NO_SMALL_CHECK="1", HOME=str(tmp_path))
-    code = LAUNCH + "def body(win):\n    " + body.strip().replace("\n", "\n    ") + (
+    code = LAUNCH + first + "\ndef body(win):\n    " + body.strip().replace("\n", "\n    ") + (
         "\nrc = ui.launch()\nassert FINISHED == [True]            # the splash screen was there\n"
         "print('LAUNCH RETURNED', rc, warm_imports._thread is not None, warm_imports.ready(), flush=True)\n")
     r = subprocess.run([sys.executable, "-B", "-c", code, str(tmp_path / "s.ini")], cwd=str(tmp_path),
@@ -387,10 +387,12 @@ study._dirty = False
 
 
 def test_perf3_through_launch_quitting_around_the_warm_up_ends_cleanly(tmp_path):
+    out = _launch("pass", tmp_path, "study_tab.WARM_UP_AFTER_MS = 600000")     # still waiting to look
+    assert "LAUNCH RETURNED 0 False False" in out
     begun = "pump(lambda: warm_imports._thread is not None, 30)\n"
-    ends = [_launch(body, tmp_path).split("LAUNCH RETURNED 0 ")[1].strip()
-            for body in ("pass", begun, begun + "time.sleep(.1)", begun + "time.sleep(.4)")]
-    assert ends[0] == "False False" and ends[1] == "True False"     # before it began; while it ran
+    assert "LAUNCH RETURNED 0 True False" in _launch(begun, tmp_path)           # the import is running
+    for wait in (.1, .4):
+        assert "LAUNCH RETURNED 0 True" in _launch(begun + "time.sleep(%s)" % wait, tmp_path)
 
 
 def test_perf3_the_warm_up_waits_for_a_window_that_is_shown_late(tmp_path):
