@@ -1040,3 +1040,55 @@ out <- lapply(a[-1], function(f) {
             if name.startswith("small") and how != "plaque":
                 assert numbers(r["text"]) == numbers(text) and len(numbers(text)) == len(order), (name, how)
                 assert numbers(text)[0].startswith("0.0021")
+
+
+# ------------------------------------------------------------------ the refusals in the running R app
+SERVER = r"""
+Sys.setenv(CFU_PAPER_STYLE = file.path(tempdir(), "none.json"))
+app <- shinyApp(ui, server); out <- list()
+testServer(app, {
+  session$setInputs(order = "", unit = "auto", param = "auto", equal_var = "auto", show_points = TRUE, vfill = "auto", center = "mean",
+    error = "auto", show_n = TRUE, frame = FALSE, show_sig = TRUE, annotate = "auto", log_y = FALSE, title = "", ylab = "", xlab = "",
+    palette_name = "", palette = "", width = 8, height = 5.2, dpi = 72, place_key = TRUE, font_family = "sans", font_family_custom = "",
+    base_size = 14, axis_color = "#33413c", axis_line_width = 0.6)
+  seen <- function() lapply(setNames(nm = c("omni", "sentence", "pairwise", "summary_group", "summary_rep", "violin", "key_text", "plot_notes",
+                                            "dl_png", "dl_key", "dl_stats", "dl_sumg")), function(o)
+    tryCatch({ output[[o]]; "shown" }, validation = function(e) paste("message:", conditionMessage(e)),
+             shiny.silent.error = function(e) "empty", error = function(e) paste("ERROR:", conditionMessage(e))))
+  for (f in a[-1]) {
+    session$setInputs(file = list(datapath = f, name = basename(f)))
+    one <- list(status = data_msg()$type, menu = as.character(output$col_pickers$html))
+    session$setInputs(group = "group", replicate = "replicate", value = "area", metric = "area")
+    one$area <- seen()
+    session$setInputs(value = "d", metric = "d"); one$other <- seen()
+    one$omni <- tryCatch(output$omni, error = conditionMessage)
+    session$setInputs(value = "area", metric = "area"); one$again <- seen()
+    out[[length(out) + 1]] <<- one
+  }
+})
+"""
+
+
+def test_the_r_app_shows_the_refusal_in_place_of_every_result_and_goes_on(rscript, tmp_path):
+    amb, points = ["1,210", "1,105", "1,620", "1,710"], ["0.5", "0.25", "1.5", "2.5"]
+    wide = _write(tmp_path / "wide.csv", _table(amb, ",", {"d": points}))
+    unmarked = _write(tmp_path / "long.csv", "group,replicate,metric,value\n" + "".join(
+        '%s,p%d,%s,"%s"\n' % ("AB"[i % 2], i // 2, m, c) for m, cells in (("area", amb), ("d", C3)) for i, c in enumerate(cells)))
+    pooled = _write(tmp_path / "pooled.csv", "group,replicate,metric,area,d\n" + "".join(
+        "%s,p%d,%s,%d.5,%d.25\n" % ("AB"[i % 2], i // 2 % 3, "xy"[i // 6], i + 2, i + 3) for i in range(12)))
+    got = _r(rscript, tmp_path, SERVER, wide, unmarked, pooled)
+    # the value column is ambiguous: offered, refused by name in every place, and another column works
+    text = "message: " + ps._ambiguous_text("area", "comma?", amb[:2])
+    results = ("omni", "sentence", "pairwise", "summary_group", "summary_rep", "violin", "key_text", "dl_png", "dl_key", "dl_stats", "dl_sumg")
+    w = got[0]
+    assert w["status"] == "info" and '<select id="value"' in w["menu"] and '<option value="area" selected>' in w["menu"]
+    for state in ("area", "again"):
+        assert {o: w[state][o] for o in results} == dict.fromkeys(results, text)
+    assert set(w["other"].values()) == {"shown"} and w["omni"].startswith("Welch t-test: p = ")
+    # a LONG file: the metric menu, and the same refusal for each of its metrics
+    assert '<select id="metric"' in got[1]["menu"]
+    for state in ("area", "other"):
+        assert got[1][state]["omni"] == "message: " + ps._ambiguous_text("value", "comma?", amb[:2])
+    # two metrics under one number column
+    assert got[2]["area"]["omni"].startswith("message: Column 'metric' holds 2 metrics (x, y) and 'area' has the numbers of all")
+    assert not [v for g in got for s_ in ("area", "other", "again") for v in g[s_].values() if v.startswith("ERROR")]
