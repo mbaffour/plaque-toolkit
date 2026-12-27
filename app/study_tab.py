@@ -44,6 +44,7 @@ from label_store import csv_cell, csv_name, csv_names
 
 
 WARM_UP_AFTER_MS = 500
+WARM_UP_TRIES = 120       # looks for the window every WARM_UP_AFTER_MS, for a minute (StudyTab._warm_up)
 FIT_CELLS = 10            # longest cells per column given to Qt to fit (StudyTab._set_table)
 
 
@@ -716,12 +717,21 @@ class StudyTab(QWidget):
         self._refresh_tree(dirty=False)
         if self._stats_ok:                 # L12 perf-3: after the window has been shown and drawn
             from PySide6.QtCore import QTimer
+            self._warm_up_tries = WARM_UP_TRIES
             QTimer.singleShot(WARM_UP_AFTER_MS, self, self._warm_up)
 
     def _warm_up(self):
-        """L12 perf-3 / perf-9: load SciPy in the background while nobody is waiting for it."""
+        """L12 perf-3 / perf-9: load SciPy in the background while nobody is waiting for it.
+        In the real app the first call comes too early: ui.launch() waits in QSplashScreen.finish(),
+        which runs timers, before it shows the window. So look again until the window is there. The
+        timer belongs to this tab and does not keep the app from quitting."""
         if self.window().isVisible():
             warm_imports.start()
+            return
+        self._warm_up_tries -= 1
+        if self._warm_up_tries > 0:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(WARM_UP_AFTER_MS, self, self._warm_up)
 
     # ---------------------------------------------------------------- actions
     def _bind(self, button, fn):

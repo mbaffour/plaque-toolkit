@@ -9,7 +9,7 @@ import gc
 import importlib
 import threading
 
-MODULES = ("matplotlib.figure", "matplotlib.backends.backend_agg", "scipy.stats")
+MODULES = ("matplotlib.figure", "matplotlib.backends.backend_agg", "matplotlib.style", "scipy.stats")
 
 _lock = threading.Lock()
 _thread = None

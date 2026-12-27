@@ -298,6 +298,127 @@ print("FINE")
     assert "FINE" in out
 
 
+# The real start: ui.launch() with its splash screen, not a window the test shows itself (repair round:
+# the warm-up's timer fired inside splash.finish(), before win.show(), and never again).
+LAUNCH = GUI.split("app = QApplication([])")[0] + r'''
+import traceback
+from PySide6.QtWidgets import QSplashScreen
+ini, LOOKS, FINISHED = sys.argv[1], [], []
+# matplotlib's Qt canvas defines Qt classes: small, and only ever loaded on the UI thread
+QT_CANVAS = ("matplotlib.backends.backend_qt", "matplotlib.backends.qt_")
+ui.QSettings = lambda *a: QSettings(ini, QSettings.IniFormat)       # never the real preferences
+ui.engine_api.warmup_precise = lambda: None         # its models are not what is measured here
+look, finish = study_tab.StudyTab._warm_up, QSplashScreen.finish
+def looked(self):
+    LOOKS.append(self.window().isVisible()); look(self)
+def finished(self, w):
+    finish(self, w); FINISHED.append(True)
+study_tab.StudyTab._warm_up, QSplashScreen.finish = looked, finished
+app = QApplication([])
+last, longest = [time.perf_counter()], [0.0]
+def tick():
+    now = time.perf_counter()
+    longest[0] = max(longest[0], now - last[0])
+    last[0] = now
+timer = QTimer(); timer.setInterval(20); timer.timeout.connect(tick)
+def pump(until, seconds=60):
+    end = time.perf_counter() + seconds
+    while not until():
+        assert time.perf_counter() < end, "timed out"
+        app.processEvents()
+        time.sleep(.002)
+def watched(fn):
+    """The longest time the window did not answer during fn, and the packages the UI thread loaded."""
+    before = set(sys.modules)
+    last[0] = time.perf_counter(); longest[0] = 0.0
+    fn(); tick()
+    return longest[0], sorted(m for m in set(sys.modules) - before
+                              if WHERE.get(m) and m.split(".")[0] in ("scipy", "matplotlib")
+                              and not m.startswith(QT_CANVAS))
+def when_shown():
+    wins = [w for w in app.topLevelWidgets() if isinstance(w, ui.MainWindow) and w.isVisible()]
+    if not wins:
+        QTimer.singleShot(5, when_shown); return
+    assert "scipy.stats" not in sys.modules
+    timer.start(); tick(); longest[0] = 0.0
+    try:
+        body(wins[0])
+    except BaseException:
+        traceback.print_exc(); print("LOOKS", LOOKS); sys.stdout.flush(); sys.stderr.flush()
+        import os; os._exit(3)
+    app.quit()
+QTimer.singleShot(0, when_shown)
+'''
+
+
+def _launch(body, tmp_path):
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PLAQUE_NO_SMALL_CHECK="1", HOME=str(tmp_path))
+    code = LAUNCH + "def body(win):\n    " + body.strip().replace("\n", "\n    ") + (
+        "\nrc = ui.launch()\nassert FINISHED == [True]            # the splash screen was there\n"
+        "print('LAUNCH RETURNED', rc, warm_imports._thread is not None, warm_imports.ready(), flush=True)\n")
+    r = subprocess.run([sys.executable, "-B", "-c", code, str(tmp_path / "s.ini")], cwd=str(tmp_path),
+                       env=env, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "LAUNCH RETURNED 0" in r.stdout, r.stdout + r.stderr
+    noise = ("qt.qpa.", "This plugin does not support propagateSizeHints()", "Matplotlib is building the font cache")
+    left = [ln for ln in r.stderr.splitlines() if ln.strip() and not ln.startswith(noise)]
+    assert left == []
+    return r.stdout
+
+
+def test_perf3_through_launch_the_first_results_do_not_load_scipy_on_the_ui_thread(tmp_path):
+    """Before (4e1e548): the thread was never started; first Fiji-agreement result 1.3 s frozen."""
+    out = _launch('''
+pump(warm_imports.ready, 30)
+assert warm_imports._thread is not None and LOOKS[-1] is True and LOOKS.count(True) == 1
+assert WHERE["scipy.stats"] is False and WHERE["matplotlib.figure"] is False
+print("GAP warm-up", longest[0])
+study = win.study_tab
+study._try_example()
+for name, fn in (("analyze", study._analyse), ("agreement", win.agreement_tab._example)):
+    gap, loaded = watched(fn)
+    print("GAP", name, gap, "loaded on the UI thread:", loaded)
+    assert loaded == [] and gap < 1.0
+assert study._chips["test"].text() != "\\u2014", study.err.text()
+assert "limits of agreement" in win.agreement_tab.report.toPlainText()
+study._dirty = False
+''', tmp_path)
+    assert "LAUNCH RETURNED 0 True True" in out
+
+
+def test_perf3_through_launch_quitting_around_the_warm_up_ends_cleanly(tmp_path):
+    begun = "pump(lambda: warm_imports._thread is not None, 30)\n"
+    ends = [_launch(body, tmp_path).split("LAUNCH RETURNED 0 ")[1].strip()
+            for body in ("pass", begun, begun + "time.sleep(.1)", begun + "time.sleep(.4)")]
+    assert ends[0] == "False False" and ends[1] == "True False"     # before it began; while it ran
+
+
+def test_perf3_the_warm_up_waits_for_a_window_that_is_shown_late(tmp_path):
+    out = _gui('''
+win.hide()                                  # shown again long after the first look
+pump(lambda: time.perf_counter() - t0 > 1.3)
+assert warm_imports._thread is None and "scipy.stats" not in sys.modules
+win.show()
+pump(warm_imports.ready)
+assert warm_imports._thread is not None and WHERE["scipy.stats"] is False
+print("FINE")
+''', tmp_path)
+    assert "FINE" in out
+
+
+def test_perf3_the_warm_up_stops_looking_for_a_window_that_never_comes(qtbot, monkeypatch):
+    from app import study_tab
+    looks = []
+    real = study_tab.StudyTab._warm_up
+    monkeypatch.setattr(study_tab, "WARM_UP_AFTER_MS", 5)
+    monkeypatch.setattr(study_tab, "WARM_UP_TRIES", 3)
+    monkeypatch.setattr(study_tab.StudyTab, "_warm_up", lambda self: (looks.append(1), real(self)))
+    t = study_tab.StudyTab()
+    qtbot.addWidget(t)
+    qtbot.wait(200)
+    assert len(looks) == 3
+
+
 def test_perf3_analyze_before_the_warm_up_loads_scipy_off_the_ui_thread(tmp_path):
     out = _gui('''
 warm_imports.start = lambda: None           # as if the timer had not fired yet
