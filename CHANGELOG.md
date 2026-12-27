@@ -447,6 +447,92 @@ analyses against them:**
   the dash-dot outlines, the new Batch files and the new script files; the photo web app's
   texts call Precise in-house and not validated, as the README does.
 
+### After the whole-tool review of 27 December 2026 (four of sixteen areas; see the top of this entry)
+
+**Statistics: files and commands that were read wrongly without a message**
+
+* **Thousands separators.** What a comma or a point means is decided once per column, in the
+  Python engine and the R app alike, and never guessed:
+  commas are thousands separators only where the column itself proves it (`1,234,567`,
+  `1,210.5`, or a `950.5` in the same column); they are decimal commas where the column
+  proves that (`1,5`, `12,25`, `0,532`) or another number column of the same file does (the
+  note names that column); a column that could mean either, such as `1,210` beside `950`, is
+  refused before any file is written, with the cells named and both readings shown. A whole
+  number without a mark proves nothing. The same holds for points in semicolon files
+  (`1.210` beside `950,5` is 1210). No file that was read correctly before is read
+  differently now; some are refused instead (next section).
+* **`--replicate` and `--metric` must name a column** (see "Numbers that change"). A column
+  called `plate` or `replicate` that was not used is named in the console and the report. A
+  long-format file can no longer be pooled across measurements by any route found, in the
+  engine, the web app and the R app; rows without a metric name are refused instead of being
+  counted in.
+* **`--config run_config_<metric>.json` repeats the run it came from.** It used to reset the
+  log axis, points, frame and other switches, and failed on long-format files. The output
+  folder still comes from `--out` or the default, never from the config file (one line says
+  so); keys the program does not know are named.
+* **A file that is not UTF-8** is read as Windows-1252, with a note. It used to be read with
+  replacement characters, so two sample names that differed only in an accented letter became
+  one sample.
+* **An infinite value** (`inf`, `1e999`) is dropped and counted like any other cell that is
+  not a number; it used to stop the run after four of its files were written.
+* **Samples without any spread** (every value the same) get a plain warning in the console,
+  the report and the sentence; the test result itself is as before.
+* **Grouped mode** names every group or subgroup it leaves out, with the reason (no control,
+  too few plates).
+* **Two measurements whose names differ only in punctuation** (`sig+`, `sig-`) no longer write
+  to the same files: the second gets `_2`.
+* **`--make-example`** keeps a `TEMPLATE.csv` or example file that you have changed.
+* With a logarithmic axis the report and the legend text say that means and tests are on the
+  untransformed values. Means and medians below 0.1 are written with two significant digits
+  (the sentence read "0.00 ± 0.00"). A p-value just under a threshold is no longer printed as
+  the threshold ("0.050000" with a star is now "0.0499999"). The R app follows the engine in
+  all four.
+* Tukey's test evaluates each pair once (p-values identical bit for bit; about half the time
+  with many samples), and a redraw with another title, colour or size reuses the violin
+  shapes (same picture).
+
+**Writers that followed a symbolic link**
+
+* The statistics command line, `summarize_plates.py`, the agreement tool, the click editor
+  (`plaque_gui.py`) and Measure's "Save results" / "Export all" refuse to write through a
+  symbolic link planted in the output folder: they stop before anything is written and name
+  the link. The training store writes its catalog through a temporary folder with a random
+  name. (The size command line and Batch already refused.)
+* A name that a spreadsheet would run as a formula also gets its leading apostrophe in
+  Validate's per-plate table and in the ViralPlaque tables.
+* "Compare vs Fiji" and the editor's message line show file names as plain text.
+* The statistics app's example data, when it has to be made, goes into a private folder that
+  is removed at exit (it was a fixed, shared folder in the temporary directory).
+* The desktop app, Batch, Validate and the click editor refuse a picture that declares more
+  than 1000 megapixels before decoding it, with its size and the limit (only the size command
+  line did).
+* The photo web app says "Working… please wait." while it measures, and a second click does
+  not start a second measurement.
+
+**Packaging**
+
+* **Packaged macOS and Light builds could not save a figure as SVG, PDF or EPS**, so "Export
+  everything" failed and the Compare tab showed no figures or keys (also true of the v1.1.0
+  build files; the published v1.1.0 installer itself was not opened). The build files now
+  collect every matplotlib backend. Checked in macOS test builds without the Precise engine;
+  **not verified on Windows.**
+* **The macOS / Linux launchers and setup scripts were not marked executable** in the
+  repository, so the documented first step was refused. They are now
+  (`Plaque Toolkit.command`, `Plaque Toolkit.sh`, `setup.command`, `setup.sh`,
+  `build_macos.sh`).
+* `build_macos.sh` tests the window and the figure export before it accepts a build, and says
+  which environment and packages it needs. Its advice never contains `conda create ... -y`
+  for an environment that may exist.
+* `environment.yml` and `requirements.txt` include `shiny`, which the statistics and agreement
+  browser apps need. An existing `plaque` environment needs
+  `conda env update -n plaque -f environment.yml` once.
+* Windows: the statistics, agreement and labelling launchers look for a Python that has the
+  packages they need (`plaque_stats/find_stats_python.bat`) and say what to install when there
+  is none; `Run R App.bat` uses the newest installed R, or the one `PLAQUE_RSCRIPT` names;
+  `build_app.ps1` is written for Windows PowerShell 5.1. **None of this has been run on
+  Windows:** `docs/WINDOWS_CHECKLIST.md` lists what to run before a release.
+* The `plaque-stats` package includes its licence text.
+
 ### Known issues / owner decisions (from this loop's reviews)
 
 * **Which edge is the dish?** The tool's circle sits on the outermost edge of the dish in the
