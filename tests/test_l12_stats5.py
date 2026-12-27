@@ -54,69 +54,126 @@ def rscript():
 
 # ------------------------------------------------------------------ stats-1 / stats-x1: thousands
 def _table(cells, sep=",", more=None):
-    """group, replicate, area (and, with `more`, a further column) with every cell quoted."""
-    rows = [sep.join(["group", "replicate", "area"] + (["other"] if more else []))]
+    """group, replicate, area and the further columns of `more` ({name: cells}), every cell quoted."""
+    more = more or {}
+    rows = [sep.join(["group", "replicate", "area"] + list(more))]
     for i, c in enumerate(cells):
-        rows.append(sep.join(["AB"[i % 2], "p%d" % (i // 2), '"%s"' % c] + (['"%s"' % more[i]] if more else [])))
+        rows.append(sep.join(["AB"[i % 2], "p%d" % (i // 2)] + ['"%s"' % x for x in [c] + [m[i] for m in more.values()]]))
     return "\n".join(rows) + "\n"
 
 
-BOTH = "ambiguous"
-# name: (cells, delimiter, other column or None, what is read or BOTH, words of the note)
-READING = {
-    "comma, plain whole numbers": (["1,210", "950", "1,105", "870"], ",", None, [1210, 950, 1105, 870], "1,210 = 1210"),
-    "comma, point decimals": (["1,210", "950.5", "1,105.25", "87.1"], ",", None, [1210, 950.5, 1105.25, 87.1], "thousands"),
-    "comma, groups repeated": (["1,234,567", "950", "870", "990"], ",", None, [1234567, 950, 870, 990], "thousands"),
-    "comma, groups repeated, semicolon": (["1,234,567", "950", "870", "990"], ";", None, [1234567, 950, 870, 990], "thousands"),
-    "tab, plain whole numbers": (["1,210", "950", "-1,105", "870"], "\t", None, [1210, 950, -1105, 870], "thousands"),
-    "comma, nothing tells": (["1,210", "1,105", "1,620", "1,710"], ",", None, BOTH, ""),
-    "comma, small whole numbers": (["2,345", "2", "1,876", "3"], ",", None, BOTH, ""),
-    "comma, other column has points": (["1,210", "1,105", "1,620", "1,710"], ",", ["0.5", "0.25", "1.5", "2.5"], BOTH, ""),
-    "semicolon, comma beside a decimal point": (["1,210", "950.5", "1,105", "87.1"], ";", None, BOTH, ""),
-    "semicolon, points with decimal commas": (["1.210", "950,5", "870,2", "990,1"], ";", None, [1210, 950.5, 870.2, 990.1], "1.210 = 1210"),
-    "semicolon, 1.210,5": (["1.210,5", "950", "1.105", "870"], ";", None, [1210.5, 950, 1105, 870], "thousands"),
-    "semicolon, points beside 950": (["1.210", "1.105", "1.050", "950"], ";", None, BOTH, ""),
-    "semicolon, points in a decimal-comma file": (["1.210", "1.105", "1.050", "1.300"], ";", ["4,3", "4,25", "5,1", "3,9"], BOTH, ""),
-    # read as before
-    "semicolon, points only": (["2.345", "1.876", "2.101", "1.555"], ";", None, [2.345, 1.876, 2.101, 1.555], "decimal points (2.345)"),
-    "semicolon, points, 2.3": (["2.345", "1.876", "2.3", "1.555"], ";", None, [2.345, 1.876, 2.3, 1.555], None),
-    "semicolon, decimal commas": (["2,345", "1,876", "2,101", "950"], ";", None, [2.345, 1.876, 2.101, 950], "Decimal commas"),
-    "comma, decimal commas": (["1,5", "12,25", "2,345", "950"], ",", None, [1.5, 12.25, 2.345, 950], "Decimal commas"),
-    "comma, four decimals": (["1,8263", "2,345", "1,999", "2,111"], ",", None, [1.8263, 2.345, 1.999, 2.111], "Decimal commas"),
-    "comma, below one": (["0,532", "1,210", "0,611", "0,598"], ",", None, [0.532, 1.21, 0.611, 0.598], "Decimal commas"),
-    "comma, points": (["2.345", "1.876", "950", "1.555"], ",", None, [2.345, 1.876, 950, 1.555], None),
+REFUSED = "refused"
+C3, P3 = ["2,345", "1,876", "1,950", "2,101"], ["2.345", "1.876", "1.950", "2.101"]
+C3_INT, P3_INT = ["2,345", "1,876", "150", "2,101"], ["2.345", "1.876", "150", "2.101"]
+D, D_INT = [2.345, 1.876, 1.95, 2.101], [2.345, 1.876, 150, 2.101]
+COMMAS, POINTS = {"d": ["1,5", "2,5", "1,7", "1,9"]}, {"d": ["0.5", "0.25", "1.5", "2.5"]}
+BY_D = "because column 'd' has decimal commas that cannot be thousands (1,5)"
+# THE DECISION TABLE (stats-1): what the value column holds x what the other columns hold -> what is read.
+# name: (value cells, other columns, comma or tab file: read, words of the note, semicolon file: read, words).
+# A whole number without a mark (150) never leads to a reading; every doubt is a refusal.
+RULES = {
+    # d,ddd and nothing of its own to settle it
+    "d,ddd": (C3, {}, REFUSED, "", D, "Decimal commas"),
+    "d,ddd and a whole number": (C3_INT, {}, REFUSED, "", D_INT, "Decimal commas"),
+    "d,ddd and small whole numbers": (["2,345", "2", "1,876", "3"], {}, REFUSED, "", [2.345, 2, 1.876, 3], "Decimal commas"),
+    "d,ddd; another column 1,5": (C3, COMMAS, D, BY_D, D, "Decimal commas"),
+    "d,ddd and a whole number; another column 1,5": (C3_INT, COMMAS, D_INT, BY_D, D_INT, "Decimal commas"),
+    "d,ddd; another column 1.210,5": (C3, {"d": ["1.210,5", "3", "4", "5"]}, D, "(1.210,5)", D, "Decimal commas"),
+    "d,ddd; another column 0.5": (C3, POINTS, REFUSED, "", REFUSED, ""),
+    "d,ddd and a whole number; another column 0.5": (C3_INT, POINTS, REFUSED, "", REFUSED, ""),
+    "d,ddd; another column 1,234,567": (C3, {"d": ["1,234,567", "3", "4", "5"]}, REFUSED, "", REFUSED, ""),
+    "d,ddd; others 1,5 and 0.5": (C3, dict(COMMAS, e=POINTS["d"]), REFUSED, "", REFUSED, ""),
+    "d,ddd; others 1,5 and 1,234,567": (C3, dict(COMMAS, e=["1,234,567", "3", "4", "5"]), REFUSED, "", REFUSED, ""),
+    "d,ddd; another column d,ddd": (C3, {"d": C3}, REFUSED, "", D, "Decimal commas"),
+    "d,ddd; another column d.ddd": (C3, {"d": P3}, REFUSED, "", D, "Decimal commas"),
+    "d,ddd; another column whole numbers": (C3, {"d": ["150", "1200", "3", "40"]}, REFUSED, "", D, "Decimal commas"),
+    "d,ddd; labels 1,5": (C3, {"plate": COMMAS["d"]}, REFUSED, "", D, "Decimal commas"),
+    "d,ddd; a column of text with one 1,5": (C3, {"remark": ["1,5", "ok", "good", "-"]}, REFUSED, "", D, "Decimal commas"),
+    "d,ddd and d.ddd": (["2,345", "1.876", "1,950", "150"], {}, REFUSED, "", REFUSED, ""),
+    "d,ddd and d.ddd; another column 1,5": (["2,345", "1.876", "1,950", "150"], COMMAS, REFUSED, "", REFUSED, ""),
+    # d,ddd and proof in the column
+    "d,ddd and 1,234,567": (["1,210", "1,234,567", "950", "870"], {}, [1210, 1234567, 950, 870], "1,210 = 1210",
+                            [1210, 1234567, 950, 870], "1,210 = 1210"),
+    "d,ddd and 1,210.5": (["1,210", "1,105.25", "950", "870"], {}, [1210, 1105.25, 950, 870], "thousands",
+                          [1210, 1105.25, 950, 870], "thousands"),
+    "d,ddd and 950.5": (["1,210", "950.5", "-1,105", "87"], {}, [1210, 950.5, -1105, 87], "1,210 = 1210", REFUSED, ""),
+    "d,ddd and 0.75": (["1,210", "0.75", "1,105", "87"], {}, [1210, 0.75, 1105, 87], "1,210 = 1210", REFUSED, ""),
+    "d,ddd and 1,5": (["2,345", "1,5", "12,25", "950"], {}, [2.345, 1.5, 12.25, 950], "Decimal commas",
+                      [2.345, 1.5, 12.25, 950], "Decimal commas"),
+    "d,ddd and 0,532": (["1,210", "0,532", "0,611", "0,598"], {}, [1.21, 0.532, 0.611, 0.598], "Decimal commas",
+                        [1.21, 0.532, 0.611, 0.598], "Decimal commas"),
+    "d,ddd and 1,8263": (["2,345", "1,8263", "1,999", "2,111"], {}, [2.345, 1.8263, 1.999, 2.111], "Decimal commas",
+                         [2.345, 1.8263, 1.999, 2.111], "Decimal commas"),
+    "d,ddd, 1,5 and 950.5": (["2,345", "1,5", "950.5", "150"], {}, REFUSED, "", REFUSED, ""),
+    "1,234,567 alone": (["1,234,567", "950", "870", "990"], {}, [1234567, 950, 870, 990], "thousands",
+                        [1234567, 950, 870, 990], "thousands"),
+    # d.ddd
+    "d.ddd": (P3, {}, D, None, D, "read as decimal points (2.345)"),
+    "d.ddd and a whole number": (P3_INT, {}, D_INT, None, REFUSED, ""),
+    "d.ddd and a whole number; another column 0.5": (P3_INT, POINTS, D_INT, None, D_INT, "read as decimal points (2.345)"),
+    "d.ddd and 2.3": (["2.345", "1.876", "2.3", "150"], {}, [2.345, 1.876, 2.3, 150], None, [2.345, 1.876, 2.3, 150], None),
+    "d.ddd; another column 1,5": (P3, COMMAS, REFUSED, "", REFUSED, ""),
+    "d.ddd; labels 1,5": (P3, {"plate": COMMAS["d"]}, D, None, REFUSED, ""),
+    "d.ddd; others 1,5 and 0.5": (P3, dict(COMMAS, e=POINTS["d"]), D, None, D, "read as decimal points (2.345)"),
+    "d.ddd and 950,5": (["1.210", "950,5", "870,2", "990,1"], {}, REFUSED, "", [1210, 950.5, 870.2, 990.1], "1.210 = 1210"),
+    "d.ddd and 1.210,5": (["1.210,5", "950", "1.105", "870"], {}, [1210.5, 950, 1105, 870], "thousands",
+                          [1210.5, 950, 1105, 870], "thousands"),
+    "d.ddd, 950,5 and 0.5": (["1.210", "950,5", "0.5", "990"], {}, REFUSED, "", REFUSED, ""),
 }
+# one row per file type: (name, delimiter, cells, other columns, what is read, words of the note)
+READING = [("%s file, %s" % (word, n), sep, r[0], r[1], r[k], r[k + 1])
+           for n, r in RULES.items() for word, sep, k in (("comma", ",", 2), ("tab", "\t", 2), ("semicolon", ";", 4))]
 
 
-@pytest.mark.parametrize("name", list(READING))
-def test_stats1_marks_are_decided_per_column(name, tmp_path):
-    cells, sep, more, want, words = READING[name]
-    path = _write(tmp_path / "t.csv", _table(cells, sep, more))
-    for df in (ps.read_table(path, text_columns="all"), ps.read_table(path)):        # command line, web app
-        assert "area" in ps.value_columns(df) and "area" in ps.numeric_columns(df)
-        if want is BOTH:
-            with pytest.raises(ps.StatsError) as e:
-                ps.normalize(df, "group", "area", "replicate", "metric")
-            msg = e.value.message
-            assert "column 'area' are ambiguous" in msg and '"%s"' % cells[0] in msg
-            assert msg.count('"') == 4                                               # two example cells
-            assert "(%s)" % cells[0].replace(",", "").replace(".", "") in msg         # how to write it
-        else:
+def _read_in_python(path, columns):
+    """(values or REFUSED, notes or the refusal) as the command line and as the web app read the file."""
+    out = []
+    for df in (ps.read_table(path, text_columns="all"), ps.read_table(path)):
+        assert "area" in ps.value_columns(df) and "area" in ps.numeric_columns(df)        # always offered
+        try:
             d, _ = ps.normalize(df, "group", "area", "replicate", "metric")
-            assert list(d["value"]) == want
-    d_notes = [] if want is BOTH else ps.data_notes(ps.normalize(
-        ps.read_table(path, text_columns="all"), "group", "area", "replicate", "metric")[0])
-    if want is not BOTH:
-        assert (words in " ".join(d_notes)) if words else d_notes == []
+            out.append((list(d["value"]), " ".join(ps.data_notes(d))))
+        except ps.StatsError as e:
+            out.append((REFUSED, e.message))
+    assert out[0][0] == out[1][0]
+    return out[0]
+
+
+def _check_reading(got, notes, cells, want, words):
+    """What is wrong with one row of the table, or ''."""
+    if got != want:
+        return "read %s, not %s" % (got, want)
+    if want == REFUSED:
+        # the column, one or two example cells, and how to write the number instead
+        ok = ("The numbers in column 'area' are ambiguous: " in notes and '"%s"' % notes.split('"')[1] in notes
+              and notes.split('"')[1] in cells and notes.split('"')[1].replace(",", "").replace(".", "") in notes)
+    else:
+        ok = (words.lower() in notes.lower()) if words else ("omma" not in notes and "oint" not in notes)
+    return "" if ok else "says %r" % notes
+
+
+@pytest.mark.parametrize("row", READING, ids=[r[0] for r in READING])
+def test_stats1_the_decision_table_in_python(row, tmp_path):
+    _, sep, cells, more, want, words = row
+    path = _write(tmp_path / "t.csv", _table(cells, sep, more))
+    assert _check_reading(*_read_in_python(path, more), cells, want, words) == ""
 
 
 def test_stats1_an_ambiguous_column_stops_only_the_analysis_that_uses_it(tmp_path):
-    path = _write(tmp_path / "t.csv", _table(["1,210", "1,105", "1,620", "1,710"], ",", ["2.5", "2.25", "1.5", "1.75"]))
+    path = _write(tmp_path / "t.csv", _table(["1,210", "1,105", "1,620", "1,710"], ",", {"other": ["2.5", "2.25", "1.5", "1.75"]}))
     d, _ = ps.normalize(ps.read_table(path, text_columns="all"), "group", "other", "replicate", "metric")
     assert list(d["value"]) == [2.5, 2.25, 1.5, 1.75]
     with pytest.raises(ps.StatsError, match="ambiguous"):
         _cli(path, "--value", "area", "--out", tmp_path / "o")
     assert not (tmp_path / "o").exists()                                   # before any file is written
+
+
+def test_stats1_text_cells_of_a_workbook_follow_the_same_rules(tmp_path):
+    pytest.importorskip("openpyxl")
+    for more, want in ((COMMAS, D_INT), ({}, REFUSED), (POINTS, REFUSED)):
+        frame = pd.DataFrame(dict({"group": list("ABAB"), "replicate": ["p0", "p0", "p1", "p1"], "area": C3_INT}, **more))
+        frame.to_excel(str(tmp_path / "t.xlsx"), index=False)
+        assert _read_in_python(str(tmp_path / "t.xlsx"), more)[0] == want
 
 
 def test_stats1_a_long_value_column_is_decided_from_all_of_it(tmp_path):
@@ -128,8 +185,9 @@ def test_stats1_a_long_value_column_is_decided_from_all_of_it(tmp_path):
     assert list(d["value"]) == [1210, 1105, 1210, 1105]
 
 
-def test_stats1_the_r_app_reads_the_same_numbers_and_says_the_same(rscript, tmp_path):
-    paths = [_write(tmp_path / ("%02d.csv" % i), _table(c[0], c[1], c[2])) for i, c in enumerate(READING.values())]
+def test_stats1_the_decision_table_in_python_and_in_the_r_app(rscript, tmp_path):
+    """Every row through both readers, each compared with the table; and both say the same."""
+    paths = [_write(tmp_path / ("%03d.csv" % i), _table(r[2], r[1], r[3])) for i, r in enumerate(READING)]
     script = tmp_path / "read.R"
     script.write_text(r"""
 a <- commandArgs(trailingOnly = TRUE)
@@ -137,23 +195,44 @@ suppressMessages(suppressWarnings(source(a[1], chdir = TRUE)))
 out <- lapply(a[-1], function(p) tryCatch({
   r <- read_plaque_table(p); stopifnot("area" %in% numeric_cols(r$df))
   d <- tidy_plaque_data(r$df, "group", "replicate", "area")
-  list(v = I(d$value), notes = paste(r$notes, collapse = "; "))
+  list(v = I(d$value), notes = paste(grep("area", r$notes, value = TRUE), collapse = "; "))
 }, plaque_data_problem = function(e) list(stop = conditionMessage(e))))
 cat(jsonlite::toJSON(out, auto_unbox = TRUE, digits = NA), "\n")
-""")
+""", encoding="utf-8")
     r = subprocess.run([rscript, str(script), APP] + paths, capture_output=True, text=True, timeout=300, cwd=STATS)
     assert r.returncode == 0, r.stderr[-3000:]
-    got = json.loads(r.stdout.strip().splitlines()[-1])
-    for (name, case), path, res in zip(READING.items(), paths, got):
-        try:
-            d, _ = ps.normalize(ps.read_table(path, text_columns="all"), "group", "area", "replicate", "metric")
-        except ps.StatsError as e:
-            assert res == {"stop": e.message}, name                        # word for word
+    wrong = []
+    for (name, _s, cells, more, want, words), path, res in zip(READING, paths, json.loads(r.stdout.strip().splitlines()[-1])):
+        py, said = _read_in_python(path, more)
+        r_got, r_said = (REFUSED, res["stop"]) if "stop" in res else (res["v"], res["notes"])
+        wrong += ["%s, %s: %s" % (name, who, w) for who, w in (
+            ("Python", _check_reading(py, said, cells, want, words)),
+            ("R", _check_reading(r_got, r_said, cells, want, words))) if w]
+        if want == REFUSED:
+            if said != r_said:                                              # word for word
+                wrong.append("%s: %r is not %r" % (name, r_said, said))
+        elif not all(n.rstrip(".") in r_said for n in said.split(". ") if n and not n.startswith("Decimal commas")):
+            wrong.append("%s: %r lacks %r" % (name, r_said, said))
+    assert not wrong, "\n".join(wrong)
+
+
+def test_stats1_following_the_advice_of_a_refusal_ends_in_a_reading(tmp_path):
+    """The refusal says how to write the numbers; neither way may lead to another refusal."""
+    for name, sep, cells, more, want, _w in READING:
+        if want != REFUSED:
             continue
-        assert res["v"] == list(d["value"]), name
-        for n in ps.data_notes(d):
-            if not n.startswith("Decimal commas"):
-                assert n.rstrip(".") in res["notes"], name
+        for decimals in (False, True):
+            now = list(cells)
+            for _ in range(3):
+                got, said = _read_in_python(_write(tmp_path / "t.csv", _table(now, sep, more)), more)
+                if got != REFUSED:
+                    break
+                if not decimals:
+                    now = [c.replace(",", "").replace(".", "") if re.match(r"^[+-]?\d+[.,]\d{3}$", c) else c for c in now]
+                else:
+                    a, b = (",", ".") if "with a decimal point" in said else (".", ",")
+                    now = [c.replace(a, b) for c in now]
+            assert got != REFUSED, (name, decimals, now, said)
 
 
 # ------------------------------------------------------------------ stats-2: the replicate column

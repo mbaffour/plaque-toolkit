@@ -320,62 +320,104 @@ def _mark_facts(series):
             or pd.api.types.is_bool_dtype(series):
         return None
     txt = series[series.map(lambda v: isinstance(v, str))].astype(str).str.strip()
+    txt = txt[txt != ""].drop_duplicates()
+    filled = len(txt)
     txt = txt[txt.str.contains(r"\d", regex=True)]
     if not len(txt):
         return None
-    txt = txt.drop_duplicates()
 
     def of(rx):
         return txt.str.match(rx)
-    c3, p3 = of(_COMMA_3_RE), of(_POINT_3_RE)
+    c3, p3, num, dec = of(_COMMA_3_RE), of(_POINT_3_RE), of(_NUM_RE), of(_DECIMAL_COMMA_RE)
     cg, pg = of(_COMMA_GROUPS_RE) & ~c3, of(_POINT_GROUPS_RE) & ~p3
+    # a decimal comma that cannot be a thousands separator: 1,5  12,25  0,532  1.210,5
+    proof = txt[(dec & ~c3) | (pg & txt.str.contains(",", regex=False))]
     return {"comma3": list(txt[c3]), "point3": list(txt[p3]),
             "comma_groups": bool(cg.any()), "point_groups": bool(pg.any()),
-            "comma_decimal": bool((of(_DECIMAL_COMMA_RE) & ~c3).any()),
-            "point_decimal": list(txt[of(_NUM_RE) & txt.str.contains(".", regex=False) & ~p3])[:1],
-            "integer3": bool(of(_INTEGER_3_RE).any())}
+            "comma_decimal": bool((dec & ~c3).any()), "comma_proof": list(proof)[:1],
+            "point_decimal": list(txt[num & txt.str.contains(".", regex=False) & ~p3])[:1],
+            "integer3": bool(of(_INTEGER_3_RE).any()),
+            "numbers": 2 * int((num | dec | cg | pg).sum()) >= filled}
 
 
-def number_marks(series, sep=None, file_commas=False):
+def _file_marks(df, sep=None):
+    """What the columns of one table, still as text, show about its marks, for _column_marks();
+    read_table() keeps it in df.attrs["number_marks"]. A label (a plate called "1,2") and a column that
+    is mostly not numbers prove nothing about how the file writes numbers."""
+    ctx = {"sep": sep, "commas": {}, "points": [], "label_commas": {}, "label_points": []}
+    if df.columns.duplicated().any():
+        return ctx
+    for c in df.columns:
+        f = _mark_facts(df[c])
+        if not f:
+            continue
+        label = "" if f["numbers"] and str(c).strip().lower() not in LABEL_COLUMN_NAMES + ("rep",) else "label_"
+        if f["comma_proof"]:
+            ctx[label + "commas"][c] = f["comma_proof"][0]
+        if f["point_decimal"] or f["comma_groups"]:
+            ctx[label + "points"].append(c)
+    return ctx
+
+
+def number_marks(series, sep=None, settled_by=None, points=False):
     """What the commas and points of one column mean (L12 stats-1, stats-x1): (kind, example cells).
 
       ""                 as always: a point is a decimal point, a lone comma a decimal comma
       "comma"            commas separate thousands (1,210 = 1210)
       "point"            points separate thousands (1.210 = 1210)
+      "comma-decimal"    decimal commas (2,345 = 2.345), as another column shows; the examples are the
+                         cell, that column and its cell
       "point-decimal"    read as decimals, but the column alone does not prove it: a note says so
       "comma?" "point?"  thousands or decimals, and nothing tells which: refused when the column is
                          analysed, never guessed (a wrong guess is a factor of 1000)
 
     Only groups of exactly three digits can be thousands, so 1,5 / 12,25 / 0,532 / 1,8263 settle a
-    column as decimal. `sep` is the delimiter of the file: a semicolon file writes decimal commas.
-    `file_commas`: another column of that file has decimal commas and none has decimal points."""
+    column as decimal, and 950.5 / 1,210.5 / 1,234,567 settle its commas as thousands. A whole number
+    without a mark (950) never leads to a reading. `sep` is the delimiter of the file: a semicolon file
+    writes decimal commas. The rest of the file (see _column_marks): `settled_by` = (column, cell) of
+    another column with decimal commas that cannot be thousands; `points`: another column has decimal
+    points that cannot be."""
     f = _mark_facts(series)
     if not f:
         return "", []
     c3, p3 = f["comma3"], f["point3"]
-    if f["comma_groups"] or f["point_groups"]:             # 1,234,567 or 1,210.5: no doubt
-        if f["comma_groups"] and not (f["comma_decimal"] or f["point_groups"]):
+    comma_is_decimal = f["comma_decimal"] or f["point_groups"]
+    point_is_decimal = bool(f["point_decimal"]) or f["comma_groups"]
+    if comma_is_decimal and point_is_decimal:              # both ways of writing in one column
+        return ("comma?", (c3 + p3)[:2]) if (c3 or p3) else ("", [])
+    if point_is_decimal:
+        if f["comma_groups"] or (c3 and sep != ";"):
             return "comma", c3
-        if f["point_groups"] and not (f["point_decimal"] or f["comma_groups"]):
+        return ("comma?", c3[:1] + (p3 + f["point_decimal"])[:1]) if c3 else ("", [])
+    if comma_is_decimal:
+        if f["point_groups"] or (p3 and sep == ";"):
             return "point", p3
-        return "", []                                       # contradictory: such cells are not numbers
-    if f["comma_decimal"]:
-        return ("point", p3) if (p3 and sep == ";" and not f["point_decimal"]) else ("", [])
+        return ("point?", (p3 + c3)[:2]) if p3 else ("", [])
+    other = settled_by if not points else None             # what the rest of the file settles
+    if c3 and p3:
+        return "point?" if other else "comma?", c3[:1] + p3[:1]
     if c3:
         if sep == ";":
-            return ("comma?", c3[:1] + (p3 + f["point_decimal"])[:1]) if (p3 or f["point_decimal"]) else ("", [])
-        return ("comma", c3) if (p3 or f["point_decimal"] or f["integer3"]) else ("comma?", c3[:2])
-    if p3 and sep == ";" and not f["point_decimal"]:
-        return ("point?", p3[:2]) if (f["integer3"] or file_commas) else ("point-decimal", p3)
+            return ("comma?", c3[:2]) if points else ("", [])
+        return ("comma-decimal", c3[:1] + list(other)) if other else ("comma?", c3[:2])
+    if p3:
+        if other:
+            return "point?", p3[:2]
+        if sep == ";":
+            return ("point?", p3[:2]) if (f["integer3"] and not points) else ("point-decimal", p3)
     return "", []
 
 
 def _column_marks(df, col):
-    """number_marks() of a column of a read_table() frame, which remembers its file's delimiter."""
+    """number_marks() of a column of a read_table() frame, with what the rest of its file shows."""
     ctx = getattr(df, "attrs", {}).get("number_marks") or {}
-    commas = ctx.get("comma_columns") or []
-    return number_marks(df[col], ctx.get("sep"),
-                        bool([c for c in commas if c != col]) and not ctx.get("points"))
+    semi = ctx.get("sep") == ";"
+    commas = dict(ctx.get("commas") or {})
+    if semi:                                   # (only makes a semicolon file's 1.210 refused more often)
+        commas.update(ctx.get("label_commas") or {})
+    points = list(ctx.get("points") or []) + ([] if semi else list(ctx.get("label_points") or []))
+    settled = next(((c, cell) for c, cell in commas.items() if c != col), None)
+    return number_marks(df[col], ctx.get("sep"), settled, any(c != col for c in points))
 
 
 def _ambiguous_text(col, kind, examples):
@@ -383,14 +425,18 @@ def _ambiguous_text(col, kind, examples):
     first = examples[0]
     whole = first.replace(",", "").replace(".", "")
     return ("The numbers in column '%s' are ambiguous: %s could be thousands (%s) or decimals (%s), and "
-            "nothing in the column tells which. Write them without a thousands separator (%s) or, if "
+            "the file does not settle which. Write them without a thousands separator (%s) or, if "
             "they are decimals, with a decimal %s (%s), and read the file again."
             % (col, " and ".join('"%s"' % e for e in examples), whole, first.replace(",", "."), whole,
                *(("point", first.replace(",", ".")) if kind == "comma?" else ("comma", first.replace(".", ",")))))
 
 
 def _marks_note(col, kind, examples):
-    """The read note of a column whose marks were read as thousands separators (or could have been)."""
+    """The read note of a column whose marks the column alone, or the rest of the file, had to settle."""
+    if kind == "comma-decimal":
+        return ("Commas in '%s' were taken as decimal commas (%s = %s), because column '%s' has decimal "
+                "commas that cannot be thousands (%s)."
+                % (col, examples[0], examples[0].replace(",", "."), examples[1], examples[2]))
     if kind == "point-decimal":
         return ("Points in '%s' were read as decimal points (%s); if they separate thousands, write the "
                 "numbers without them." % (col, examples[0]))
@@ -555,7 +601,7 @@ def read_table(path, return_info=False, *, text_columns=None):
     * The delimiter (comma, semicolon, tab, pipe) is detected from the header, and European
       decimal commas ("2,34") are read as numbers. A file that parses to a single column is
       refused with a message that says so.
-    * Thousands separators ("1,210"; in a semicolon file "1.210") are read where the column shows
+    * Thousands separators ("1,210"; in a semicolon file "1.210") are read where the column proves
       that they are (number_marks()); an ambiguous column stays text and is refused when analysed.
     * A leading apostrophe before = + - @ (or a tab) is read as the formula mark csv_safe() writes
       and is taken off, so a file written by this toolkit comes back exactly, and in a hand-made
@@ -639,14 +685,7 @@ def read_table(path, return_info=False, *, text_columns=None):
     keep_all = isinstance(text_columns, str) and text_columns == "all"
     named = None if (text_columns is None or keep_all) else {str(c) for c in text_columns if c}
     df = raw.copy()
-    ctx = {"sep": info["delimiter"], "comma_columns": [], "points": False}
-    if info["delimiter"] == ";" and not raw.columns.duplicated().any():
-        for c in raw.columns:
-            facts = _mark_facts(raw[c]) or {}
-            ctx["points"] = ctx["points"] or bool(facts.get("point_decimal"))
-            if facts.get("comma_decimal"):
-                ctx["comma_columns"].append(c)
-    raw.attrs["number_marks"] = df.attrs["number_marks"] = ctx
+    raw.attrs["number_marks"] = df.attrs["number_marks"] = _file_marks(raw, info["delimiter"])
     mark_notes = []
     for c in raw.columns:
         if keep_all or (named is not None and c in named):

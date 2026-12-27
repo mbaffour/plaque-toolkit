@@ -405,44 +405,74 @@ COMMA_NUM_RE <- "^[+-]?[0-9]+,[0-9]+$"
 COMMA_GROUPS_RE <- "^[+-]?[1-9][0-9]{0,2}(,[0-9]{3})+(\\.[0-9]+)?$"
 POINT_GROUPS_RE <- "^[+-]?[1-9][0-9]{0,2}(\\.[0-9]{3})+(,[0-9]+)?$"
 mark_facts <- function(x) {
-  x <- unique(x[grepl("[0-9]", x)])
+  x <- unique(x[nzchar(x)]); filled <- length(x); x <- x[grepl("[0-9]", x)]
   c3 <- grepl("^[+-]?[1-9][0-9]{0,2},[0-9]{3}$", x); p3 <- grepl("^[+-]?[1-9][0-9]{0,2}\\.[0-9]{3}$", x)
-  list(comma3 = x[c3], point3 = x[p3],
-       comma_groups = any(grepl(COMMA_GROUPS_RE, x) & !c3), point_groups = any(grepl(POINT_GROUPS_RE, x) & !p3),
-       comma_decimal = any(grepl(COMMA_NUM_RE, x) & !c3),
-       point_decimal = utils::head(x[grepl(NUM_RE, x) & grepl(".", x, fixed = TRUE) & !p3], 1),
-       integer3 = any(grepl("^[+-]?[0-9]{3,}$", x)))
+  num <- grepl(NUM_RE, x); dec <- grepl(COMMA_NUM_RE, x)
+  cg <- grepl(COMMA_GROUPS_RE, x) & !c3; pg <- grepl(POINT_GROUPS_RE, x) & !p3
+  list(comma3 = x[c3], point3 = x[p3], comma_groups = any(cg), point_groups = any(pg),
+       comma_decimal = any(dec & !c3),
+       # a decimal comma that cannot be a thousands separator: 1,5  12,25  0,532  1.210,5
+       comma_proof = utils::head(x[(dec & !c3) | (pg & grepl(",", x, fixed = TRUE))], 1),
+       point_decimal = utils::head(x[num & grepl(".", x, fixed = TRUE) & !p3], 1),
+       integer3 = any(grepl("^[+-]?[0-9]{3,}$", x)),
+       numbers = length(x) > 0 && 2 * sum(num | dec | cg | pg) >= filled)
 }
-# list(kind, examples): "" as always; "comma" / "point" separate thousands; "point-decimal" read as
-# decimals, with a note; "comma?" / "point?" ambiguous: refused when the column is analysed
-number_marks <- function(f, delim, file_commas = FALSE) {
+# names that hold labels: LABEL_COLUMN_NAMES in plaque_stats.py. A plate called "1,2" proves nothing
+# about how the file writes numbers.
+LABEL_NAMES <- c("group", "subgroup", "replicate", "plate", "sample", "host", "phage", "strain", "condition",
+                 "treatment", "metric", "name", "label", "id", "rep")
+# list(kind, examples): "" as always; "comma" / "point" separate thousands; "comma-decimal" decimal commas, as
+# another column shows; "point-decimal" read as decimals, with a note; "comma?" / "point?" ambiguous: refused
+# when the column is analysed. settled_by, points: what the other columns show, see column_marks()
+number_marks <- function(f, delim, settled_by = NULL, points = FALSE) {
   res <- function(kind, ex = character(0)) list(kind = kind, examples = ex)
-  c3 <- f$comma3; p3 <- f$point3; pdec <- length(f$point_decimal) > 0
-  if (f$comma_groups || f$point_groups) {
-    if (f$comma_groups && !(f$comma_decimal || f$point_groups)) return(res("comma", c3))
-    if (f$point_groups && !(pdec || f$comma_groups)) return(res("point", p3))
-    return(res(""))
+  c3 <- f$comma3; p3 <- f$point3; semi <- delim == ";"
+  comma_is_decimal <- f$comma_decimal || f$point_groups
+  point_is_decimal <- length(f$point_decimal) > 0 || f$comma_groups
+  if (comma_is_decimal && point_is_decimal)                    # both ways of writing in one column
+    return(if (length(c3) || length(p3)) res("comma?", utils::head(c(c3, p3), 2)) else res(""))
+  if (point_is_decimal) {
+    if (f$comma_groups || (length(c3) && !semi)) return(res("comma", c3))
+    return(if (length(c3)) res("comma?", c(c3[1], c(p3, f$point_decimal)[1])) else res(""))
   }
-  if (f$comma_decimal)
-    return(if (length(p3) && delim == ";" && !pdec) res("point", p3) else res(""))
+  if (comma_is_decimal) {
+    if (f$point_groups || (length(p3) && semi)) return(res("point", p3))
+    return(if (length(p3)) res("point?", utils::head(c(p3, c3), 2)) else res(""))
+  }
+  other <- if (points) NULL else settled_by                    # what the rest of the file settles
+  if (length(c3) && length(p3)) return(res(if (is.null(other)) "comma?" else "point?", c(c3[1], p3[1])))
   if (length(c3)) {
-    if (delim == ";")
-      return(if (length(p3) || pdec) res("comma?", c(c3[1], c(p3, f$point_decimal)[1])) else res(""))
-    return(if (length(p3) || pdec || f$integer3) res("comma", c3) else res("comma?", utils::head(c3, 2)))
+    if (semi) return(if (points) res("comma?", utils::head(c3, 2)) else res(""))
+    return(if (is.null(other)) res("comma?", utils::head(c3, 2)) else res("comma-decimal", c(c3[1], other)))
   }
-  if (length(p3) && delim == ";" && !pdec)
-    return(if (f$integer3 || file_commas) res("point?", utils::head(p3, 2)) else res("point-decimal", p3))
+  if (length(p3)) {
+    if (!is.null(other)) return(res("point?", utils::head(p3, 2)))
+    if (semi) return(if (f$integer3 && !points) res("point?", utils::head(p3, 2)) else res("point-decimal", p3))
+  }
   res("")
+}
+# number_marks() of column `nm`, with what the other columns of the file show (_column_marks() in Python)
+column_marks <- function(facts, nm, delim) {
+  others <- facts[names(facts) != nm]
+  evid <- vapply(names(others), function(n) others[[n]]$numbers && !tolower(trimws(n)) %in% LABEL_NAMES, TRUE)
+  commas <- vapply(others, function(f) length(f$comma_proof) > 0, TRUE)
+  points <- vapply(others, function(f) length(f$point_decimal) > 0 || f$comma_groups, TRUE)
+  by <- names(others)[commas & evid]
+  if (delim == ";") { by <- c(by, names(others)[commas & !evid]); points <- points & evid }
+  number_marks(facts[[nm]], delim, if (length(by)) c(by[1], others[[by[1]]]$comma_proof), any(points))
 }
 marks_problem <- function(col, kind, ex) {
   one <- ex[1]; whole <- gsub("[,.]", "", one); point <- sub(",", ".", one, fixed = TRUE)
   paste0("The numbers in column '", col, "' are ambiguous: ", paste0('"', ex, '"', collapse = " and "),
-         " could be thousands (", whole, ") or decimals (", point, "), and nothing in the column tells which. ",
+         " could be thousands (", whole, ") or decimals (", point, "), and the file does not settle which. ",
          "Write them without a thousands separator (", whole, ") or, if they are decimals, with a decimal ",
          if (kind == "comma?") paste0("point (", point, ")") else paste0("comma (", sub(".", ",", one, fixed = TRUE), ")"),
          ", and read the file again.")
 }
 marks_note <- function(col, kind, ex) {
+  if (kind == "comma-decimal")
+    return(paste0("Commas in '", col, "' were taken as decimal commas (", ex[1], " = ", sub(",", ".", ex[1], fixed = TRUE),
+                  "), because column '", ex[2], "' has decimal commas that cannot be thousands (", ex[3], ")"))
   if (kind == "point-decimal")
     return(paste0("Points in '", col, "' were read as decimal points (", ex[1],
                   "); if they separate thousands, write the numbers without them"))
@@ -523,12 +553,10 @@ read_plaque_table <- function(path, name = basename(path)) {
     stop_data("'", name, "' has a header row (", paste(names(df), collapse = ", "),
               ") but no data rows. Add one row per plaque and upload it again.")
   facts <- lapply(df, mark_facts)                              # L12 stats-1: what the marks mean
-  has_commas <- vapply(facts, function(f) f$comma_decimal, TRUE)
-  has_points <- any(vapply(facts, function(f) length(f$point_decimal) > 0, TRUE))
   # numbers written with a decimal comma
   for (nm in names(df)) {
     x <- df[[nm]]; filled <- nzchar(x)
-    m <- number_marks(facts[[nm]], delim, any(has_commas[names(df) != nm]) && !has_points)
+    m <- column_marks(facts, nm, delim)
     if (nzchar(m$kind)) {
       grouped <- grepl(if (startsWith(m$kind, "comma")) COMMA_GROUPS_RE else POINT_GROUPS_RE, x)
       if (tolower(nm) %in% c(GROUP_NAMES, REPLICATE_NAMES, "metric") ||      # a label stays as typed
@@ -537,7 +565,7 @@ read_plaque_table <- function(path, name = basename(path)) {
         attr(df[[nm]], "ambiguous") <- marks_problem(nm, m$kind, m$examples)
         next
       }
-      if (m$kind != "point-decimal") x[grouped] <- gsub(if (m$kind == "comma") "," else ".", "", x[grouped], fixed = TRUE)
+      if (m$kind %in% c("comma", "point")) x[grouped] <- gsub(if (m$kind == "comma") "," else ".", "", x[grouped], fixed = TRUE)
       df[[nm]] <- x
       notes <- c(notes, marks_note(nm, m$kind, m$examples))
     }
