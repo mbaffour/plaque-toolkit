@@ -10,7 +10,7 @@ pytest.importorskip("cv2")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import plaque_size_tool as pst  # noqa: E402
-from test_l12_apps5 import _intact, _plant, needs_links  # noqa: E402,F401
+from test_l12_apps5 import _intact, _plant, needs_links, tab  # noqa: E402,F401  (tab: a fixture)
 
 SAMPLE = os.path.join(ROOT, "app", "resources", "sample.tif")
 
@@ -164,3 +164,79 @@ def test_uitest_skips_the_statistics_where_scipy_is_left_out(tmp_path, scipy, re
     assert len(last) == 1 and last[0].startswith("UITEST %s | rows " % ("FAIL" if code else "OK"))
     assert last[0].endswith("| fiji True | study " + study)
     assert ("study-check error" in r.stdout) == bool(code)
+
+
+# ------------------------------------------------------------ item 8: links in Measure and Compare
+@needs_links
+def test_turning_a_plate_does_not_write_through_a_link(tab, monkeypatch):
+    from app import messages, ui
+    out = tab.editor.out_dir
+    victim, path = _plant(out, "p1_oriented.png"), os.path.join(out, "p1_oriented.png")
+    shown, turned = [], []
+    monkeypatch.setattr(messages, "show_error", lambda _p, title, text, details="", other_folder=None:
+                        shown.append((title, text, other_folder)))
+    monkeypatch.setattr(tab, "_detect", lambda job=None: turned.append(job["detect_src"]))
+    tab._orient("rot90")
+    (title, text, other), = shown
+    assert _intact(victim) and os.listdir(out) == ["p1_oriented.png"] and not turned
+    assert title == "Orientation failed" and text == (
+        "Results cannot be saved: %s is a link that leads somewhere else, so nothing was written; "
+        "remove the link or choose another output folder." % path)
+    fresh = os.path.join(os.path.dirname(out), "fresh")
+    os.mkdir(fresh)
+    monkeypatch.setattr(ui.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: fresh))
+    other()                                             # "Choose another folder..." turns it there
+    assert turned == [os.path.join(fresh, "p1_oriented.png")] and os.path.getsize(turned[0]) > 1000
+    os.remove(path)
+    assert _intact(victim) and len(shown) == 1
+
+
+@needs_links
+def test_compare_does_not_write_its_metadata_through_a_link(tmp_path, monkeypatch, capsys):
+    """The victim is a valid JSON file: the second write reads it first."""
+    import json
+    import plaque_turbidity as ptb
+    from app import batch_measure, engine_api
+    out = tmp_path / "out"
+    out.mkdir()
+    victim = tmp_path / "victim.json"
+    victim.write_text('{"mine": 1}')
+    os.symlink(str(victim), str(out / "run_metadata.json"))
+    engine_api._add_to_metadata(str(out), {"plate_warnings": {"p": ["w"]}})
+    assert victim.read_text() == '{"mine": 1}' and "run_metadata.json is a link" in capsys.readouterr().out
+    monkeypatch.setattr(ptb, "run_batch", lambda *a, **k: pytest.fail("measured"))
+    with pytest.raises(batch_measure.OutputFolderError) as e:
+        engine_api.run_compare(str(tmp_path), out_dir=str(out))
+    assert str(out / "run_metadata.json") + " is a link" in str(e.value)
+    assert victim.read_text() == '{"mine": 1}' and os.listdir(str(out)) == ["run_metadata.json"]
+    os.remove(str(out / "run_metadata.json"))
+    (out / "run_metadata.json").write_text('{"tool": "t"}')
+    engine_api._add_to_metadata(str(out), {"plate_warnings": {"p": ["w"]}})
+    assert json.loads((out / "run_metadata.json").read_text()) == {"tool": "t", "plate_warnings": {"p": ["w"]}}
+
+
+@needs_links
+def test_compare_saves_no_legend_key_through_a_link(tmp_path, monkeypatch):
+    pytest.importorskip("matplotlib")
+    import plaque_turbidity as ptb
+    from app import batch_measure, engine_api, messages, ui
+    lk = ptb._legend_key_module()
+    key = lk.make_key([lk.entry("T4", "#1f77b4", "patch"), lk.entry("T7", "#ff7f0e", "patch")], title="Phage")
+    figs = [{"png": str(tmp_path / (n + ".png")), "files": [n + ".png", n + ".svg"], "key": key}
+            for n in ("hist", "box")]
+    good = tmp_path / "good"
+    paths = engine_api.save_compare_keys(figs, str(good))
+    names = sorted(os.listdir(str(good)))
+    assert len(names) == 6 and sorted(os.path.basename(p) for p in paths) == names
+    for name in names:
+        dest = tmp_path / ("x_" + name) / "keys"
+        victim = _plant(dest, name)
+        with pytest.raises(batch_measure.OutputFolderError) as e:
+            engine_api.save_compare_keys(figs, str(dest))
+        assert str(dest / name) + " is a link" in str(e.value)
+        assert _intact(victim) and os.listdir(str(dest)) == [name]
+    shown = []
+    monkeypatch.setattr(messages, "show_error", lambda _p, title, text, details="", **k: shown.append((title, text)))
+    monkeypatch.setattr(ui.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(dest)))
+    ui.CompareTab._save_keys(type("Tab", (), {"_figures": figs, "last_out": None})())
+    assert shown == [("Legend key", str(e.value))]                      # the sentence, not "unexpected error"
