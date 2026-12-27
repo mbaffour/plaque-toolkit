@@ -400,3 +400,35 @@ def test_stats9_grouped_and_ordinary_data(tmp_path, capsys):
     assert "(Note, G, m1: this p-value is not meaningful, because no sample has any spread.)" in report
     _cli(WIDE, "--value", "diameter_mm", "--equivalence-margin", "0.5", "--formats", "png", "--out", tmp_path / "b")
     assert "spread:" not in capsys.readouterr().out and "(Note" not in _text(tmp_path / "b" / "report_diameter_mm.md")
+
+
+# ------------------------------------------------------------------ stats-5: what grouped mode leaves out
+def test_stats5_grouped_mode_names_what_it_leaves_out(tmp_path, capsys):
+    rows = ["phage,host,plate,diameter_mm"]
+    cells = {"P1": ("WT", "m1", "m2"), "P2": ("m1", "m2"), "P3": ("WT", "m2")}       # P2: no control, P3: no m1
+    r = np.random.default_rng(5)
+    for g, hosts in cells.items():
+        rows += ["%s,%s,p%d,%.3f" % (g, h, p, r.normal(2, 0.2)) for h in hosts for p in range(3) for _ in range(4)]
+    rows += ["P4,WT,p1,NA", "P1,m3,p1,NA"]                                          # vanish with their rows
+    path = _write(tmp_path / "miss.csv", "\n".join(rows) + "\n")
+    _cli(path, "--group", "phage", "--subgroup", "host", "--control", "WT", "--replicate", "plate",
+         "--value", "diameter_mm", "--formats", "png", "--out", tmp_path / "a")
+    console, report = capsys.readouterr().out, _text(tmp_path / "a" / "grouped_report_diameter_mm.md")
+    legend = _text(tmp_path / "a" / "grouped_diameter_mm_legend_text.txt")
+    for text in (console, report):
+        assert "P2 was not compared: no plates for the control WT." in text
+        assert "P3 / m1 was not compared: no plates." in text
+        assert "Left out: phage P4, host m3 (no row with a usable value)." in text
+    for text in (report, legend):
+        assert ("Not compared: P2 (no plates for the control WT), P3 / m1 (no plates). "
+                "Left out: phage P4, host m3 (no row with a usable value).") in text
+        assert "mean of the 3 plate means" in text and "0 to 3" not in text
+    comp = pd.read_csv(tmp_path / "a" / "control_comparisons_diameter_mm.csv")
+    assert list(zip(comp["group"], comp["subgroup"])) == [("P1", "m1"), ("P1", "m2"), ("P3", "m2")]
+
+
+def test_stats5_a_complete_design_gets_no_such_sentence(tmp_path, capsys):
+    _cli(_grouped_csv(tmp_path), "--group", "phage", "--subgroup", "host", "--replicate", "plate", "--value", "diameter_mm",
+         "--formats", "png", "--out", tmp_path / "a")
+    text = capsys.readouterr().out + "".join(v or "" for v in _outputs(tmp_path / "a").values())
+    assert "ot compared" not in text and "Left out" not in text

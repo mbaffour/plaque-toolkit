@@ -834,12 +834,20 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
             why += " (this removes every row of: %s)" % ", ".join(map(str, gone))
         _drop(mask, why)
     out = out.reset_index(drop=True)
+    lost = []                                  # L12 stats-5: grouped mode names what vanished with its rows
+    if scol is not None and not out.empty:
+        for lab, c in (("group", gcol), ("subgroup", scol)):
+            left = set(out[lab])
+            lost += ["%s %s" % (c, x) for x in dict.fromkeys(_labels(df[c]).dropna()) if x not in left]
     if out.empty:
         raise StatsError("[error] no numeric values after parsing — check your columns."
                          + ("  (%s)" % "; ".join("%s: %s" % (_plural(n, "row"), r) for n, r in dropped)
                             if dropped else ""))
     for n, r in dropped:
         notes.append("%s dropped: %s." % (_plural(n, "row"), r))
+    if lost:
+        notes.append("Left out: %s (no row with a usable value)." % ", ".join(lost))
+    out.attrs["lost_levels"] = lost
     out.attrs["rows_read"] = rows_in
     if unused not in (None, vcol):
         out.attrs["unused_plate_column"] = unused
@@ -2141,7 +2149,7 @@ def figure_sentence(opts, have_rep, n_units=None, grouped=False):
     No semicolons: the text starter separates its entries with them."""
     o = opts if "_error" in (opts or {}) else _plot_opts(opts)
     center, error = o["center"], o["_error"]
-    ns = sorted({int(n) for n in (n_units or []) if n is not None})
+    ns = sorted({int(n) for n in (n_units or []) if n})       # a missing cell (0) has no mark
     if not ns:
         ntxt = ""
     elif len(ns) == 1:
@@ -3874,6 +3882,27 @@ def _two_sample_test(control_vals, treat_vals, parametric):
     return p, "Welch t-test"
 
 
+def _left_out(df, group_order, sub_order, control):
+    """L12 stats-5: [(what, why)] of every group and subgroup grouped mode cannot compare."""
+    uw = "plaques" if df["replicate"].isna().all() else "plates"
+    have = set(zip(df["group"], df["subgroup"]))
+    out = []
+    for g in group_order:
+        if (g, control) not in have:
+            out.append((str(g), "no %s for the control %s" % (uw, control)))
+            continue
+        out += [("%s / %s" % (g, s), "no %s" % uw) for s in sub_order if (g, s) not in have]
+    return out
+
+
+def _left_out_sentence(df, group_order, sub_order, control):
+    """The same for the figure text (no semicolons: the text starter separates its entries with them)."""
+    gone = _left_out(df, group_order, sub_order, control)
+    s = " Not compared: %s." % ", ".join("%s (%s)" % x for x in gone) if gone else ""
+    lost = getattr(df, "attrs", {}).get("lost_levels")
+    return s + (" Left out: %s (no row with a usable value)." % ", ".join(lost) if lost else "")
+
+
 def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="auto",
                   posthoc="auto", return_info=False):
     """Per (group, subgroup) summary + each non-control subgroup tested vs the control subgroup,
@@ -3910,6 +3939,7 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
                      % (" because --unit plaque was chosen" if pm is not None else
                         " (no replicate/plate column)" if not _unused_plate(df) else
                         " (the column %r was not used)" % _unused_plate(df)))
+    warns += ["%s was not compared: %s." % x for x in _left_out(df, group_order, sub_order, control)]
     rows, comps, no_spread = [], [], {}
     for g in group_order:
         ctrl = src[(src["group"] == g) & (src["subgroup"] == control)]["value"].values.astype(float)
@@ -4097,7 +4127,8 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
     n_units = [v[3] for v in cen_tab.values()]
     key = _sized_key(grouped_key(sub_order, control, scol, pm is not None,
                                  opts.get("_sublabel") or "subgroup", smark=smark), opts)
-    key["note"] = figure_sentence(opts, pm is not None, n_units)
+    key["note"] = (figure_sentence(opts, pm is not None, n_units)
+                   + _left_out_sentence(df, group_order, sub_order, control))
     _lk.attach(fig, key)
     fig.key_placement = "off"
     if opts.get("legend", True):                 # "Place key on figure"
@@ -4250,7 +4281,8 @@ def _write_grouped_report(path, metric, summ, comp, unit, control, args):
     L.append("> " + paste_sentence(metric, comp=comp, unit=unit, control=control, opts=args))
     L.append("\n## Figure\n")
     L.append(figure_sentence(_plot_opts(args), unit == "replicate" or args.get("_have_rep", False),
-                             list(summ["n_units"]) if "n_units" in summ.columns else None))
+                             list(summ["n_units"]) if "n_units" in summ.columns else None)
+             + args.get("_left_out", ""))
     ws = list(comp.attrs.get("warnings", [])) if hasattr(comp, "attrs") else []
     ns = list(comp.attrs.get("notes", [])) if hasattr(comp, "attrs") else []
     if ws or ns:
@@ -4438,7 +4470,8 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     if rn:
         notes.append(rn)
     rargs = dict(args, _parse_note=parse_note, _data_notes=notes, _have_rep=unit == "replicate",
-                 _unused_plate=_unused_plate(df))
+                 _unused_plate=_unused_plate(df),
+                 _left_out=_left_out_sentence(df, group_order, sub_order, control))
     _write_grouped_report(os.path.join(out, "grouped_report_%s.md" % mt),
                           metric, summ, comp, unit, control, rargs)
     prov = _prov(args)
