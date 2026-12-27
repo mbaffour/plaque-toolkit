@@ -16,7 +16,9 @@ STATS = os.path.join(ROOT, "plaque_stats")
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from plaque_stats import plaque_stats as ps            # noqa: E402
+import plaque_stats as ps                                  # noqa: E402
+if not hasattr(ps, "run_stats"):                           # the folder, not the module, was found first
+    from plaque_stats import plaque_stats as ps            # noqa: E402
 
 WIDE = os.path.join(STATS, "example_data_wide.csv")
 LONG = os.path.join(STATS, "example_data_long.csv")
