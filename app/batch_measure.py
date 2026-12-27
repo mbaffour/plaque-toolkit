@@ -680,12 +680,12 @@ MIN_POOL_IMAGES = 3      # below this a folder is measured in this process (aske
 
 # L12 perf-2: what one plate may need while it is measured, from the size of its photo alone:
 # WORKER_MB + MB_PER_MEGAPIXEL x megapixels. The number of plaques no longer matters (plaque_gui
-# keeps no mask per plaque, L12 int6b). Measured per process, 4 at once, 300 plaques a photo:
-# 8.3 megapixels 0.22 GB, 24 megapixels 0.39 GB; and 0.30 and 0.70 GB when the photo is bright,
-# because it is then dimmed in floating point (24 bytes per pixel for a moment). The estimate
-# covers the bright case: 0.41 and 0.80 GB.
+# keeps no mask per plaque, L12 int6b). A bright photo needs the most, because it is dimmed in
+# floating point (24 bytes per pixel for a moment). Highest memory of one process measured on
+# bright photos with 300 plaques, in MB: 24 megapixels 704, 60 megapixels 1631, 100 megapixels
+# 2650. The estimate is 872, 1880 and 3000 (int6b-repair: 25 left 2 % at 100 megapixels).
 WORKER_MB = 200
-MB_PER_MEGAPIXEL = 25
+MB_PER_MEGAPIXEL = 28
 
 
 def machine_memory_mb():
