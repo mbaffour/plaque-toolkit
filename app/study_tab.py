@@ -1561,9 +1561,12 @@ class StudyTab(QWidget):
         if flags is None and no_qc is not None and len(df):
             no_qc.append(name)
         dc, ac = _diam_col(df), _area_col(df)
-        if "read_from" in df.attrs and df[dc].eq("").all():
-            return fail("%s is a long file without a diameter metric (metrics: %s). Skipped."
-                        % (name, ", ".join(dict.fromkeys(m for m in df[_lower_col(df, "metric")] if m))))
+        if "read_from" in df.attrs:
+            # (diameter rows whose values are all empty are a plate without a scale: said per plate, below)
+            met = df[_lower_col(df, "metric")]
+            if not _long_sizes(met, df[_lower_col(df, "value")])[0].any():
+                return fail("%s is a long file without a diameter metric (metrics: %s). Skipped."
+                            % (name, ", ".join(dict.fromkeys(m for m in met if m))))
         if dc is None:
             # CT-R2 F20: an area column is never offered as the diameter
             def holds_numbers(c):

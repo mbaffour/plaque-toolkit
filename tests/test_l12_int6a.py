@@ -282,6 +282,43 @@ def test_1_the_light_build_reads_as_before(tab, pick, tmp_path, monkeypatch):
         assert _values(tab, "diam") == {("A", "p1"): [2.5], ("B", "p1"): [1.25]}
 
 
+@pytest.mark.parametrize("light", [False, True], ids=["full build", "Light build"])
+@pytest.mark.parametrize("button", ["add_csv_btn", "assign_btn"])
+def test_1_a_long_file_without_a_scale_says_so(button, light, tab, pick, tmp_path, monkeypatch):
+    """The names diameter_mm and area_mm2 with empty values: "without a diameter metric (metrics: diameter_mm, ..."."""
+    if light:
+        def none():
+            raise ImportError("No module named 'scipy'")
+        monkeypatch.setattr(ST, "_engine", none)
+        monkeypatch.setattr(ST, "_stats_available", lambda: False)
+
+    def said(rows, head="group,replicate,metric,value"):
+        tab._samples, tab._plates = [], []; tab._refresh_tree()
+        pick["file"] = _write(tmp_path / "long_noscale.csv", "\n".join([head] + rows) + "\n")
+        getattr(tab, button).click()
+        return tab.err.text()
+
+    def rows(d="", a="", groups="AB"):
+        return ["%s,p1,%s" % (g, m) for g in groups for m in ("diameter_mm,%s" % d, "area_mm2,%s" % a) for _ in range(2)]
+    sentence = ("long_noscale.csv · %s: no millimetre sizes in this plate (it was measured without a scale). Set the dish or "
+                "use the Ruler on the Measure tab and save it again. Skipped.")
+    err = said(rows())
+    assert tab._plates == [] and "without a diameter metric" not in err
+    assert sentence % "A · p1" in err and sentence % "B · p1" in err
+    err = said(rows(a="3.1"))                                  # areas, but no diameter was written
+    assert tab._plates == [] and sentence % "A · p1" in err and "without a diameter metric" not in err
+    err = said(rows(groups="A"))                               # one sample
+    assert tab._plates == [] and "no millimetre sizes in this" in err and "without a diameter metric" not in err
+    # one plate of two has a scale: it is added
+    err = said(rows("2.1", "3.4", "A") + rows(groups="B"))
+    assert _values(tab, "diam") == {("A", "p1"): [2.1, 2.1]} and sentence % "B · p1" in err
+    # no diameter rows at all: the other sentence, with values and without
+    for value in ("3.1", ""):
+        err = said(["%s,p1,area_mm2,%s" % (g, value) for g in "AB"])
+        assert err == "long_noscale.csv is a long file without a diameter metric (metrics: area_mm2). Skipped."
+        assert tab._plates == []
+
+
 def test_1_loading_a_file_first_does_not_freeze_the_window_with_scipy(tmp_path):
     """perf-3: the engine's rules need SciPy; it is loaded in a worker when the background has not done it."""
     code = r'''
