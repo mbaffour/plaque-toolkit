@@ -4508,6 +4508,17 @@ def uitest():
         print("UITEST fiji-check error:", e)
     ok = ok and fiji_ok
 
+    # the statistics are left out of the Light build on purpose: absent there, not failed, by the
+    # same rule as the engine's own self-test (engine_api.smoke)
+    study = _uitest_study(win) if engine_api.check_statistics() else engine_api.NO_STATISTICS
+    ok = ok and study is not False
+
+    print("UITEST", "OK" if ok else "FAIL", "| rows", measure.model.rowCount(),
+          "| precise_available", avail[0], "| fiji", fiji_ok, "| study", study)
+    return 0 if ok else 1
+
+
+def _uitest_study(win):
     # exercise the Analyze tab end-to-end: sample containers → both modes → customize/redraw →
     # summary + comparison tables populate → export-everything ZIP → invalidation + auto-rep regressions
     study_ok = False
@@ -4565,8 +4576,4 @@ def uitest():
         study_ok = bool(single_ok and redraw_ok and zip_ok and grouped_ok and inval_ok and rep_ok)
     except Exception as e:      # pragma: no cover
         import traceback; print("UITEST study-check error:", e); traceback.print_exc()
-    ok = ok and study_ok
-
-    print("UITEST", "OK" if ok else "FAIL", "| rows", measure.model.rowCount(),
-          "| precise_available", avail[0], "| fiji", fiji_ok, "| study", study_ok)
-    return 0 if ok else 1
+    return study_ok

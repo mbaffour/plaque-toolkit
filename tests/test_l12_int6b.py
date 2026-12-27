@@ -144,3 +144,23 @@ def test_measure_samples_names_the_link_and_ends_with_code_1(tmp_path):
     r, rows = run()                         # a photo that cannot be read is reported as before
     assert r.returncode == 0 and rows["p3.tif"]["error"] == broken != "" and "NOT MEASURED" not in r.stdout
     assert int(rows["p1.tif"]["normal_count"]) > 10
+
+
+# ------------------------------------------------------------ item 7: --uitest on the Light build
+@pytest.mark.parametrize("scipy,require,code,study", [
+    (False, "", 0, "not in this build (SciPy is not bundled)"), (False, "1", 1, "False"), (True, "", 0, "True")])
+def test_uitest_skips_the_statistics_where_scipy_is_left_out(tmp_path, scipy, require, code, study):
+    pytest.importorskip("PySide6")
+    if scipy:
+        pytest.importorskip("scipy")
+    run = ("import sys; sys.path.insert(0, %r)\n%s\nfrom app.ui import uitest\nsys.exit(uitest())"
+           % (ROOT, "" if scipy else "sys.modules['scipy'] = None"))
+    r = subprocess.run([sys.executable, "-B", "-c", run], capture_output=True, text=True, timeout=600,
+                       cwd=str(tmp_path), env=dict(os.environ, QT_QPA_PLATFORM="offscreen", MPLBACKEND="Agg",
+                                                   TMPDIR=str(tmp_path), PLAQUE_SMOKE_REQUIRE_STATS=require,
+                                                   PLAQUE_TRAINING_DIR=str(tmp_path / "store")))
+    last = [line for line in r.stdout.splitlines() if line.startswith("UITEST ") and "| rows" in line]
+    assert r.returncode == code, r.stdout + r.stderr
+    assert len(last) == 1 and last[0].startswith("UITEST %s | rows " % ("FAIL" if code else "OK"))
+    assert last[0].endswith("| fiji True | study " + study)
+    assert ("study-check error" in r.stdout) == bool(code)

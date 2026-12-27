@@ -697,6 +697,20 @@ def save_compare_keys(figures, dest_dir):
     return out
 
 
+NO_STATISTICS = "not in this build (SciPy is not bundled)"
+
+
+def check_statistics():
+    """Whether the self-tests (smoke, ui.uitest) test the statistics. The Lite / onedir Windows
+    builds leave SciPy out on purpose (build/plaque_app.spec, plaque_app_onedir.spec), so there
+    those checks are reported as absent, not failed. A build that is MEANT to carry statistics sets
+    PLAQUE_SMOKE_REQUIRE_STATS=1 (build_macos.sh does), and then a missing SciPy fails the gate
+    like any other error."""
+    import importlib.util
+    need_stats = os.environ.get("PLAQUE_SMOKE_REQUIRE_STATS", "") not in ("", "0", "false", "False")
+    return need_stats or importlib.util.find_spec("scipy") is not None
+
+
 def smoke(extra=None):
     """Headless self-test used as the M0 packaging acceptance gate (works in the frozen exe)."""
     import cv2
@@ -719,16 +733,10 @@ def smoke(extra=None):
         except Exception as e:
             print(f"  {os.path.basename(p)}: ERROR {e}")
             ok = False
-    # The Lite / onedir Windows builds leave SciPy out on purpose (build/plaque_app.spec,
-    # plaque_app_onedir.spec), so there the statistics checks are reported as absent, not failed.
-    # A build that is MEANT to carry statistics sets PLAQUE_SMOKE_REQUIRE_STATS=1 (build_macos.sh
-    # does), and then a missing SciPy fails the gate like any other error.
-    import importlib.util
-    have_scipy = importlib.util.find_spec("scipy") is not None
-    need_stats = os.environ.get("PLAQUE_SMOKE_REQUIRE_STATS", "") not in ("", "0", "false", "False")
+    with_stats = check_statistics()
     for name, check in (("stats", _smoke_stats), ("agreement", _smoke_agreement)):
-        if not have_scipy and not need_stats:
-            print(f"  {name}: not in this build (SciPy is not bundled)")
+        if not with_stats:
+            print(f"  {name}: {NO_STATISTICS}")
             continue
         try:
             print(f"  {name}: {check()}")
