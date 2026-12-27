@@ -243,8 +243,10 @@ analyses against them:**
   Precise, not the packaged app yet). `per_plate.csv` and `all_plaques.csv` are byte-identical
   to measuring one at a time on the 17 bundled plates in Current Standard, Current Auto and
   Published. Wall time on a busy 11-core machine: Standard 35-49 s -> 15-24 s, Auto
-  81-134 s -> 33-51 s. It uses about twice the memory while running (1.2-2.0 GB against
-  0.5-0.9 GB on these plates). `--workers 1` (or `workers=1`) measures one at a time. A script
+  81-134 s -> 33-51 s. It uses more memory while running than one plate at a time (on these
+  plates in Standard: 1.1 GB in all against 0.3 GB, measured on 27 December before Measure
+  and Batch stopped keeping a mask per plaque, see below; the 1.2-2.0 GB against 0.5-0.9 GB
+  printed here before was not reproduced by the speed review). `--workers 1` (or `workers=1`) measures one at a time. A script
   that calls `batch_measure()` needs the usual `if __name__ == "__main__":` guard.
 * **Small and Auto detection** no longer spend their time in pandas row functions: the contour
   filter runs the same expressions in a plain loop (17 plates, CPU seconds: command-line
@@ -316,8 +318,10 @@ analyses against them:**
   cancels the action in progress.
 * **Memory: the editor of every photo opened in a session was kept until the app closed**
   (about 37 MB each; 1.4 GB of resident memory after 36 photos). The previous photo's editor
-  is now destroyed when the next one opens (36 photos: 0.6 GB resident, 231 MB in use instead
-  of 660 MB); a result that arrives late for a replaced photo is dropped. Batch, Compare and
+  is now destroyed when the next one opens (36 photos: 231 MB in use instead of 660 MB; the
+  speed review measured 237 MB at the first photo and 205 MB at the last, with the number of
+  widgets constant. The "0.6 GB resident" printed here before did not reproduce: resident
+  memory also counts pages the system has not taken back yet); a result that arrives late for a replaced photo is dropped. Batch, Compare and
   the Fiji dialogs were checked and keep nothing per run. A table's right-click menu is
   released after use.
 * **Two buttons did nothing when clicked** (since November; found by verification): "Save
@@ -421,8 +425,23 @@ analyses against them:**
   - the detector's model file is checked against its pinned SHA-256 and then opened again by
     path (a swap in between is not detected);
   - symbolic links: the Fiji bundle export, the size tool's `-debug` pictures and
-    `--upstream-exact` temporary file still write through a link; hard links and a link
-    planted while a run is in progress are not detected anywhere;
+    `--upstream-exact` temporary file, the turbidity tool's tables, figures and overlays
+    (the Compare tab's files other than `run_metadata.json` and the keys), the ViralPlaque
+    tables, `agreement.py --make-example`, and any file whose place is chosen in a save
+    dialog still write through a link; hard links and a link planted while a run is in
+    progress are not detected anywhere;
+  - full local paths are also written to the turbidity tool's and Compare's `errors.csv`,
+    Batch's `per_plate.csv` row for a photo that failed, the Precise summary files and the
+    error cell of `measure_samples.py`'s `SUMMARY.csv`;
+  - the web apps refuse an upload above their limit (30 MB for photos, 20 MB for tables)
+    only after the whole file has been stored, so the limit does not protect the disk (put
+    a limit in the proxy in front of a shared server); the statistics and agreement apps
+    answer requests that name another host or origin;
+  - the turbidity tool has no megapixel check: a picture whose header declares 1600
+    megapixels ends in an OpenCV error instead of the refusal sentence;
+  - the training store keeps an exact copy of each photo, location and owner tags included;
+  - Windows, by reading only: `find_python.bat` calls `conda run` without `call`, and a `&`
+    in a dropped file name is not quoted (`docs/WINDOWS_CHECKLIST.md`);
   - the agreement tools' readers do not take the formula apostrophe off a name;
   - `ULTRALYTICS_SAFE_LOAD` handling for third-party weights is left as it was (owner's call).
 
@@ -508,6 +527,44 @@ analyses against them:**
   line did).
 * The photo web app says "Working… please wait." while it measures, and a second click does
   not start a second measurement.
+
+**Memory, and waits in the window**
+
+* **Memory no longer grows with the number of plaques.** The size tool, Measure and Batch kept
+  one mask the size of the whole photo for every plaque. One plate with 300 plaques (peak
+  memory of the process, measured on synthetic photos): size tool at 8 megapixels 2.6 GB ->
+  0.2 GB, at 24 megapixels 6.7 GB -> 0.4 GB; Measure and Batch at 8 megapixels 2.5 GB ->
+  0.2-0.3 GB, at 24 megapixels about 6 GB -> 0.3-0.7 GB (a bright photo needs the upper
+  figure). Every measured value is the same: the outputs of the size tool, Batch, Measure,
+  Analyze and Compare were compared file by file by the fixers and again by the verifiers,
+  and the frozen v1.1.0 baseline matches. `plaque_turbidity.py` (the Compare tab's engine)
+  still keeps a mask per plaque.
+* **Batch chooses how many plates to measure side by side from the photos' size and the
+  computer's memory** (at most four, as before): for four or more photos, 8 GB of memory
+  gives four at a time up to 24 megapixels, two at 60 and one at 150. An explicit
+  `--workers` / `workers=` is used as given. Before, four plates side by side needed
+  10.5 GB for 8-megapixel photos with 300 plaques each and 7.6-9.3 GB for 24-megapixel
+  photos with 111 plaques; now 0.8-0.9 GB and, with 300 plaques, 1.3-1.8 GB.
+* **The first Analyze and the first Fiji-agreement result no longer freeze the window** while
+  SciPy loads (first Analyze: longest freeze 2.4 s -> under 0.2 s; first agreement result
+  1.3 s -> 0.2 s). SciPy is loaded in the background once the window is shown; the app holds
+  about 70 MB more from the start. A detection started in the first second after the window
+  appears is 0.15-0.4 s slower while that load runs.
+* A statistics table of 780 pairs is shown in about 0.05 s (1.4-2.1 s before). Drawing the
+  figure for 40 samples still holds the window for about 0.7 s.
+* Checking a photo's size no longer switches off the image library's protection against
+  oversized pictures for a moment (another photo opened at that instant could slip past it).
+
+**Other tools and files**
+
+* `measure_samples.py` leaves a photo unmeasured when its result file is a symbolic link, gives
+  the full reason on the console and in `SUMMARY.csv`, measures the other photos and ends
+  with exit code 1 (it was 0, and the link's target was overwritten).
+* Turning a plate in Measure, and Compare's `run_metadata.json` and saved legend keys, are no
+  longer written through a symbolic link: the box names the link, and turning offers another
+  folder.
+* `--uitest` leaves the statistics check out where SciPy is not part of the build, as
+  `--smoke` does; `PLAQUE_SMOKE_REQUIRE_STATS=1` makes a missing SciPy a failure in both.
 
 **Packaging**
 
