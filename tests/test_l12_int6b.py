@@ -206,6 +206,50 @@ def test_measure_samples_names_the_link_and_ends_with_code_1(tmp_path):
     assert int(rows["p1.tif"]["normal_count"]) > 10
 
 
+@needs_links
+@pytest.mark.parametrize("there", [True, False], ids=["target exists", "dangling"])
+def test_measure_samples_writes_its_own_two_files_through_no_link(tmp_path, there):
+    """int6b-repair item 2: SUMMARY.csv and <photo>_dish_check.jpg overwrote the target, exit code 0."""
+    import csv
+    import shutil
+    root = tmp_path / "root"
+    (root / "S1" / "p1").mkdir(parents=True)
+    for name in ("p1", "p2"):
+        shutil.copy(SAMPLE, str(root / "S1" / (name + ".tif")))
+    victim = tmp_path / "victim"
+
+    def link(path):
+        if there:
+            victim.write_bytes(b"PRECIOUS")
+        os.symlink(str(victim), str(path))
+        return "%s is a symbolic link, so writing there would change the file it points to; remove the link " \
+               "or choose another folder." % path
+
+    def run():
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "measure_samples.py"), "--root", str(root),
+                            "--plate", "90"], capture_output=True, text=True, env=dict(os.environ, MPLBACKEND="Agg"))
+        assert victim.read_bytes() == b"PRECIOUS" if there else not victim.exists()
+        return r
+    said = link(root / "SUMMARY.csv")
+    r = run()
+    assert r.returncode == 1 and r.stderr.splitlines()[-1] == "ERROR: " + said and r.stdout == ""
+    assert os.listdir(str(root / "S1" / "p1")) == [] and not (root / "S1" / "p2").exists()    # none measured
+    os.remove(str(root / "SUMMARY.csv"))
+
+    dish = root / "S1" / "p1" / "p1_dish_check.jpg"
+    said = link(dish)
+    r = run()
+    with open(str(root / "SUMMARY.csv"), newline="") as fh:
+        rows = {row["photo"]: row for row in csv.DictReader(fh)}
+    assert r.returncode == 1 and "NOT MEASURED  S1 p1.tif: " + said in r.stdout
+    assert rows["p1.tif"]["error"] == said and os.listdir(str(root / "S1" / "p1")) == [dish.name]
+    assert int(rows["p2.tif"]["normal_count"]) > 10 and (root / "S1" / "p2" / "p2_dish_check.jpg").stat().st_size > 1000
+
+    os.remove(str(dish))
+    r = run()
+    assert r.returncode == 0 and dish.stat().st_size > 1000 and "NOT MEASURED" not in r.stdout
+
+
 # ------------------------------------------------------------ item 7: --uitest on the Light build
 @pytest.mark.parametrize("scipy,require,code,study", [
     (False, "", 0, "not in this build (SciPy is not bundled)"), (False, "1", 1, "False"), (True, "", 0, "True")])
