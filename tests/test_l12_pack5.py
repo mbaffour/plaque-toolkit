@@ -235,3 +235,27 @@ def test_r_launcher_takes_the_newest_installed_r_then_the_path():
     assert 'set "RVER=%RMAJ:~-3%.%RMIN:~-3%.%RPAT%"' in new
     assert 'if defined RBEST if "%RVER%" LEQ "%RBEST%" exit /b 0' in new
     assert lines[lines.index(":newer") - 1] == "goto :eof"             # never fallen into
+
+
+# --------------------------------------------------- packaging-x2: what the macOS build needs
+@needs_bash
+@pytest.mark.parametrize("have_conda", [False, True])
+def test_macos_build_says_which_environment_it_needs(tmp_path, have_conda):
+    """Without conda, and with a conda that lacks the build environment: the same full answer."""
+    if have_conda:
+        _executable(tmp_path / "bin" / "conda", "#!/bin/sh\nexit 1\n")
+    elif any(shutil.which(c, path="/usr/bin:/bin") for c in ("conda", "mamba", "micromamba")):
+        pytest.skip("conda is in the system folders")
+    r = _run_build_macos(tmp_path, {})
+    assert r.returncode == 1 and not (tmp_path / "dist").exists()
+    assert ("no environment 'plaqueapp' with PyInstaller" if have_conda else "no conda/mamba found") in r.stdout
+    assert "conda env create" not in r.stdout and "environment.yml does not create it" in r.stdout
+    assert "conda create -n plaqueapp python=3.11 -y" in r.stdout
+    # the packages are the ones the macOS workflow installs
+    flow = _read(".github/workflows/build-macos.yml")
+    asked = flow[flow.index("pip install pyinstaller"):flow.index("# Pin numpy<2")]
+    for name in re.findall(r"[A-Za-z][\w-]+", asked.replace("pip install", "")):
+        assert name in r.stdout, name
+    assert r.stdout.index("ultralytics\n") < r.stdout.index("pip install 'numpy<2'")
+    other = _run_build_macos(tmp_path, {"PLAQUE_ENV": "mine"})
+    assert "conda create -n mine python=3.11 -y" in other.stdout

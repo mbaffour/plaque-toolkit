@@ -36,6 +36,17 @@ MAKE_DMG=1
 # Pick the runner: prefer conda/mamba run on the torch-equipped build env, else PLAQUE_PY.
 # The build env must have torch (CPU) + ultralytics + scikit-image; override with PLAQUE_ENV.
 ENV="${PLAQUE_ENV:-plaqueapp}"
+# L12 packaging-x2: environment.yml creates 'plaque', which has neither PyInstaller nor the Precise
+# packages. These are the packages .github/workflows/build-macos.yml installs; numpy<2 goes last.
+build_env_help() {
+  echo "  environment.yml does not create it: that is 'plaque', for running the app, without PyInstaller," >&2
+  echo "  torch, torchvision, ultralytics and scikit-image. Create the build environment once with:" >&2
+  echo "    conda create -n $ENV python=3.11 -y" >&2
+  echo "    conda run -n $ENV python -m pip install pyinstaller PySide6 opencv-python pillow pillow-heif \\" >&2
+  echo "      'pandas>=1.3,<3' imutils 'matplotlib>=3.9' scikit-image scipy torch torchvision ultralytics" >&2
+  echo "    conda run -n $ENV python -m pip install 'numpy<2'" >&2
+  echo "  Or set PLAQUE_PY to a python that has these packages, or PLAQUE_ENV to another environment's name." >&2
+}
 RUN=()
 if [[ -n "${PLAQUE_PY:-}" && -x "${PLAQUE_PY}" ]]; then
   # Module name is "PyInstaller" (capital P). Python's -m lookup is case-sensitive even where
@@ -45,10 +56,15 @@ else
   for c in conda mamba micromamba; do
     if command -v "$c" >/dev/null 2>&1; then RUN=("$c" run -n "$ENV" pyinstaller); break; fi
   done
+  if [[ ${#RUN[@]} -gt 0 ]] && ! "${RUN[0]}" run -n "$ENV" python -c "import PyInstaller" >/dev/null 2>&1; then
+    echo "ERROR: there is no environment '$ENV' with PyInstaller in it." >&2
+    build_env_help
+    exit 1
+  fi
 fi
 if [[ ${#RUN[@]} -eq 0 ]]; then
-  echo "ERROR: no conda/mamba found and PLAQUE_PY not set. Create the build env first" >&2
-  echo "  (needs torch + ultralytics + scikit-image), e.g. conda env create -f environment.yml" >&2
+  echo "ERROR: no conda/mamba found and PLAQUE_PY not set, so there is no build environment '$ENV'." >&2
+  build_env_help
   exit 1
 fi
 echo "Using runner: ${RUN[*]}  (env: ${ENV})"
