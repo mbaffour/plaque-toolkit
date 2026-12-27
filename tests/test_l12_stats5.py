@@ -573,3 +573,49 @@ def test_perf5_tukey_without_spread_is_scipys_too():
         with np.errstate(all="ignore"):
             want, got = st.tukey_hsd(*vals).pvalue, ps.tukey(dict(zip("ABC", map(np.array, vals))))
         np.testing.assert_array_equal([got[("A", "B")], got[("A", "C")], got[("B", "C")]], [want[0, 1], want[0, 2], want[1, 2]])
+
+
+# ------------------------------------------------------------------ perf-4: densities are remembered
+@pytest.mark.parametrize("log_y", [False, True])
+def test_perf4_a_redraw_reuses_the_densities_and_draws_the_same_picture(log_y, tmp_path, monkeypatch):
+    from matplotlib import mlab
+    from matplotlib.axes import Axes
+    raw = ps.read_table(WIDE)
+    df, metric = ps.normalize(raw, "group", "diameter_mm", "replicate", "metric")
+    g2 = df.assign(subgroup=np.where(df["replicate"] == "plate1", "WT", "m"))
+    calls = []
+    real = mlab.GaussianKDE.evaluate
+    monkeypatch.setattr(mlab.GaussianKDE, "evaluate", lambda self, pts: (calls.append(1), real(self, pts))[1])
+
+    def draw(title, frame=df):
+        o = dict(ps.DEFAULTS, title=title, log_y=log_y)
+        figs = [ps.plot_violin(frame, ["T4", "T7", "lambda"], o, metric, {}),
+                ps.plot_grouped(g2, ["T4", "T7", "lambda"], ["WT", "m"], "WT", o, metric, pd.DataFrame())]
+        out = []
+        for i, f in enumerate(figs):
+            ps.save_figure_file(f, str(tmp_path / ("%d.png" % i)), 80)
+            out.append((tmp_path / ("%d.png" % i)).read_bytes())
+        return out
+    ps._DENSITIES.clear()
+    first = draw("a")
+    assert len(calls) == 9                                       # 3 samples, 6 cells
+    assert draw("a") == first and draw("b") != first and len(calls) == 9
+    changed = df.copy()
+    changed.loc[0, "value"] += 0.001
+    draw("a", changed)
+    assert len(calls) == 10                                      # only the sample that changed
+    # the picture is the one matplotlib's own violinplot gives
+    monkeypatch.setattr(ps, "_violins", lambda ax, d, positions, widths: Axes.violinplot(
+        ax, d, positions=positions, widths=widths, showextrema=False))
+    assert draw("a") == first
+
+
+def test_perf4_the_memory_is_bounded(monkeypatch):
+    ps._DENSITIES.clear()
+    monkeypatch.setattr(ps, "_DENSITIES_MAX", 4)
+    for i in range(9):
+        ps._density(np.arange(5.0) + i)
+    assert len(ps._DENSITIES) == 4
+    a = ps._density(np.arange(5.0))
+    a["vals"][:] = 0                                             # a caller's copy, not the remembered one
+    assert ps._density(np.arange(5.0))["vals"].max() > 0

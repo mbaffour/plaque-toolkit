@@ -36,7 +36,9 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import collections
 import copy
+import hashlib
 import inspect
 import io
 import itertools
@@ -46,6 +48,7 @@ import os
 import re
 import sys
 import textwrap
+import threading
 import zipfile
 from datetime import datetime
 
@@ -54,6 +57,8 @@ import pandas as pd
 
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.cbook
+import matplotlib.mlab
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import PathPatch
@@ -3049,6 +3054,41 @@ def violin_key(order, gcol, rcol, reps, neutral, have_rep, opts):
     return _lk.make_key(entries, fontsize=9, frameon=False, preamble=preamble)
 
 
+# L12 perf-4: the violin densities of the last figures. A title, a palette or a size redraws a figure from
+# the same values, and the density was nearly all of that time (5 s with 200,000 plaques).
+_DENSITIES = collections.OrderedDict()
+_DENSITIES_MAX = 512                          # samples; one takes about 2 KB
+_DENSITIES_LOCK = threading.Lock()
+
+
+def _density(values):
+    """matplotlib's own violin statistics of one sample (Gaussian kernel, Scott's bandwidth, 100
+    points), remembered by the exact bytes of its values."""
+    x = np.ascontiguousarray(values, dtype=float)
+    key = (x.size, hashlib.sha256(x.tobytes()).digest())
+    with _DENSITIES_LOCK:
+        hit = _DENSITIES.get(key)
+        if hit is not None:
+            _DENSITIES.move_to_end(key)
+    if hit is None:
+        def kde(v, coords):                    # as Axes.violinplot
+            v = np.asarray(v)
+            if np.all(v[0] == v):
+                return (v[0] == coords).astype(float)
+            return matplotlib.mlab.GaussianKDE(v, None).evaluate(coords)
+        hit = matplotlib.cbook.violin_stats([x], kde, points=100)[0]
+        with _DENSITIES_LOCK:
+            _DENSITIES[key] = hit
+            while len(_DENSITIES) > _DENSITIES_MAX:
+                _DENSITIES.popitem(last=False)
+    return copy.deepcopy(hit)
+
+
+def _violins(ax, datasets, positions, widths):
+    """ax.violinplot(datasets, positions, widths, showextrema=False), with remembered densities."""
+    return ax.violin([_density(d) for d in datasets], positions=positions, widths=widths, showextrema=False)
+
+
 def plot_violin(df, order, opts, metric_name, posthoc):
     """Violin SuperPlot (Lord et al. 2020; Kenny & Schoen 2021): soft violins of all plaques,
     plaque points and plate means coloured by plate, summary = mean ± SEM of the plate means.
@@ -3086,8 +3126,8 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
     if log_y:                                             # density estimated in log space
         ax.set_yscale("log")
     if drawn:
-        parts = ax.violinplot([np.log10(data[i]) if log_y else data[i] for i in drawn],
-                              positions=pos[drawn], showextrema=False, widths=0.80)
+        parts = _violins(ax, [np.log10(data[i]) if log_y else data[i] for i in drawn],
+                         positions=pos[drawn], widths=0.80)
         for b, i in zip(parts["bodies"], drawn):
             if neutral:
                 b.set_facecolor("#b9c2bd"); b.set_edgecolor("#6f7b74"); b.set_alpha(min(1.0, 0.38 * afac))
@@ -4128,8 +4168,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
             if not len(vals):
                 continue
             cells.append((g, s, x))
-            vp = ax.violinplot([np.log10(vals) if log_y else vals], positions=[x], widths=slot * 0.92,
-                               showextrema=False)
+            vp = _violins(ax, [np.log10(vals) if log_y else vals], positions=[x], widths=slot * 0.92)
             for b in vp["bodies"]:
                 b.set_facecolor("#b9c2bd"); b.set_edgecolor("#6f7b74")
                 b.set_alpha(min(1.0, 0.32 * float(opts.get("violin_alpha", 0.55)) / 0.55))
