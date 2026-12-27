@@ -4552,6 +4552,7 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     args = {**DEFAULTS, **args}
     raw, parse_note = _read_input(args)
     _check_named_replicate(raw, args)
+    _use_recorded_metric(raw, args)
     df, metric = normalize_grouped(raw, args["group"], args["subgroup"], args["value"],
                                    args["replicate"], args["metric"])
     notes = data_notes(df) + _unused_plate_note(df, args) + list(args.get("_config_notes") or [])
@@ -4577,7 +4578,7 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     _, log_note = _log_guard(df["value"].values, o)
     if log_note:                                           # CT-R1 SM-F13: say how many are hidden
         notes.append(log_note[0].upper() + log_note[1:] + ".")
-    out = args["out"]; os.makedirs(out, exist_ok=True)
+    out = _make_folder(args["out"])
     mt = _file_tag(out, metric)
     _check_links(out, mt, True, args["formats"])
 
@@ -4656,6 +4657,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
         return run_grouped(args, computed=computed, draw=draw, save_figure=save_figure)
     raw, parse_note = _read_input(args)
     _check_named_replicate(raw, args)
+    _use_recorded_metric(raw, args)
     df, metric = normalize(raw, args["group"], args["value"], args["replicate"], args["metric"])
     notes = data_notes(df) + _unused_plate_note(df, args) + list(args.get("_config_notes") or [])
     present = list(dict.fromkeys(df["group"]))
@@ -4669,7 +4671,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
         raise StatsError("--control %r is not one of the samples: %s" % (args["control"], ", ".join(map(str, order))))
     o = _plot_opts(args)                                   # option errors before any file is written
     _, log_note = _log_guard(df["value"].values, o)
-    out = args["out"]; os.makedirs(out, exist_ok=True)
+    out = _make_folder(args["out"])
     mt = _file_tag(out, metric)               # suffix outputs by metric so runs don't overwrite
     _check_links(out, mt, False, args["formats"])
 
@@ -4772,6 +4774,16 @@ def _safe(s):
     return "".join(c if c.isalnum() else "_" for c in str(s))
 
 
+def _make_folder(out):
+    """The output folder, made when it is not there; a plain refusal when it cannot be."""
+    try:
+        os.makedirs(out, exist_ok=True)
+    except OSError as e:
+        raise StatsError("could not make the output folder %s (%s). Choose another folder with --out."
+                         % (out, e.strerror or e))
+    return out
+
+
 def _check_link(path, folder, option=" with --out"):
     """L12 security-1: writing through a symbolic link changes the file it points to, anywhere on the
     disk. A link out of the output folder is refused (the folder itself may be a link: that is the
@@ -4828,8 +4840,8 @@ def build_args():
     p.add_argument("data", nargs="?", help="input CSV/TSV/XLSX (tidy — see the header of this file); "
                                            "comma, semicolon or tab separated; decimal commas are read")
     p.add_argument("--config", help="JSON config file (overrides defaults; CLI flags override it); the "
-                                    "run_config_<metric>.json of an earlier run repeats that run, into "
-                                    "the same folder unless --out names another")
+                                    "run_config_<metric>.json of an earlier run repeats that run (the "
+                                    "folder comes from --out, never from the config file)")
     p.add_argument("--make-example", action="store_true", help="write example + template CSVs and exit")
     p.add_argument("--group"); p.add_argument("--value"); p.add_argument("--replicate")
     p.add_argument("--metric"); p.add_argument("--out", help="output folder (default: %s)" % DEFAULT_OUT)
@@ -4932,11 +4944,25 @@ def _read_config(path):
         if "metric_column" in cfg:
             opts["metric"] = cfg["metric_column"]
         else:                                              # written before 2026-12: the column is not in it
-            if opts.get("value") is None:
-                opts["value"] = opts.get("metric")
+            if opts.get("value") is None:                  # what was measured, for _use_recorded_metric()
+                opts["_recorded_metric"] = opts.get("metric")
             opts["metric"] = DEFAULTS["metric"]
         opts["unit"] = cfg.get("unit_requested") or opts.get("unit")
     return opts, notes
+
+
+def _use_recorded_metric(raw, args):
+    """A run_config written before 2026-12 names what was measured (`metric`) but not always a --value. It
+    is the value when this file has such a column or metric; else the automatic choice, as before."""
+    name = args.get("_recorded_metric")
+    if name is None or args.get("value") is not None:
+        return
+    cols = [str(c).strip() for c in raw.columns]
+    mcol = _resolve_col(cols, args.get("metric") or DEFAULTS["metric"])
+    if _resolve_col(cols, name) is not None or (
+            mcol is not None and cols.count(mcol) == 1
+            and str(name) in set(_labels(raw.iloc[:, cols.index(mcol)]).dropna())):
+        args["value"] = name
 
 
 def main(argv=None):
@@ -4950,6 +4976,12 @@ def main(argv=None):
     args = dict(DEFAULTS)
     if ns.config:
         opts, args["_config_notes"] = _read_config(ns.config)
+        # the folder comes from the command line only: a config's `out` is where ANOTHER run wrote (a repeat
+        # would replace its files), or the name of the ZIP a run_config was taken from
+        folder = opts.pop("out", None)
+        if folder is not None:
+            print("[data] The output folder in the config file (%s) is not used: the files go to %s%s."
+                  % (folder, ns.out or DEFAULT_OUT, "" if ns.out else "; --out names another folder"))
         args.update(opts)
     for k, v in vars(ns).items():
         if v is not None and k not in ("config", "make_example"):
@@ -4961,7 +4993,7 @@ def main(argv=None):
             args[listy] = [x.strip() for x in args[listy].split(",") if x.strip()]
     if isinstance(args.get("palette"), str):
         args["palette"] = clean_palette(args["palette"])          # CT-R1 web F13: ';', no '#'
-    args["out"] = args.get("out") or DEFAULT_OUT
+    args["out"] = ns.out or DEFAULT_OUT
     args["data"] = ns.data
     args["_replicate_named"] = ns.replicate is not None
     args["_stamp"] = datetime.now().strftime("%Y-%m-%d %H:%M")

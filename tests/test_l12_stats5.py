@@ -348,10 +348,6 @@ def test_stats3_the_written_config_repeats_the_run(name, tmp_path):
     a, b = (json.loads(_text(tmp_path / d / cfg)) for d in "ab")
     assert a.pop("out") != b.pop("out")
     assert a == b                                              # every recorded setting too
-    # without --out the folder of the config is used
-    shutil.rmtree(str(tmp_path / "a"))
-    _cli(data, "--config", tmp_path / "b" / cfg)
-    assert _outputs(tmp_path / "b") and not (tmp_path / "a").exists()
 
 
 @pytest.mark.parametrize("data,argv", [(LONG, ["--value", "diameter_mm"]), (_one_column, [])])
@@ -371,8 +367,8 @@ def test_stats3_a_config_written_by_an_older_version_can_be_replayed(data, argv,
 def test_stats3_a_hand_written_config_is_honoured_and_its_unknown_keys_named(tmp_path, capsys):
     cfg = tmp_path / "c.json"
     cfg.write_text(json.dumps({"value": "diameter_mm", "log_y": True, "show_points": False, "formats": "png",
-                               "out": str(tmp_path / "o"), "parametic": "nonparametric", "bogus_key": 1}))
-    _cli(WIDE, "--config", cfg, "--title", "typed")
+                               "parametic": "nonparametric", "bogus_key": 1}))
+    _cli(WIDE, "--config", cfg, "--title", "typed", "--out", tmp_path / "o")
     got = json.loads(_text(tmp_path / "o" / "run_config_diameter_mm.json"))
     assert (got["log_y"], got["show_points"], got["title"]) == (True, False, "typed")
     assert "bogus_key" not in got and "parametic" not in got
@@ -382,6 +378,56 @@ def test_stats3_a_hand_written_config_is_honoured_and_its_unknown_keys_named(tmp
         cfg.write_text(bad)
         with pytest.raises(ps.StatsError, match=words):
             _cli(WIDE, "--config", cfg)
+
+
+@pytest.mark.parametrize("folder", ["study.zip", "/proc/none/of/yours", "first"])
+def test_stats3_a_replay_writes_to_out_or_the_default_folder_only(folder, tmp_path, monkeypatch, capsys):
+    """The desktop bundle names its ZIP in the config (with the ZIP beside it), a colleague's config a path
+    that cannot be made here, an earlier run its own folder."""
+    monkeypatch.chdir(tmp_path)
+    _cli(WIDE, "--value", "diameter_mm", "--formats", "png", "--out", "first")
+    before = {f: (tmp_path / "first" / f).read_bytes() for f in os.listdir("first")}
+    cfg = json.loads(_text("first/run_config_diameter_mm.json"))
+    cfg["out"] = folder
+    if folder == "study.zip":                              # as app/study_tab.py writes it
+        (tmp_path / "study.zip").write_bytes(b"PK")
+        cfg.update({"source": "Plaque Toolkit — Analyze tab", "metric_column": None,
+                    "data": "Analyze tab study (in-memory, 9 plaque rows)", "toolkit_version": "1",
+                    "figure_size_in": [8, 5], "figure_size_asked_in": [8, 5], "figure_size_note": ""})
+    (tmp_path / "c.json").write_text(json.dumps(cfg))
+    capsys.readouterr()
+    for argv, out in ((["--title", "again"], "plaque_stats_out"), (["--out", "mine"], "mine")):
+        _cli(WIDE, "--config", "c.json", *argv)
+        said = capsys.readouterr().out
+        assert said.count("The output folder in the config file (%s) is not used: the files go to %s" % (folder, out)) == 1
+        assert "does not know" not in said
+        for f in ("pairwise_tests_diameter_mm.csv", "summary_by_replicate_diameter_mm.csv"):
+            assert _text(os.path.join(out, f)) == _text("first/" + f)
+    assert {f: (tmp_path / "first" / f).read_bytes() for f in os.listdir("first")} == before
+    assert sorted(os.listdir(".")) == sorted({"first", "c.json", "mine", "plaque_stats_out"}
+                                             | ({"study.zip"} if folder == "study.zip" else set()))
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_stats3_a_folder_that_cannot_be_made_is_a_plain_message(grouped, tmp_path):
+    (tmp_path / "file").write_text("x")
+    data = [_grouped_csv(tmp_path), "--group", "phage", "--subgroup", "host", "--replicate", "plate"] if grouped else [WIDE]
+    for out in (tmp_path / "file", tmp_path / "file" / "sub"):
+        with pytest.raises(ps.StatsError, match="could not make the output folder .*Choose another folder with --out"):
+            _cli(*data, "--value", "diameter_mm", "--out", out)
+
+
+def test_stats3_an_older_config_without_a_value_replays_when_the_metric_column_has_another_name(tmp_path):
+    """fb08e94 wrote "metric": "diameter_mm" over the name of the column, and replayed such a config."""
+    d = pd.read_csv(LONG)
+    d = d[d["metric"] == "diameter_mm"].rename(columns={"metric": "what"})
+    d.to_csv(tmp_path / "l.csv", index=False)
+    _cli(tmp_path / "l.csv", "--metric", "what", "--formats", "png", "--out", tmp_path / "a")
+    cfg = json.loads(_text(tmp_path / "a" / "run_config_diameter_mm.json"))
+    del cfg["metric_column"], cfg["unit_requested"]
+    (tmp_path / "c.json").write_text(json.dumps(cfg))
+    _cli(tmp_path / "l.csv", "--config", tmp_path / "c.json", "--out", tmp_path / "b")
+    assert _text(tmp_path / "a" / "pairwise_tests_diameter_mm.csv") == _text(tmp_path / "b" / "pairwise_tests_value.csv")
 
 
 # ------------------------------------------------------------------ stats-4: a file that is not UTF-8
