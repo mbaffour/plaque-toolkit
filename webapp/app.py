@@ -324,24 +324,39 @@ app_ui = ui.page_sidebar(
 def server(input, output, session):
     result = reactive.value(None)          # (summary, df, overlay_path) or None
     busy = reactive.value(False)
+    todo = reactive.value(None)             # the clicked measurement, until it is done
     files = _SessionFiles()
     session.on_ended(files.purge)           # L12 SEC-S9: closing the page deletes the result
 
     @reactive.effect
     @reactive.event(input.go)
-    def _measure():
+    def _clicked():
         f = input.image()
         if not f:
             ui.notification_show("Upload a plate photo first.", type="warning")
             return
         busy.set(True)
         result.set(None)
+        todo.set({"src": f[0]["datapath"], "name": f[0]["name"], "plate_mm": input.plate_mm(),
+                  "clf": input.clf(), "page_told": False})
+
+    @reactive.effect
+    def _measure():
+        job = todo.get()
+        if job is None:
+            return
+        if not job["page_told"]:
+            # perf-12: the page is redrawn only when an update ends, so "Working..." never showed.
+            # End this one, and measure in the next.
+            job["page_told"] = True
+            reactive.invalidate_later(0.1)
+            return
         try:
             with ui.Progress(min=0, max=1) as p:
                 p.set(0.1, message="Detecting plaques…",
                       detail="Precise engine on CPU — this can take ~20–60 s.")
-                summary, df, overlay = _measure_checked(files, f[0]["datapath"], f[0]["name"],
-                                                        input.plate_mm(), input.clf())
+                summary, df, overlay = _measure_checked(files, job["src"], job["name"],
+                                                        job["plate_mm"], job["clf"])
                 p.set(1.0, message="Done")
             result.set((summary, df, overlay))
         except UploadRejected as e:
@@ -351,6 +366,7 @@ def server(input, output, session):
             ui.notification_show("Measurement failed: %s" % first, type="error", duration=None)
             result.set(None)
         finally:
+            todo.set(None)
             busy.set(False)
 
     @render.ui

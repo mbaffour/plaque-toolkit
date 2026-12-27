@@ -349,3 +349,61 @@ def test_measure_and_batch_say_the_size_and_the_limit(tab, qtbot, tmp_path, monk
     batch_measure.batch_measure(str(folder), plate_mm=90, out_dir=str(tmp_path / "b"))
     with open(str(tmp_path / "b" / "per_plate.csv"), encoding="utf-8") as fh:
         assert TOO_LARGE in fh.read()
+
+
+# ------------------------------------------------------------ perf-12: "Working... please wait."
+@pytest.mark.parametrize("ends", ["ok", "refused"])
+def test_the_photo_app_says_it_is_working_before_it_measures(tmp_path, monkeypatch, ends):
+    """The page's own websocket, with the engine replaced: which status lines does it send?"""
+    pytest.importorskip("shiny")
+    import asyncio
+    import importlib.util
+    import json
+    spec = importlib.util.spec_from_file_location("l12_apps5_webapp", os.path.join(ROOT, "webapp", "app.py"))
+    web = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(web)
+    calls = []
+
+    def stand_in(_files, src, name, plate_mm, clf):
+        calls.append((src, name, plate_mm, clf))
+        if ends == "refused":
+            raise web.UploadRejected("too big")
+        return {"n_final": 0}, pd.DataFrame(), str(tmp_path / "none.jpg")
+    monkeypatch.setattr(web, "_measure_checked", stand_in)
+    said = []
+
+    async def page():
+        to_app, from_app = asyncio.Queue(), asyncio.Queue()
+        scope = {"type": "websocket", "path": "/websocket/", "raw_path": b"/websocket/", "root_path": "",
+                 "scheme": "ws", "query_string": b"", "headers": [], "subprotocols": [],
+                 "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 2), "asgi": {"version": "3.0"}}
+        server = asyncio.ensure_future(web.app(scope, to_app.get, from_app.put))
+
+        async def tell(method, data):
+            await to_app.put({"type": "websocket.receive",
+                              "text": json.dumps({"method": method, "data": data})})
+
+        async def until(text):
+            """Read messages until a status line with `text`; the lines are kept in `said`."""
+            while True:
+                sent = await asyncio.wait_for(from_app.get(), 30)
+                status = (json.loads(sent.get("text") or "{}").get("values") or {}).get("status")
+                if status:
+                    said.append(status["html"])
+                    if text in status["html"]:
+                        return
+        await to_app.put({"type": "websocket.connect"})
+        await tell("init", {
+            "go:shiny.action": 0, "plate_mm:shiny.number": 90, "clf": True, "place_key": False,
+            "image": [{"name": "p.jpg", "datapath": "/x/0.jpg", "size": 1, "type": "image/jpeg"}],
+            ".clientdata_output_status_hidden": False})
+        await until("Upload a plate")
+        for click in (1, 2):                            # and again: a second run says it too
+            del said[:]
+            await tell("update", {"go:shiny.action": click})
+            await until("Done" if ends == "ok" else "Upload a plate")
+            assert len(said) == 2 and "Working… please wait." in said[0], said
+            assert calls == [("/x/0.jpg", "p.jpg", 90, True)] * click     # measured once per click
+        await to_app.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(server, 30)
+    asyncio.run(page())
