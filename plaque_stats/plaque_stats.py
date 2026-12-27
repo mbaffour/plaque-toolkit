@@ -780,18 +780,24 @@ def _metric_error(df, cols, name):
                       "that says what each row measures.)%s" % (name, sorted(cols), hint))
 
 
+# a number column with such a name says itself what it holds: a size, a turbidity, a count or a titer
+_SAYS_WHAT = re.compile(r"diam|turbid|(^|[^a-z])(area|counts?|pfu|tit(er|re)s?)([^a-z]|$)")
+
+
 def _refuse_pooled(df, vcol, gcol, scol, rcol, mcol, metric):
     """The last check before the numbers are read: the rows to analyse may hold ONE measurement only,
     whichever way they were chosen. `df`: those rows; `mcol`: the column they were chosen by, if any.
     A column says what the rows measure when it is called metric (or is the one --metric names) or, when
-    the numbers are in a column called `value` (the LONG layout), when it holds a measurement of this
-    toolkit (diameter_mm, ...) or has one of the usual other names. In a WIDE file the number column says
-    itself what it holds: a label such as class = turbidity / clear beside diameter_mm proves nothing."""
+    the number column's own name (value, number, result ...) does not say what it holds, when it holds a
+    measurement of this toolkit (diameter_mm, ...) or has one of the usual other names. In a WIDE file the
+    number column says it (_SAYS_WHAT): class = turbidity / clear beside diameter_mm proves nothing.
+    The rule row by row, and what it cannot tell apart: DECISIONS in tests/test_l12_int6a.py."""
     cols = list(df.columns)
     if cols.count(vcol) > 1:
         return
     filled = _cells(df[vcol]).notna()
     long = vcol.lower() == "value"
+    unsaid = not _SAYS_WHAT.search(vcol.lower())
     for c in dict.fromkeys(cols):
         # (metrics compared as samples are not pooled; metrics taken for plates are)
         if c in (vcol, gcol, scol, mcol) or cols.count(c) > 1 or pd.api.types.is_numeric_dtype(df[c]):
@@ -801,19 +807,22 @@ def _refuse_pooled(df, vcol, gcol, scol, rcol, mcol, metric):
         if len(mets) < 2:
             continue
         numbers = low != "metric" and pd.to_numeric(pd.Series(mets), errors="coerce").notna().all()
-        sure = low in ("metric", str(metric).strip().lower()) or (
-            long and any(m.strip().lower() in _COLUMN_NAMES for m in mets))
-        likely = long and low in _METRIC_LIKE_NAMES and c != rcol
-        if numbers or not (sure or likely):
+        named = low in ("metric", str(metric).strip().lower())
+        known = unsaid and any(m.strip().lower() in _COLUMN_NAMES for m in mets)
+        likely = unsaid and low in _METRIC_LIKE_NAMES and c != rcol
+        if numbers or not (named or known or likely):
             continue
         shown = ", ".join(mets[:8]) + (", ..." if len(mets) > 8 else "")
         if long:
             how = "Pass --metric %s --value <one of them>" % _typed(c)
         else:
             how = "Rename the column %r to 'value' and pass --metric %s --value <one of them>" % (vcol, _typed(c))
+        other = "rename it"
+        if known and not named and not long:        # (its values give it away under any name)
+            other = "name the column %r after the one measurement it holds, such as diameter_mm, area_mm2 or count" % vcol
         raise StatsError("[error] column %r holds %d metrics (%s) and %r has the numbers of all of them; pooling "
-                         "them would mix units. %s. (If %r is not what the rows measure, rename it.)"
-                         % (c, len(mets), shown, vcol, how, c))
+                         "them would mix units. %s. (If %r is not what the rows measure, %s.)"
+                         % (c, len(mets), shown, vcol, how, c, other))
 
 
 def _normalize_core(df, group, value, replicate, metric, subgroup=None):

@@ -555,6 +555,170 @@ for (p in a[-1]) {
             assert text.startswith("Column '%s' holds 2 metrics (%s)" % (column, ", ".join(levels))), text
 
 
+# ------------------------------------------------------------------ 9, repair: which column says what the rows measure
+DM, TC, SH, AB = ("diameter_mm", "area_mm2"), ("turbidity", "clear"), ("size", "haze"), ("a", "b")
+# The whole rule, row by row: {(what happens, why): [(label column, its values, number column), ...]}.
+# "refused": by the name of the label column; "analysed": every number is used; "picked": the rows of one metric.
+DECISIONS = {
+    ("refused", "a long file whose number column does not say what it holds"): [
+        ("measurement", DM, "number"), ("parameter", DM, "number"), ("variable", DM, "number"), ("measure", DM, "number"),
+        ("quantity", DM, "number"), ("metrics", DM, "number"), ("what", DM, "number"), ("assay", DM, "number"),
+        ("measurement", DM, "result"), ("variable", DM, "value_mm"), ("what", ("diameter_pxl", "area_pxl"), "size"),
+        ("what", ("Diameter_MM", "AREA_MM2"), "Number"), ("what", DM, "account"), ("what", DM, "titled")],
+    ("refused", "the same, beside a column called value"): [
+        ("measurement", DM, "value"), ("parameter", DM, "value"), ("variable", DM, "value"), ("measure", DM, "value"),
+        ("quantity", DM, "value"), ("metrics", DM, "value"), ("what", DM, "value"), ("assay", DM, "Value")],
+    ("refused", "one measurement of the toolkit among the values is enough"): [
+        ("what", ("diameter_mm", "mean_grey"), "number"), ("type", ("perimeter", "area_mm2"), "reading"),
+        ("class", TC, "value"), ("class", TC, "Value"), ("class", TC, "number"), ("class", TC, "size_mm")],
+    ("refused", "a usual name for the metric column, metrics nobody knows"): [
+        ("parameter", SH, "value"), ("variable", SH, "number"), ("measurement", ("length", "width"), "result"),
+        ("quantity", ("Diameter (mm)", "Area (mm2)"), "number"), ("measure", ("mean", "max"), "size_mm")],
+    ("refused", "the price: a usual name that holds ordinary labels"): [
+        ("parameter", ("low", "high"), "value"), ("parameter", ("low", "high"), "number"),
+        ("variable", ("treated", "untreated"), "size_mm")],
+    ("refused", "a column called metric, whatever the number column is called"): [
+        ("metric", SH, "diameter_mm"), ("metric", DM, "number"), ("Metric", DM, "number"), ("metric", AB, "count")],
+    ("picked", "metric and value: the long layout, one metric is chosen"): [
+        ("metric", DM, "value"), ("Metric", DM, "Value"), ("METRIC", DM, "value")],
+    ("analysed", "a wide file: the number column names what it holds"): [
+        ("class", TC, "diameter_mm"), ("class", TC, "Diameter_MM"), ("class", TC, "Diameter (mm)"), ("class", TC, "diameter"),
+        ("class", TC, "mean_diameter_mm"), ("class", TC, "diam_mm"), ("class", TC, "mean_diam_mm"), ("class", TC, "diam_px"),
+        ("class", TC, "area_mm2"), ("class", TC, "area_pxl"), ("class", TC, "hull area"), ("class", TC, "turbidity"),
+        ("class", TC, "count"), ("class", TC, "plaque_counts"), ("class", TC, "PFU/mL"), ("class", TC, "log10_titre"),
+        ("type", TC, "diameter_mm"), ("variable", TC, "diameter_mm"), ("variable", ("turbidity", "haze"), "diameter_mm"),
+        ("parameter", ("low", "high"), "diameter_mm"), ("parameter", ("low", "high"), "diam_mm"),
+        ("measure", ("x", "y"), "diameter_mm"), ("quantity", AB, "count"), ("variable", ("treated", "untreated"), "titer")],
+    ("analysed", "a label that could be no metric, beside any number column"): [
+        ("class", ("turbid", "clear"), "number"), ("class", ("small", "large"), "value"), ("medium", ("LB", "TB"), "value"),
+        ("method", ("manual", "automatic"), "result")],
+    ("analysed", "one measurement only, or labels that are numbers"): [
+        ("measurement", ("diameter_mm",), "number"), ("what", ("diameter_mm",), "value"), ("variable", ("only",), "value"),
+        ("measurement", ("1", "2"), "value"), ("measurement", ("1", "2"), "number")],
+    ("analysed", "the limit: nothing in the file tells these long files from the wide and labelled ones above"): [
+        ("method", DM, "diameter_mm"), ("measure", DM, "diameter_mm"), ("type", ("area_mm2", "diameter_mm"), "diameter_mm"),
+        ("type", ("diameter", "area"), "value"), ("readout", ("Diameter (mm)", "Area (mm2)"), "number"), ("assay", SH, "value"),
+        ("what", ("mean_diameter_mm", "max_diameter_mm"), "number")],
+}
+ROWS_9 = [(want, *row) for (want, _why), rows in DECISIONS.items() for row in rows]
+
+
+def _decision_file(folder, i):
+    return _wide(folder, *ROWS_9[i][1:], name="%d.csv" % i)
+
+
+def _as_decided(i, n, said):
+    """Row i of the table against (rows used, or None; the refusal)."""
+    want, column, levels, value = ROWS_9[i]
+    if want == "refused":
+        assert n is None and re.match("(\\[error\\] )?[Cc]olumn '%s' holds 2 metrics \\(%s\\) and '%s' has the numbers of all of them;" % (
+            column, re.escape(", ".join(levels)), re.escape(value)), said), (ROWS_9[i], n, said)
+    else:
+        assert n == (24 if want == "picked" else 48), (ROWS_9[i], n, said)
+
+
+def test_9_the_decision_table_has_every_kind_of_row():
+    assert len(ROWS_9) >= 60 and len(set(ROWS_9)) == len(ROWS_9)
+
+
+@pytest.mark.parametrize("i", range(len(ROWS_9)), ids=["%s: %s = %s, %s" % (w, c, "/".join(lv), v) for w, c, lv, v in ROWS_9])
+def test_9_which_column_says_what_the_rows_measure(i, tmp_path):
+    want, _column, levels, value = ROWS_9[i]
+    df = ps.read_table(_decision_file(tmp_path, i), text_columns=("sample", "plate"))
+    # the column named, and found by itself where it is the only one; a long layout needs its metric named
+    for asked in (("diameter_mm",) if want == "picked" else (value,) if levels[0] == "1" else (value, None)):
+        try:
+            n, said = len(ps.normalize(df, "sample", asked, "plate", "metric")[0]), ""
+        except ps.StatsError as e:
+            n, said = None, str(e)
+        _as_decided(i, n, said)
+
+
+@pytest.fixture(scope="module")
+def rscript():
+    exe = shutil.which("Rscript")
+    if not exe:
+        pytest.skip("R not installed")
+    pkgs = 'c("shiny","ggplot2","dplyr","tidyr","readr","DT","ggpubr","svglite","jsonlite")'
+    if subprocess.run([exe, "-e", "q(status = !all(sapply(%s, requireNamespace, quietly = TRUE)))" % pkgs],
+                      capture_output=True).returncode:
+        pytest.skip("the R app's packages are not installed")
+    return exe
+
+
+def _r_reads(rscript, folder, files):
+    """[(rows used or None, the refusal)] of the R app for [(path, number column)]."""
+    (folder / "jobs.json").write_text(json.dumps([list(f) for f in files]), encoding="utf-8")
+    (folder / "t.R").write_text(r"""
+a <- commandArgs(trailingOnly = TRUE)
+suppressMessages(suppressWarnings(source(a[1], chdir = TRUE)))
+for (j in jsonlite::fromJSON(a[2], simplifyVector = FALSE)) {
+  df <- read_plaque_table(j[[1]])$df
+  cat("##", tryCatch(nrow(tidy_plaque_data(df, "sample", "plate", j[[2]], "diameter_mm")), plaque_data_problem = conditionMessage), "\n")
+}
+""", encoding="utf-8")
+    r = subprocess.run([rscript, str(folder / "t.R"), os.path.join(STATS, "app.R"), str(folder / "jobs.json")],
+                       capture_output=True, text=True, timeout=600, cwd=STATS)
+    assert r.returncode == 0, r.stderr[-3000:]
+    got = [ln[3:].strip() for ln in r.stdout.splitlines() if ln.startswith("## ")]
+    assert len(got) == len(files)
+    return [(int(g), "") if g.isdigit() else (None, g) for g in got]
+
+
+def test_9_the_r_app_follows_the_same_table(rscript, tmp_path):
+    for i, got in enumerate(_r_reads(rscript, tmp_path, [(_decision_file(tmp_path, i), ROWS_9[i][3]) for i in range(len(ROWS_9))])):
+        _as_decided(i, *got)
+
+
+def test_9_the_refusal_gives_ways_out_that_work(rscript, tmp_path):
+    """A long file: the columns get the names of the long layout. A label column: the sentence names the change that
+    frees the file (another name for a column that holds diameter_mm would not)."""
+    argv = ["--group", "sample", "--replicate", "plate", "--formats", "png", "--out", tmp_path / "o"]
+    path = _wide(tmp_path, "what", DM, "number")
+    text = _text(path)
+    renamed = _write(tmp_path / "value.csv", text.replace("what,number", "what,value"))
+    both = _write(tmp_path / "both.csv", text.replace("what,number", "metric,value"))
+    named = _write(tmp_path / "named.csv", text.replace("what,number", "what,diameter_mm"))
+    with pytest.raises(ps.StatsError) as e:
+        _cli(path, *argv)
+    assert not (tmp_path / "o").exists()
+    assert "Rename the column 'number' to 'value' and pass --metric what --value <one of them>. (If 'what'" in str(e.value)
+    end = ("(If 'what' is not what the rows measure, name the column 'number' after the one measurement it holds, "
+           "such as diameter_mm, area_mm2 or count.)")
+    assert str(e.value).endswith(end)
+    _cli(renamed, *argv, "--metric", "what", "--value", "area_mm2")
+    assert list(pd.read_csv(tmp_path / "o" / "summary_by_group_area_mm2.csv")["n"]) == [12, 12]
+    _cli(named, *argv)
+    assert list(pd.read_csv(tmp_path / "o" / "summary_by_group_diameter_mm.csv")["n"]) == [24, 24]
+    # a usual name with labels nobody knows: another name for the label column is enough
+    path = _wide(tmp_path, "parameter", ("low", "high"), "number", name="p.csv")
+    with pytest.raises(ps.StatsError) as e:
+        _cli(path, *argv)
+    assert str(e.value).endswith("(If 'parameter' is not what the rows measure, rename it.)")
+    dose = _write(tmp_path / "dose.csv", _text(path).replace("parameter", "dose"))
+    _cli(dose, *argv)
+    assert list(pd.read_csv(tmp_path / "o" / "summary_by_group_number.csv")["n"]) == [24, 24]
+    # the R app
+    got = _r_reads(rscript, tmp_path, [(str(tmp_path / "wide.csv"), "number"), (both, None), (named, "diameter_mm"),
+                                       (path, "number"), (dose, "number")])
+    assert "Rename the column 'number' to 'value' and 'what' to 'metric' in the file, load it again" in got[0][1]
+    assert got[0][1].endswith(end) and got[3][1].endswith("(If 'parameter' is not what the rows measure, rename it.)")
+    assert [g[0] for g in got] == [None, 24, 48, None, 48]
+
+
+@pytest.mark.parametrize("button", ["add_csv_btn", "assign_btn"])
+def test_9_the_tab_refuses_a_long_file_whose_number_column_was_chosen(button, tab, pick, tmp_path):
+    for i, row in enumerate(ROWS_9):
+        if row[0] != "refused" or row[3] != "number":
+            continue
+        tab._samples, tab._plates = [], []; tab._refresh_tree()
+        pick["file"], pick["column"] = _decision_file(tmp_path, i), "number"
+        getattr(tab, button).click()
+        said = tab.err.text()
+        assert tab._plates == [] and "Column '%s' holds 2 metrics (%s)" % (row[1], ", ".join(row[2])) in said, said
+        assert "Keep only the rows of one of them in the file. (If '%s' is not" % row[1] in said and "--" not in said
+
+
 # ------------------------------------------------------------------ 10: two diameters of a long file are not one
 @pytest.mark.parametrize("kind,metrics", [
     ("diameter", ("mean_diameter_mm", "max_diameter_mm")), ("area", ("Area (mm2)", "hull_area_mm2")),
