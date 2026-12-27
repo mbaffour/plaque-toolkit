@@ -281,3 +281,60 @@ print("FINE")
         r = subprocess.run([sys.executable, "-B", "-c", code % (ROOT, i, WIDE, WIDE)], capture_output=True, text=True,
                            env=dict(os.environ, HOME=str(tmp_path)), cwd=str(tmp_path), timeout=300)
         assert "FINE" in r.stdout, r.stdout + r.stderr
+
+
+# ------------------------------------------------------------------ 2: the ZIP's run_config repeats its run
+def _choose(combo, data):
+    combo.setCurrentIndex(combo.findData(data))
+
+
+def _set_up(tab, kind):
+    """A study and the choices of one bundle; the metric's column."""
+    if kind == "grouped":
+        r = np.random.default_rng(3)
+        rows = [("P%d" % g, h, "p%d" % p, "%.3f" % r.normal(1 + g + d, .2), "x.csv") for g in (1, 2)
+                for h, d in (("WT", 0), ("dA", .5), ("dB", .1)) for p in range(3) for _ in range(6)]
+        tab._load_frame(pd.DataFrame(rows, columns=["group", "subgroup", "replicate", "diameter_mm", "source"]))
+    else:
+        tab._load_frame(ST._read_text_table(WIDE), "example")
+    if kind == "every choice":
+        tab._samples.reverse()                 # another order of the samples
+        _choose(tab.metric_sel, "area")
+        _choose(tab.unit_sel, "plaque")
+        _choose(tab.var_sel, "no")
+        _choose(tab.center_sel, "median")
+        tab.title_in.setText("T")
+    if kind == "Dunnett":
+        tab._refresh_mode()
+        _choose(tab.cmp_to_sel, "T7")
+        assert tab.cmp_to_sel.currentData() == "T7"
+    if kind == "grouped":
+        tab._refresh_mode()
+        tab.control_sel.setCurrentText("dA")
+    return "area_mm2" if kind == "every choice" else "diameter_mm"
+
+
+@pytest.mark.parametrize("kind", ["as it opens", "every choice", "Dunnett", "grouped"])
+def test_2_the_config_of_a_bundle_repeats_it_on_the_command_line(kind, tab, tmp_path, monkeypatch, capsys):
+    col = _set_up(tab, kind)
+    tab._analyse()
+    assert tab.err.text() == ""
+    tab._write_everything(str(tmp_path / "study.zip"))
+    bundle = tmp_path / "bundle"
+    zipfile.ZipFile(str(tmp_path / "study.zip")).extractall(str(bundle))
+    cfg = json.loads(_text(bundle / ("run_config_%s.json" % col)))
+    assert "out" not in cfg                                   # it held the name of the ZIP
+    assert cfg["source"] == "Plaque Toolkit — Analyze tab" and "study.zip" not in json.dumps(cfg)
+    results = sorted(f for f in os.listdir(str(bundle)) if f.endswith("_%s.csv" % col))
+    assert results == (["control_comparisons_diameter_mm.csv", "grouped_summary_diameter_mm.csv"] if kind == "grouped" else
+                       ["%s_%s.csv" % (n, col) for n in ("omnibus_test", "pairwise_tests", "summary_by_group",
+                                                         "summary_by_replicate")])
+    for data in ("compiled_wide.csv", "compiled_long.csv", "study.csv"):
+        os.makedirs(str(tmp_path / data))
+        monkeypatch.chdir(tmp_path / data)
+        capsys.readouterr()
+        _cli(bundle / data, "--config", bundle / ("run_config_%s.json" % col))
+        console = capsys.readouterr().out
+        assert "output folder in the config file" not in console and "Not used" not in console
+        for f in results:
+            assert _text(os.path.join("plaque_stats_out", f)) == _text(bundle / f), (data, f)

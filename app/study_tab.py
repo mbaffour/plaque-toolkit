@@ -3297,7 +3297,7 @@ class StudyTab(QWidget):
                         fp = os.path.join(out, f)
                         with open(fp, encoding="utf-8") as fh:
                             cfg = json.load(fh)
-                        cfg["out"] = os.path.basename(path)
+                        cfg.pop("out", None)     # L12 stats-3: no folder a repeat of the run could use
                         cfg["data"] = "Analyze tab study (in-memory, %d plaque rows)" % len(tidy)
                         cfg["source"] = "Plaque Toolkit — Analyze tab"
                         cfg["toolkit_version"] = (cfg.get("versions") or {}).get("toolkit")
