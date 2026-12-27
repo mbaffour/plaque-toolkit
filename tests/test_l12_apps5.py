@@ -239,3 +239,25 @@ def test_the_viralplaque_tables_mark_formula_like_names(tmp_path, monkeypatch):
         "'=S1,1,'=p,1,1.5,1.5,'-x", "WT,1,a,1,1.5,1.5,"]
     assert (tmp_path / "plot_data_viralplaque.csv").read_text().splitlines() == [
         "SAMPLE,REPLICATE,PLATE,DIAMETER_MM", "'=S1,1,'=p,1.5", "WT,1,a,1.5"]
+
+
+# ------------------------------------------------------------ security-7: file names are text
+HTML = "<b>ZZ<img src=q>"
+
+
+def test_the_fiji_file_label_and_the_editor_hint_show_a_file_name_as_text(tab, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QFileDialog
+    from app import fiji_dialog, fiji_export
+    ed = tab.editor
+    path = tmp_path / (HTML + ".json")
+    ed.export_groundtruth(str(path))
+    assert "labels → %s.json" % HTML in ed.hint.text() and ed.hint.textFormat() == Qt.PlainText
+    df = fiji_export.app_match_frame(ed.plaques, ed.orig_bgr, ed.plate, ed.ppm)
+    dlg = fiji_dialog.FijiCompareDialog(df, calibrated=True)
+    qtbot.addWidget(dlg)
+    csv_path = tmp_path / (HTML + ".csv")
+    csv_path.write_text("Area,X,Y\n1.0,2.0,3.0\n")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (str(csv_path), "")))
+    dlg._choose()
+    assert dlg.file_lbl.text() == HTML + ".csv" and dlg.file_lbl.textFormat() == Qt.PlainText

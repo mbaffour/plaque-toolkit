@@ -763,6 +763,7 @@ class PlaqueCanvas(QWidget):
         # CT-R1 F11: every tool reports here, so it sits ABOVE the image (it used to be the
         # last widget, below the fold). Fixed height: a longer message must not resize the view.
         self.hint = QLabel(); self.hint.setObjectName("ModeHelp"); self.hint.setWordWrap(True)
+        self.hint.setTextFormat(Qt.PlainText)           # it names files (L12 security-7)
         self.hint.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         self.hint.setFixedHeight(self.hint.fontMetrics().lineSpacing() * 2 + 4)
         self.hint.setToolTip(_HELP)
