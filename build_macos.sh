@@ -128,7 +128,7 @@ echo "SMOKE OK"
 # L12 packaging-1: --smoke writes only a PNG, so it passed on an app that could not save SVG or PDF.
 # --uitest builds the window and runs the Analyze tab's "Export everything" (every format + legend keys).
 echo "Testing the window and the figure export of the frozen app ..."
-if ! QT_QPA_PLATFORM=offscreen "$BIN" --uitest; then
+if ! QT_QPA_PLATFORM=offscreen PLAQUE_SMOKE_REQUIRE_STATS=1 "$BIN" --uitest; then
   echo "ERROR: frozen --uitest failed: the window, the Fiji export or the Analyze export does not work." >&2
   echo "       If the message above names matplotlib.backends, check build/plaque_app_macos.spec." >&2
   exit 1

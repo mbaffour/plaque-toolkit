@@ -270,6 +270,24 @@ def test_uitest_skips_the_statistics_where_scipy_is_left_out(tmp_path, scipy, re
     assert ("study-check error" in r.stdout) == bool(code)
 
 
+def test_the_macos_build_check_asks_for_the_statistics_in_the_window_test_too(tmp_path):
+    """int6b-repair item 4: that build carries SciPy, so --uitest must not leave the statistics out.
+    build_macos.sh runs with the stand-ins of test_l12_pack5.py; the pretend app fails as the real one does."""
+    if sys.platform == "win32":
+        pytest.skip("needs bash")
+    from test_l12_pack5 import _executable, _run_build_macos
+    app = tmp_path / "app_stub"
+    _executable(app, '#!/bin/sh\necho "RAN $1 require=$PLAQUE_SMOKE_REQUIRE_STATS"\n'
+                     '[ "$1" = --uitest ] && [ "$PLAQUE_SMOKE_REQUIRE_STATS" = 1 ] && exit 1\n'
+                     'echo "PRECISE_SMOKE OK"\nexit 0\n')
+    _executable(tmp_path / "py", '#!/bin/sh\n[ "$1" = -c ] && exit 0\n'
+                'd="dist/Plaque Toolkit.app/Contents/MacOS"\nmkdir -p "$d"\n'
+                'cp "%s" "$d/Plaque Toolkit"\n' % app)
+    r = _run_build_macos(tmp_path, {"PLAQUE_PY": str(tmp_path / "py")})
+    assert "RAN --smoke require=1" in r.stdout and "RAN --uitest require=1" in r.stdout, r.stdout
+    assert r.returncode == 1 and "ERROR: frozen --uitest failed" in r.stdout
+
+
 # ------------------------------------------------------------ item 8: links in Measure and Compare
 @needs_links
 def test_turning_a_plate_does_not_write_through_a_link(tab, monkeypatch):
