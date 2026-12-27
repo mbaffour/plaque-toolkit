@@ -781,7 +781,7 @@ def _metric_error(df, cols, name):
 
 
 # a number column with such a name says itself what it holds: a size, a turbidity, a count or a titer
-_SAYS_WHAT = re.compile(r"diam|turbid|(^|[^a-z])(area|counts?|pfu|tit(er|re)s?)([^a-z]|$)")
+_SAYS_WHAT = re.compile(r"diam|area|turbid|(^|[^a-z])(counts?|pfu|tit(er|re)s?)([^a-z]|$)")
 
 
 def _refuse_pooled(df, vcol, gcol, scol, rcol, mcol, metric):

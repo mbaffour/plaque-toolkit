@@ -625,7 +625,7 @@ check_plaque_table <- function(df, name = "the file") {
 # the rows measure when it is called metric or, when the number column's own name (value, number, result ...)
 # does not say what it holds, when it holds a measurement of this toolkit or has one of the usual other names.
 # A label of a WIDE file (class = turbidity / clear beside diameter_mm) proves nothing.
-SAYS_WHAT <- "diam|turbid|(^|[^a-z])(area|counts?|pfu|tit(er|re)s?)([^a-z]|$)"      # _SAYS_WHAT there
+SAYS_WHAT <- "diam|area|turbid|(^|[^a-z])(counts?|pfu|tit(er|re)s?)([^a-z]|$)"      # _SAYS_WHAT there
 refuse_pooled <- function(df, vcol, group, replicate, mcol = NULL) {
   filled <- nzchar(trimws(as.character(df[[vcol]]))) & !is.na(df[[vcol]])
   unsaid <- !grepl(SAYS_WHAT, tolower(vcol))

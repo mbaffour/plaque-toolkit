@@ -613,7 +613,7 @@ DECISIONS = {
         ("quantity", ("Diameter (mm)", "Area (mm2)"), "number"), ("measure", ("mean", "max"), "size_mm")],
     ("refused", "the price: a usual name that holds ordinary labels"): [
         ("parameter", ("low", "high"), "value"), ("parameter", ("low", "high"), "number"),
-        ("variable", ("treated", "untreated"), "size_mm")],
+        ("variable", ("treated", "untreated"), "size_mm"), ("parameter", ("low", "high"), "radius_mm")],
     ("refused", "a column called metric, whatever the number column is called"): [
         ("metric", SH, "diameter_mm"), ("metric", DM, "number"), ("Metric", DM, "number"), ("metric", AB, "count")],
     ("picked", "metric and value: the long layout, one metric is chosen"): [
@@ -621,7 +621,8 @@ DECISIONS = {
     ("analysed", "a wide file: the number column names what it holds"): [
         ("class", TC, "diameter_mm"), ("class", TC, "Diameter_MM"), ("class", TC, "Diameter (mm)"), ("class", TC, "diameter"),
         ("class", TC, "mean_diameter_mm"), ("class", TC, "diam_mm"), ("class", TC, "mean_diam_mm"), ("class", TC, "diam_px"),
-        ("class", TC, "area_mm2"), ("class", TC, "area_pxl"), ("class", TC, "hull area"), ("class", TC, "turbidity"),
+        ("class", TC, "area_mm2"), ("class", TC, "area_pxl"), ("class", TC, "hull area"), ("class", TC, "PlaqueArea_mm2"),
+        ("variable", ("low", "high"), "areas_mm2"), ("class", TC, "turbidity"),
         ("class", TC, "count"), ("class", TC, "plaque_counts"), ("class", TC, "PFU/mL"), ("class", TC, "log10_titre"),
         ("type", TC, "diameter_mm"), ("variable", TC, "diameter_mm"), ("variable", ("turbidity", "haze"), "diameter_mm"),
         ("parameter", ("low", "high"), "diameter_mm"), ("parameter", ("low", "high"), "diam_mm"),
