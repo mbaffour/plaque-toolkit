@@ -3479,7 +3479,8 @@ def _decimals(cen, *others):
     as always, from 0.1 up; below that as many as give each of the values two significant digits
     (L12 stats-7: 0.002 and 0.004 both read "0.00"). Values a million times smaller than the largest
     (rounding noise) do not count."""
-    vals = [abs(float(v)) for v in (cen,) + others if v == v and math.isfinite(v)]
+    # (12 digits: 0.011 - 0.010 is 0.00099999...92 and would get one decimal too many)
+    vals = [float("%.12g" % abs(v)) for v in (cen,) + others if v == v and math.isfinite(v)]
     if not vals or abs(cen) >= 0.1:
         return 2
     small = [v for v in vals if 0 < v < 0.1 and v > 1e-6 * max(vals)]

@@ -723,7 +723,7 @@ def test_stats7_values_from_a_tenth_up_are_written_as_before():
 @pytest.mark.parametrize("cen,half,want", [
     (0.002, 0.0003, "0.00200 ± 0.00030"), (0.05, 0.02, "0.050 ± 0.020"), (0.0996, 0.05, "0.100 ± 0.050"),
     (-0.0042, 0.0011, "-0.0042 ± 0.0011"), (0.0, 0.004, "0.0000 ± 0.0040"), (0.02, 1e-18, "0.020 ± 0.000"),
-    (0.03, 0.4, "0.030 ± 0.400"), (0.0, 0.0, "0.00")])
+    (0.03, 0.4, "0.030 ± 0.400"), (0.01, 0.001, "0.0100 ± 0.0010"), (0.0, 0.0, "0.00")])
 def test_stats7_small_values_show_two_significant_digits(cen, half, want):
     hi = cen + half if half > 1e-17 else np.nextafter(cen, 1) if half else cen
     assert ps._value_text(cen, cen - half, hi, 3, "sem") == want
@@ -940,3 +940,103 @@ def test_stats16_the_text_files_name_what_is_written_and_where(tmp_path):
         assert os.path.splitext(f)[0].replace("diameter_mm", "<metric>") in readme, f
     start = _text(os.path.join(STATS, "START_HERE.txt"))
     assert "saved in the  results" not in start and "the app's download buttons" in " ".join(start.split())
+
+
+# ------------------------------------------------------------------ the R app says the same, with the same digits
+def _r(rscript, tmp_path, code, *argv):
+    """What the R code (app.R loaded, arguments in `a`) leaves in `out`, read back from JSON."""
+    script = tmp_path / "s.R"
+    script.write_text("a <- commandArgs(trailingOnly = TRUE)\nsuppressMessages(suppressWarnings(source(a[1], chdir = TRUE)))\n"
+                      "num <- function(i) as.numeric(strsplit(a[i], ' ')[[1]])\n" + code
+                      + "\ncat(jsonlite::toJSON(out, auto_unbox = TRUE, digits = NA, null = 'null'), '\\n')\n", encoding="utf-8")
+    r = subprocess.run([rscript, str(script), APP] + [str(x) for x in argv], capture_output=True, text=True, timeout=300, cwd=STATS)
+    assert r.returncode == 0, r.stderr[-3000:]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_r_parity_stats7_and_19_digits(rscript, tmp_path):
+    r = np.random.default_rng(2)
+    cens = [0.002, 0.05, 0.0996, 0.1, 0.0999999, 0.01, 0.00999, -0.0042, 0.02, 0.03, 0.03, 0.0, 0.0, -0.1, 12.345] + list(
+        10 ** r.uniform(-7, 6, 200))
+    halves = [0.0003, 0.02, 0.05, 0.004, 0.01, 0.001, 0.02, 0.0011, 1e-12, 0.4, 0.01, 0.004, 0.2, 0.02, 1.003] + [
+        c * f for c, f in zip(cens[15:], 10 ** r.uniform(-4, 0, 200))]
+    ps_ = [0.0499999, 0.04996, 0.05, 0.034, 0.0095, 0.00999999, 0.5, 0.0009, 0.001, 0.0500001, 0.123456] + [
+        t * (1 + s * 10.0 ** -k) for t in (0.05, 0.01, 0.001) for k in range(1, 13) for s in (-1, 1)] + list(r.uniform(0.001, 0.999, 200))
+    out = _r(rscript, tmp_path, """
+cen <- num(2); half <- num(3); p <- num(4)
+out <- list(pm = mapply(plus_minus, cen, half), short = vapply(cen, short_value, ""), p = fmt_p(p), p3 = fmt_p3(p), stars = p_stars(p),
+            old = sprintf("%.2f \u00b1 %.2f", cen, half), oldp = formatC(p, format = "f", digits = 3), na = plus_minus(0.5, NA))
+""", *[" ".join(repr(float(v)) for v in x) for x in (cens, halves, ps_)])
+    for c, h, pm, short, old in zip(cens, halves, out["pm"], out["short"], out["old"]):
+        nd = ps._decimals(c, h)
+        assert pm == "%.*f ± %.*f" % (nd, c, nd, h) and short == ps._short_value(c), (c, h)
+        assert ps._value_text(c, c - h, c + h, 3, "sem") == pm or abs(h) < 1e-9 * max(1, abs(c)) or h == 1e-12, (c, h)
+        assert abs(c) < 0.1 or pm == old                                       # from 0.1 up as always
+    assert out["na"] == "0.50 ± n/a"
+    for p, text, p3, star, old in zip(ps_, out["p"], out["p3"], out["stars"], out["oldp"]):
+        assert (text, star) == (ps.fmt_p(p), ps.stars(p)), p
+        shown = 0.0 if p3.startswith("<") else float(p3)
+        assert all((shown < t) == (p < t) for t in (0.05, 0.01, 0.001)), (p, p3)
+        if min(abs(p - t) for t in (0.05, 0.01, 0.001)) > 0.0006 and p > 0.001:
+            assert text == old and p3 == "%#.3g" % p                           # away from a threshold as always
+
+
+def test_r_parity_stats15_the_log_axis_sentence(rscript, tmp_path):
+    out = _r(rscript, tmp_path, """
+cases <- expand.grid(center = c("mean", "median"), unit = c("auto", "plaque"), log_y = c(TRUE, FALSE), stringsAsFactors = FALSE)
+out <- lapply(seq_len(nrow(cases)), function(i) c(as.list(cases[i, ]), text = figure_sentence(cases$center[i], "auto", TRUE,
+  n_units = c(3, 3), unit = cases$unit[i], log_y = cases$log_y[i])))
+out <- c(out, list(list(box = figure_sentence("mean", "auto", FALSE, log_y = TRUE), lin = figure_sentence("mean", "auto", FALSE))))
+""")
+    said = lambda t: re.findall(r"The y axis is logarithmic, but .*? values(?: \(.*?\))?\.", t)          # noqa: E731
+    for case in out[:-1]:
+        o = ps._plot_opts(dict(ps.DEFAULTS, center=case["center"], unit=case["unit"], log_y=case["log_y"]))
+        want = said(ps.figure_sentence(o, True, [3, 3]))
+        assert said(case["text"]) == want and len(want) == case["log_y"]
+        assert case["text"].index("Whisker:") < case["text"].index(want[0] if want else "n = plaques") <= case["text"].index("n = plaques")
+    assert "The y axis is logarithmic, but the tests are on the untransformed values. n =" in out[-1]["box"]
+    assert "logarithmic" not in out[-1]["lin"]
+
+
+def test_r_parity_stats9_and_7_warning_and_sentence(rscript, tmp_path):
+    flat = {"three flat": {"A": [2.0] * 3, "B": [2.1] * 3, "C": [2.3] * 3}, "one of two": {"A": [2.0] * 3, "B": [2.1, 2.3, 2.2]},
+            "two flat": {"A": [2.0] * 3, "B": [2.1] * 3}, "one of three": {"A": [2.0] * 3, "B": [2.1, 2.3, 2.2], "C": [2.2, 2.4, 2.1]},
+            "small": {"A": [0.002, 0.0021, 0.0023], "B": [0.00004, 0.00005, 0.00004]},
+            "small three": {"A": [0.002, 0.0021, 0.0023], "B": [0.00004, 0.00005, 0.00004], "C": [0.5, 0.51, 0.6]}}
+    files = []
+    for i, v in enumerate(flat.values()):
+        (tmp_path / str(i)).mkdir()
+        files.append(_flat_csv(tmp_path / str(i), v))
+    out = _r(rscript, tmp_path, """
+out <- lapply(a[-1], function(f) {
+  d <- tidy_plaque_data(read_plaque_table(f)$df, "group", "replicate", "diameter_mm")
+  one <- function(center, unit = "auto") {
+    st <- plaque_run_stats(d, unit = unit)
+    summ <- as.data.frame(d %>% group_by(group) %>% summarise(n = n(), n_plates = n_distinct(replicate), mean = mean(value), sd = sd(value)))
+    list(warn = I(grep("^No spread", st$warnings, value = TRUE)), box = omnibus_text(st), p = st$p,
+         text = stats_sentence("diameter_mm", summ, st, center_table(d, st$rm, center, "auto", unit), center, "auto"))
+  }
+  list(mean = one("mean"), median = one("median"), plaque = one("mean", "plaque"))
+})
+""", *files)
+    note = lambda t: re.findall(r" \(Note: .*?\)$", t)                                                   # noqa: E731
+    numbers = lambda t: re.findall(r"-?\d+\.\d+ ± \d+\.\d+|\d+\.\d+ \(\d+\.\d+–\d+\.\d+\)", t)        # noqa: E731
+    for name, path, got in zip(flat, files, out):
+        df, _ = ps.normalize(ps.read_table(path), "group", "diameter_mm", "replicate", "metric")
+        order = list(flat[name])
+        for how, r in got.items():
+            unit = "plaque" if how == "plaque" else "auto"
+            omni, _p, u, rep = ps.run_stats(df, order, unit, "auto")
+            text = ps.paste_sentence("diameter_mm", ps.group_summary(df, order), omni, u, rep,
+                                     {"center": "median" if how == "median" else "mean"})
+            if name == "two flat":             # R's t-test gives no p-value here, and says why
+                assert r["p"] in (None, "NA") and r["warn"] == [omni["no_spread"][0].replace(
+                    "so its p-value is not meaningful here", "so there is no p-value")]
+                assert note(r["text"]) == [" (Note: no p-value, because no sample has any spread.)"]
+            else:
+                assert r["warn"] == omni["no_spread"], (name, how)
+                assert note(r["text"]) == note(text), (name, how)
+            assert all(w in r["box"] for w in r["warn"])
+            if name.startswith("small") and how != "plaque":
+                assert numbers(r["text"]) == numbers(text) and len(numbers(text)) == len(order), (name, how)
+                assert numbers(text)[0].startswith("0.0021")

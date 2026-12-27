@@ -306,8 +306,14 @@ center_table <- function(d, rm = NULL, center = "mean", error = "auto", unit = "
 # what the bar and whisker ARE, in the Python engine's words (figure_sentence())
 err_words <- c(sd = "SD", sem = "SEM", ci95 = "95 % CI", iqr = "IQR (25th to 75th percentile)")
 figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n = TRUE, n_units = NULL,
-                            unit = "auto") {
+                            unit = "auto", log_y = FALSE) {
   error <- effective_error(center, error)
+  # L12 stats-15, as in plaque_stats.py. (Without plates the box is drawn from the logarithms, as ggplot2
+  # does on a log axis, so only the tests are named.)
+  log_txt <- if (!isTRUE(log_y)) NULL
+    else if (!superplot) "The y axis is logarithmic, but the tests are on the untransformed values."
+    else if (identical(center, "median")) "The y axis is logarithmic, but the medians and tests are on the untransformed values."
+    else "The y axis is logarithmic, but the means and tests are on the untransformed values (arithmetic, not geometric means)."
   bits <- character(0)
   if (superplot) {
     bits <- c("Violins: all plaques.", if (show_points) "Small points: single plaques.", "Large points: plate means.")
@@ -328,12 +334,12 @@ figure_sentence <- function(center, error, superplot, show_points = TRUE, show_n
       bar <- if (identical(ns, 1L)) "the single plate mean" else paste0("mean of the ", ntxt, "plate means")
       wh <- if (error %in% names(err_words)) paste(err_words[[error]], "of the plate means") else NULL
     }
-    bits <- c(bits, paste0("Bar: ", bar, "."), if (!is.null(wh)) paste0("Whisker: ", wh, ".") else "No whisker.")
+    bits <- c(bits, paste0("Bar: ", bar, "."), if (!is.null(wh)) paste0("Whisker: ", wh, ".") else "No whisker.", log_txt)
     if (show_n) bits <- c(bits, "n = plaques, N = plates.")
   } else {
     # no plates: this app draws a thin box (median and quartiles) over the violin, whatever the centre
     bits <- c(paste0("Violins", if (show_points) " and points" else "", ": all plaques."),
-              "Box: median and IQR (25th to 75th percentile) of the plaques; its whiskers reach the furthest plaque within 1.5 x IQR.")
+              "Box: median and IQR (25th to 75th percentile) of the plaques; its whiskers reach the furthest plaque within 1.5 x IQR.", log_txt)
     if (show_n) bits <- c(bits, "n = plaques.")
   }
   paste(bits, collapse = " ")
@@ -707,8 +713,31 @@ tidy_plaque_data <- function(df, group, replicate = NULL, value = NULL, metric =
 # Statistics: a port of run_stats() in plaque_stats.py (the reference). Where the two could
 # differ the Python rule is followed and named here with the finding it answers.
 # ---------------------------------------------------------------------------------------------
-fmt_p <- function(p) {                          # as _fmt_p(): "n/a", "< 0.001" or 3 decimals
-  vapply(p, function(v) if (is.na(v)) "n/a" else if (v < 1e-3) "< 0.001" else formatC(v, format = "f", digits = 3), "")
+P_STARS <- c(0.05, 0.01, 0.001)
+fmt_p <- function(p) {                          # as fmt_p() in Python: "n/a", "< 0.001" or 3 decimals
+  vapply(p, function(v) {
+    if (is.na(v)) return("n/a")
+    if (v < 1e-3) return("< 0.001")
+    for (nd in 3:20) {      # L12 stats-19: more decimals where rounding would cross a star's threshold
+      text <- formatC(v, format = "f", digits = nd)
+      if (identical(v < P_STARS, as.numeric(text) < P_STARS)) break
+    }
+    text
+  }, "")
+}
+# L12 stats-7, as _decimals() / _short_value() in plaque_stats.py: two decimals from 0.1 up, as always;
+# below that as many as give each of the values two significant digits
+decimals_for <- function(cen, ...) {
+  v <- signif(abs(c(cen, ...)), 12); v <- v[is.finite(v)]
+  if (!length(v) || is.na(cen) || abs(cen) >= 0.1) return(2L)
+  small <- v[v > 0 & v < 0.1 & v > 1e-6 * max(v)]
+  as.integer(min(15, max(2, 1 - floor(log10(small)))))
+}
+num_text <- function(x, nd) if (is.na(x)) "n/a" else sprintf("%.*f", nd, x)     # one value has no SD / SEM
+short_value <- function(x) num_text(x, decimals_for(x))
+plus_minus <- function(cen, half) {             # "2.59 ± 0.06", "0.0021 ± 0.0003"
+  nd <- decimals_for(cen, half)
+  paste(num_text(cen, nd), "\u00b1", num_text(half, nd))
 }
 # "1 plate" / "3 plates" (click-through round 4, N3: the sentence printed "1 plates")
 n_word <- function(n, word) sprintf("%d %s%s", as.integer(n), word, if (isTRUE(n == 1)) "" else "s")
@@ -717,8 +746,15 @@ p_eq <- function(p) {                           # "p < 0.001" / "p = 0.004" / "p
   f <- fmt_p(p); if (startsWith(f, "<")) paste("p", f) else paste("p =", f)
 }
 fmt_p3 <- function(p) {                         # CT-R1 F19: tables, 3 significant digits
-  vapply(p, function(v) if (is.na(v)) "n/a" else if (v < 1e-3) "< 0.001"
-         else formatC(signif(v, 3), digits = 3, format = "g", flag = "#"), "")
+  vapply(p, function(v) {
+    if (is.na(v)) return("n/a")
+    if (v < 1e-3) return("< 0.001")
+    for (nd in 3:17) {                          # L12 stats-19: never "0.0500" beside a star
+      text <- formatC(signif(v, nd), digits = nd, format = "g", flag = "#")
+      if (identical(v < P_STARS, as.numeric(text) < P_STARS)) break
+    }
+    text
+  }, "")
 }
 p_stars <- function(p) {                        # CT-R1 F11: three stars at most, as stars()
   vapply(p, function(v) if (is.na(v)) "n/a" else if (v < 1e-3) "***" else if (v < 1e-2) "**"
@@ -895,6 +931,31 @@ spread_check <- function(groups, unit_word = "plates") {
 # unit: auto | replicate | plaque; parametric: auto | parametric | nonparametric;
 # equal_var: auto (Welch ANOVA + Games-Howell when Levene p < 0.05) | yes (classic ANOVA +
 # Tukey always) | no (Welch + Games-Howell always). Returns the unit that was ACTUALLY tested.
+# L12 stats-9, as _flat() / _no_spread() in plaque_stats.py: a p-value that assumes a spread rests on
+# samples without any (heavily rounded or copied values). No number changes. groups: the tested samples.
+is_flat <- function(v) length(v) >= 2 && diff(range(v)) <= 1e-12 * max(abs(v))
+no_spread <- function(groups, p, parametric, uw) {
+  flat <- names(groups)[vapply(groups, is_flat, TRUE)]
+  res <- function(text = NULL, clause = "") list(text = text, clause = clause)
+  if (!isTRUE(parametric) || !length(flat) || length(groups) < 2) return(res())
+  same <- sprintf("every %s has the same value", if (uw == "plate") "plate mean" else "plaque")
+  check <- "Check whether the values were rounded or copied."
+  and <- if (length(flat) > 1) paste(paste(flat[-length(flat)], collapse = ", "), "and", flat[length(flat)]) else flat
+  if (length(flat) == length(groups)) {
+    if (!is.na(p)) return(res(sprintf(paste("No spread: in %s %s. The test judges a difference by that spread, so its p-value is",
+                                            "not meaningful here. %s"), and, same, check),
+                              "this p-value is not meaningful, because no sample has any spread"))
+    # (R's t-test refuses such data, where the Python engine reports a p-value of 0)
+    if (length(unique(signif(vapply(groups, mean, 0), 12))) > 1)
+      return(res(sprintf("No spread: in %s %s. The test judges a difference by that spread, so there is no p-value. %s",
+                         and, same, check), "no p-value, because no sample has any spread"))
+  } else if (length(groups) == 2 && !is.na(p)) {
+    return(res(sprintf(paste("No spread: in %s %s, so the p-value rests on the spread of %s alone; treat it with",
+                             "caution. %s"), flat, same, setdiff(names(groups), flat), check),
+               sprintf("%s has no spread, so treat this p-value with caution", flat)))
+  }
+  res()
+}
 plaque_run_stats <- function(d, unit = "auto", parametric = "auto", equal_var = "auto") {
   lev <- levels(d$group); k <- length(lev)
   rm <- if (all(is.na(d$replicate))) NULL else
@@ -1093,7 +1154,9 @@ plaque_run_stats <- function(d, unit = "auto", parametric = "auto", equal_var = 
     sd = unname(vapply(groups, function(v) if (length(v) > 1) stats::sd(v) else NA_real_, 0)),
     stringsAsFactors = FALSE)
   out$unit_stats$sem <- out$unit_stats$sd / sqrt(out$unit_stats$n)
-  out$warnings <- warns
+  flat <- no_spread(groups[ns >= 2], out$p, use_param, if (unit == "replicate") "plate" else "plaque")
+  out$no_spread_clause <- flat$clause
+  out$warnings <- c(warns, flat$text)
   out$notes <- notes
   out
 }
@@ -1120,7 +1183,7 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
   if (identical(center, "median") && !is.null(ct)) return(median_sentence(metric, summ, st, ct, error))
   nm <- sentence_name(metric); metric <- nm$name; u <- nm$unit
   k <- nrow(summ)
-  f2 <- function(x) if (is.na(x)) "n/a" else sprintf("%.2f", x)     # one value has no SD / SEM
+  caution <- if (nzchar(st$no_spread_clause %||% "")) sprintf(" (Note: %s.)", st$no_spread_clause) else ""   # L12 stats-9
   if (k < 2)
     return(sprintf("%s: only one sample (%s) has data, so nothing was compared.", metric,
                    paste(summ$group, collapse = ", ")))
@@ -1133,30 +1196,30 @@ stats_sentence <- function(metric, summ, st, ct = NULL, center = "mean", error =
                                        if (st$unit == "replicate") "plate" else "plaque"))
     }
     if (st$unit == "replicate")
-      return(sprintf("%s in %s was %s ± %s%s (mean ± SEM of %s; %s) vs %s %s ± %s%s (%s; %s); %s on plate means, %s%s.",
-                     metric, summ$group[1], f2(us$mean[1]), f2(us$sem[1]), u,
+      return(sprintf("%s in %s was %s%s (mean ± SEM of %s; %s) vs %s %s%s (%s; %s); %s on plate means, %s%s.%s",
+                     metric, summ$group[1], plus_minus(us$mean[1], us$sem[1]), u,
                      if (us$n[1] == 1) "1 plate mean" else sprintf("%d plate means", us$n[1]),
                      n_word(summ$n[1], "plaque"),
-                     summ$group[2], f2(us$mean[2]), f2(us$sem[2]), u, n_word(us$n[2], "plate"),
-                     n_word(summ$n[2], "plaque"), st$test, p_eq(st$p), d_txt))
+                     summ$group[2], plus_minus(us$mean[2], us$sem[2]), u, n_word(us$n[2], "plate"),
+                     n_word(summ$n[2], "plaque"), st$test, p_eq(st$p), d_txt, caution))
     nfmt <- function(i) paste0(sprintf("n=%d", summ$n[i]),
                                if (st$have_rep) paste0(", ", n_word(summ$n_plates[i], "plate")) else " plaques")
-    return(sprintf("%s in %s was %s ± %s%s (%s) vs %s %s ± %s%s (%s); %s, %s%s.",
-                   metric, summ$group[1], f2(summ$mean[1]), f2(summ$sd[1]), u, nfmt(1),
-                   summ$group[2], f2(summ$mean[2]), f2(summ$sd[2]), u, nfmt(2), st$test, p_eq(st$p), d_txt))
+    return(sprintf("%s in %s was %s%s (%s) vs %s %s%s (%s); %s, %s%s.%s",
+                   metric, summ$group[1], plus_minus(summ$mean[1], summ$sd[1]), u, nfmt(1),
+                   summ$group[2], plus_minus(summ$mean[2], summ$sd[2]), u, nfmt(2), st$test, p_eq(st$p), d_txt, caution))
   }
   # three or more samples: each sample's numbers for the unit that was tested, then the test
   us <- st$unit_stats
   post <- if (is.na(st$posthoc)) "" else paste0("; pairwise comparisons: ", st$posthoc)
   if (st$unit == "replicate") {
-    items <- sprintf("%s %s ± %s%s (%s; %s)", summ$group, vapply(us$mean, f2, ""), vapply(us$sem, f2, ""), u,
+    items <- sprintf("%s %s%s (%s; %s)", summ$group, mapply(plus_minus, us$mean, us$sem), u,
                      vapply(us$n, n_word, "", "plate"), vapply(summ$n, n_word, "", "plaque"))
-    return(sprintf("%s (mean ± SEM of plate means; n = plates, plaques in brackets): %s. %s on plate means across %d groups, %s%s.",
-                   metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post))
+    return(sprintf("%s (mean ± SEM of plate means; n = plates, plaques in brackets): %s. %s on plate means across %d groups, %s%s.%s",
+                   metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post, caution))
   }
-  items <- sprintf("%s %s ± %s%s (n=%d plaques)", summ$group, vapply(summ$mean, f2, ""), vapply(summ$sd, f2, ""), u, summ$n)
-  sprintf("%s (mean ± SD per plaque): %s. %s across %d groups, %s%s. NOTE: the unit tested was the plaque (pseudoreplication; plaques from one plate are not independent), so add plate replicates.",
-          metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post)
+  items <- sprintf("%s %s%s (n=%d plaques)", summ$group, mapply(plus_minus, summ$mean, summ$sd), u, summ$n)
+  sprintf("%s (mean ± SD per plaque): %s. %s across %d groups, %s%s. NOTE: the unit tested was the plaque (pseudoreplication; plaques from one plate are not independent), so add plate replicates.%s",
+          metric, paste(items, collapse = "; "), st$test, k, p_eq(st$p), post, caution)
 }
 
 # CT-R3 F5: the paste-ready sentence for --center median, worded as paste_sentence() in plaque_stats.py
@@ -1172,11 +1235,14 @@ median_sentence <- function(metric, summ, st, ct, error = "auto") {
   repl <- identical(st$unit, "replicate")
   on <- if (repl) "plate means" else "single plaques (pseudoreplicated: plaques of one plate are not independent)"
   nun <- st$n_per_group
+  caution <- if (nzchar(st$no_spread_clause %||% "")) sprintf(" (Note: %s.)", st$no_spread_clause) else ""   # L12 stats-9
   val <- function(g) {
     r <- ct[as.character(ct$group) == g, ]
     if (!nrow(r) || is.na(r$cen)) return("n/a")
-    paste0(if (error == "iqr" && is.finite(r$lo) && is.finite(r$hi) && r$hi > r$lo)
-      sprintf("%.2f (%.2f\u2013%.2f)", r$cen, r$lo, r$hi) else sprintf("%.2f", r$cen), u)
+    paste0(if (error == "iqr" && is.finite(r$lo) && is.finite(r$hi) && r$hi > r$lo) {
+      nd <- decimals_for(r$cen, r$lo, r$hi)
+      sprintf("%.*f (%.*f\u2013%.*f)", nd, r$cen, nd, r$lo, nd, r$hi)
+    } else short_value(r$cen), u)
   }
   nn <- function(i) {
     g <- as.character(summ$group[i])
@@ -1194,8 +1260,8 @@ median_sentence <- function(metric, summ, st, ct, error = "auto") {
     }
     res <- if (is.na(st$p)) sprintf("%s on %s could not be computed (p = n/a)", st$test, on)
            else sprintf("%s on %s, %s", st$test, on, p_eq(st$p))
-    return(sprintf("%s in %s was %s (%s; %s) vs %s in %s (%s); %s%s.", metric, g_[1], val(g_[1]), what, nn(1),
-                   val(g_[2]), g_[2], nn(2), res, d_txt))
+    return(sprintf("%s in %s was %s (%s; %s) vs %s in %s (%s); %s%s.%s", metric, g_[1], val(g_[1]), what, nn(1),
+                   val(g_[2]), g_[2], nn(2), res, d_txt, caution))
   }
   vals <- paste0(g_, " ", vapply(g_, val, ""), collapse = "; ")
   nl <- as.integer(nun[g_]); uw <- if (repl) "plate" else "plaque"
@@ -1218,7 +1284,7 @@ median_sentence <- function(metric, summ, st, ct, error = "auto") {
       else sprintf("%s%d of %d pairs have adjusted p < 0.05 (every pair is in the pairwise table).", head, nrow(sig), nrow(pw))
     out <- paste(out, pt)
   }
-  out
+  paste0(out, caution)
 }
 
 # CT-R1 F7: which comparisons get a bracket. auto = the significant ones; with more than 5
@@ -2249,7 +2315,7 @@ server <- function(input, output, session) {
   figure_sentence_text <- reactive({
     ct <- cen_tab()
     figure_sentence(centre_input(), error_used(), isTRUE(superplot()), !identical(input$show_points, FALSE),
-                    !identical(input$show_n, FALSE), if (is.null(ct)) NULL else ct$n_units, unit_input())
+                    !identical(input$show_n, FALSE), if (is.null(ct)) NULL else ct$n_units, unit_input(), isTRUE(input$log_y))
   })
 
   # CT-R3 F7: the n label of every sample (wording and size picked from the room one sample gets)
@@ -2388,7 +2454,7 @@ server <- function(input, output, session) {
       # box at 75 % opacity); with more than 8 samples they would run into the next violin
       if (nlevels(d_all$group) <= 8) {
         lab <- ct[!is.na(ct$cen) & (!logy | ct$cen > 0), , drop = FALSE]
-        lab$x <- as.numeric(lab$group) + 0.21; lab$lab <- sprintf("%.2f", lab$cen)
+        lab$x <- as.numeric(lab$group) + 0.21; lab$lab <- vapply(lab$cen, short_value, "")
         lab_extra <- if (utils::packageVersion("ggplot2") >= "4.0.0") list(linewidth = 0) else list(label.size = 0)
         if (nrow(lab))
           g <- g + do.call(geom_label, c(list(data = lab, mapping = aes(x = x, y = cen, label = lab),
