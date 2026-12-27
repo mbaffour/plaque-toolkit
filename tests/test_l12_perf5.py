@@ -182,26 +182,28 @@ def _headers(tmp_path, **sizes):
 
 def test_perf2_large_photos_get_fewer_workers(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "cpu_count", lambda: 11)
-    small = _headers(tmp_path, **{"s%d" % i: (1600, 1195) for i in range(6)})     # 0.77 GB each
-    mid = _headers(tmp_path, **{"m%d" % i: (3333, 2500) for i in range(4)})       # 2.7 GB each
-    large = _headers(tmp_path, **{"l%d" % i: (5656, 4242) for i in range(4)})     # 7.4 GB each
+    small = _headers(tmp_path, **{"s%d" % i: (1600, 1195) for i in range(6)})     # 0.25 GB each
+    mid = _headers(tmp_path, **{"m%d" % i: (3333, 2500) for i in range(4)})       # 0.41 GB each
+    large = _headers(tmp_path, **{"l%d" % i: (5656, 4242) for i in range(4)})     # 0.80 GB each
+    huge = _headers(tmp_path, **{"h%d" % i: (10000, 6000) for i in range(4)})     # 1.7 GB each
 
     def n(images, gb, workers=None, mode="current"):
         monkeypatch.setattr(batch_measure, "machine_memory_mb",
                             lambda: None if gb is None else gb * 1024.0)
         return batch_measure.pool_workers(workers, len(images), mode, images)
-    assert [n(small, gb) for gb in (4, 8, 16)] == [2, 4, 4]
-    assert [n(mid, gb) for gb in (8, 16, 18, 32)] == [1, 3, 3, 4]
-    assert [n(large, gb) for gb in (8, 18, 32, 64)] == [1, 1, 2, 4]
+    assert [n(small, gb) for gb in (0.5, 1, 2)] == [1, 2, 4]
+    assert [n(mid, gb) for gb in (1, 2, 3, 4)] == [1, 2, 3, 4]
+    assert [n(large, gb) for gb in (3, 4, 5, 8)] == [1, 2, 3, 4]
+    assert [n(huge, gb) for gb in (4, 8, 12, 16)] == [1, 2, 3, 4]
     # the largest photos may run at the same time, wherever they are in the folder
-    assert n(small + large[:1], 18) == 3 and n(small[:3] + large[:2] + small[3:], 18) == 1
+    assert n(small + large[:1], 3) == 3 and n(small[:3] + large[:2] + small[3:], 3) == 1
     # in doubt: one at a time
     assert n(small, None) == 1
     bad = tmp_path / "bad.png"
     bad.write_bytes(b"x")
     assert n(small + [str(bad)], 64) == 1
     # asked-for workers, Precise and small folders are as before
-    assert [n(large, 8, workers=3), n(small, 64, mode="precise"), n(small[:2], 64)] == [3, 1, 1]
+    assert [n(large, 3, workers=3), n(small, 64, mode="precise"), n(small[:2], 64)] == [3, 1, 1]
 
 
 def test_perf2_the_computers_memory_is_known_here():
@@ -219,13 +221,13 @@ def test_perf2_batch_asks_with_the_photos_and_writes_the_same_tables(tmp_path, m
     monkeypatch.setattr(batch_measure, "_new_pool", lambda n: pools.append(n) or real(n))
     monkeypatch.setattr(os, "cpu_count", lambda: 4)
     out = {}
-    for gb in (2, 4, 64):                   # room for one, for two (0.77 GB each), for all
+    for gb in (0, 1, 64):                   # nothing to spare (one), for two (0.25 GB each), for all
         monkeypatch.setattr(batch_measure, "machine_memory_mb", lambda gb=gb: gb * 1024.0)
         r = batch_measure.batch_measure(str(folder), out_dir=str(tmp_path / ("o%d" % gb)))
         assert r["errors"] == [] and len(r["summary_df"]) == 4
         out[gb] = _files(tmp_path / ("o%d" % gb))
     assert pools == [2, 3]
-    assert out[2] == out[4] == out[64] and "all_plaques.csv" in out[2]
+    assert out[0] == out[1] == out[64] and "all_plaques.csv" in out[0]
 
 
 # ------------------------------------------------------------------ perf-3 + perf-9 first use of SciPy

@@ -602,8 +602,13 @@ def run_compare(directory, plate_mm=None, small=False, blank=None, flat=None, da
     never a glob of the folder, which also matched an earlier run's files (CT-R1 F4).
 
     ``scale`` = the tab's Plaque size ("auto" / "standard" / "small", CT-R2 N1): the plaques
-    are detected exactly as the Measure and Batch tabs detect them with engine Current."""
+    are detected exactly as the Measure and Batch tabs detect them with engine Current.
+
+    L12 security-1: raises batch_measure.OutputFolderError, before anything is measured, when
+    out_dir/run_metadata.json is a link (it is written twice, here and by plaque_turbidity)."""
     import plaque_turbidity as ptb
+    from app import batch_measure
+    batch_measure._refuse_link(os.path.join(out_dir, "run_metadata.json"), out_dir)
     overlays = []
     with _LOCK:
         pst.use_published = bool(published)
@@ -653,15 +658,19 @@ def compare_plate_warnings(df):
 
 
 def _add_to_metadata(out_dir, extra):
-    """Merge `extra` into out_dir/run_metadata.json (best effort)."""
+    """Merge `extra` into out_dir/run_metadata.json (best effort; never through a link)."""
     import json
+    from app import batch_measure
     path = os.path.join(out_dir, "run_metadata.json")
     try:
+        batch_measure._refuse_link(path, out_dir)
         with open(path, encoding="utf-8") as fh:
             meta = json.load(fh)
         meta.update(extra)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(meta, fh, indent=2)
+    except batch_measure.OutputFolderError as exc:
+        print("  (run_metadata.json was not completed: %s)" % exc)
     except (OSError, ValueError):
         pass
 
@@ -680,21 +689,41 @@ def render_compare_figures(df, out_dir, key_on_figure=True, overlays=None):
 def save_compare_keys(figures, dest_dir):
     """Write the stand-alone legend key (+ legend text) of every figure record in `figures`
     into `dest_dir`, in the figure's own formats. Each key is the one its figure was drawn
-    with (the record carries it), so this can never be a stale copy. Returns the paths."""
+    with (the record carries it), so this can never be a stale copy. Returns the paths. Raises
+    batch_measure.OutputFolderError, with nothing written, when one of the files is a link."""
     import plaque_turbidity as ptb
+    from app import batch_measure
     legend_key = ptb._legend_key_module()        # the helper the figures themselves used
     if legend_key is None:
         raise RuntimeError("the legend-key helper (plaque_stats/legend_key.py) is not installed")
     os.makedirs(dest_dir, exist_ok=True)
-    out = []
+    jobs, out = [], []
     for f in figures or []:
         key = f.get("key")
         if not key or not key.get("entries"):
             continue
         base = os.path.join(dest_dir, os.path.splitext(os.path.basename(f["png"]))[0])
         formats = [os.path.splitext(p)[1].lstrip(".") for p in f.get("files", [])] or ["png"]
+        for end in ["_legend_key.%s" % fmt for fmt in formats] + ["_legend_text.txt"]:
+            batch_measure._refuse_link(base + end, dest_dir)
+        jobs.append((key, base, formats))
+    for key, base, formats in jobs:
         out.extend(legend_key.write_key_files(key, base, formats, dpi=300))
     return out
+
+
+NO_STATISTICS = "not in this build (SciPy is not bundled)"
+
+
+def check_statistics():
+    """Whether the self-tests (smoke, ui.uitest) test the statistics. The Lite / onedir Windows
+    builds leave SciPy out on purpose (build/plaque_app.spec, plaque_app_onedir.spec), so there
+    those checks are reported as absent, not failed. A build that is MEANT to carry statistics sets
+    PLAQUE_SMOKE_REQUIRE_STATS=1 (build_macos.sh does), and then a missing SciPy fails the gate
+    like any other error."""
+    import importlib.util
+    need_stats = os.environ.get("PLAQUE_SMOKE_REQUIRE_STATS", "") not in ("", "0", "false", "False")
+    return need_stats or importlib.util.find_spec("scipy") is not None
 
 
 def smoke(extra=None):
@@ -719,16 +748,10 @@ def smoke(extra=None):
         except Exception as e:
             print(f"  {os.path.basename(p)}: ERROR {e}")
             ok = False
-    # The Lite / onedir Windows builds leave SciPy out on purpose (build/plaque_app.spec,
-    # plaque_app_onedir.spec), so there the statistics checks are reported as absent, not failed.
-    # A build that is MEANT to carry statistics sets PLAQUE_SMOKE_REQUIRE_STATS=1 (build_macos.sh
-    # does), and then a missing SciPy fails the gate like any other error.
-    import importlib.util
-    have_scipy = importlib.util.find_spec("scipy") is not None
-    need_stats = os.environ.get("PLAQUE_SMOKE_REQUIRE_STATS", "") not in ("", "0", "false", "False")
+    with_stats = check_statistics()
     for name, check in (("stats", _smoke_stats), ("agreement", _smoke_agreement)):
-        if not have_scipy and not need_stats:
-            print(f"  {name}: not in this build (SciPy is not bundled)")
+        if not with_stats:
+            print(f"  {name}: {NO_STATISTICS}")
             continue
         try:
             print(f"  {name}: {check()}")

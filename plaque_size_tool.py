@@ -5,6 +5,7 @@ import numpy as np
 import datetime
 import math
 import os
+import struct
 import sys
 import tempfile
 import pandas as pd
@@ -266,16 +267,30 @@ LARGE_IMAGE_MP, TOO_LARGE_IMAGE_MP = 100, 1000
 
 
 def header_size(image_path):
-    """(width, height) from the file's header, nothing decoded; None when it cannot be read."""
-    limit = Image.MAX_IMAGE_PIXELS
+    """(width, height) from the file's header, nothing decoded; None when it cannot be read.
+
+    Asks Pillow's format readers directly, in the order Image.open does (the common formats, then
+    the others). Image.open would refuse a very large size, and its limit is one setting for the
+    whole program: lifting it here, even for a moment, lifted it for a picture another thread of
+    the desktop app was opening (L12 security-10)."""
     try:
-        Image.MAX_IMAGE_PIXELS = None            # only the header is read here
-        with Image.open(image_path) as im:
-            return im.size
+        with open(image_path, "rb") as fp:
+            prefix, tried = fp.read(16), set()
+            for load_readers in (Image.preinit, Image.init):
+                load_readers()
+                for name in [n for n in Image.ID if n not in tried]:
+                    tried.add(name)
+                    reader, accept = Image.OPEN[name]
+                    try:
+                        fits = not accept or accept(prefix)
+                        if fits and not isinstance(fits, str):      # str: why it cannot be read
+                            fp.seek(0)
+                            return reader(fp, os.fspath(image_path)).size
+                    except (SyntaxError, IndexError, TypeError, struct.error):
+                        pass                                        # not this format after all
     except Exception:
-        return None
-    finally:
-        Image.MAX_IMAGE_PIXELS = limit
+        pass
+    return None
 
 
 def check_image_size(image_path):

@@ -1285,7 +1285,11 @@ class MeasureTab(QWidget):
             if out_dir is None:
                 return
             tmp = os.path.join(out_dir, stem + "_oriented.png")
+            batch_measure._refuse_link(tmp, out_dir)         # L12 security-1
             engine_api.write_image(tmp, cur)
+        except batch_measure.OutputFolderError as e:
+            self._not_written(e, "Orientation failed", lambda: self._orient(op))
+            return
         except Exception as e:
             messages.show_error(self, "Orientation failed", *messages.job_error(
                 messages.exception_text(e), "Turning the plate"))
@@ -2846,6 +2850,9 @@ class CompareTab(QWidget):
             return
         try:
             paths = engine_api.save_compare_keys(self._figures, dest)
+        except batch_measure.OutputFolderError as e:         # a link; the sentence says it all
+            messages.show_error(self, "Legend key", str(e), messages.exception_text(e))
+            return
         except Exception as e:                       # noqa: BLE001 -- report, never crash
             messages.show_error(self, "Legend key",
                                 *messages.folder_save_error(e, "the legend keys", dest))
@@ -4508,6 +4515,17 @@ def uitest():
         print("UITEST fiji-check error:", e)
     ok = ok and fiji_ok
 
+    # the statistics are left out of the Light build on purpose: absent there, not failed, by the
+    # same rule as the engine's own self-test (engine_api.smoke)
+    study = _uitest_study(win) if engine_api.check_statistics() else engine_api.NO_STATISTICS
+    ok = ok and study is not False
+
+    print("UITEST", "OK" if ok else "FAIL", "| rows", measure.model.rowCount(),
+          "| precise_available", avail[0], "| fiji", fiji_ok, "| study", study)
+    return 0 if ok else 1
+
+
+def _uitest_study(win):
     # exercise the Analyze tab end-to-end: sample containers → both modes → customize/redraw →
     # summary + comparison tables populate → export-everything ZIP → invalidation + auto-rep regressions
     study_ok = False
@@ -4565,8 +4583,4 @@ def uitest():
         study_ok = bool(single_ok and redraw_ok and zip_ok and grouped_ok and inval_ok and rep_ok)
     except Exception as e:      # pragma: no cover
         import traceback; print("UITEST study-check error:", e); traceback.print_exc()
-    ok = ok and study_ok
-
-    print("UITEST", "OK" if ok else "FAIL", "| rows", measure.model.rowCount(),
-          "| precise_available", avail[0], "| fiji", fiji_ok, "| study", study_ok)
-    return 0 if ok else 1
+    return study_ok
