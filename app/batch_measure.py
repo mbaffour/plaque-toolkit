@@ -679,12 +679,13 @@ MIN_POOL_IMAGES = 3      # below this a folder is measured in this process (aske
 
 
 # L12 perf-2: what one plate may need while it is measured, from the size of its photo alone:
-# WORKER_MB + MB_PER_MEGAPIXEL x megapixels. The detector keeps about one byte per pixel per
-# plaque (plaque_gui: a full-photo mask each) and the header does not say how many plaques there
-# are, so 300 are assumed. Measured with 300: 8.3 megapixels 2.5 GB (estimate 2.7), 24 megapixels
-# 6.2 GB (estimate 7.4).
+# WORKER_MB + MB_PER_MEGAPIXEL x megapixels. The number of plaques no longer matters (plaque_gui
+# keeps no mask per plaque, L12 int6b). Measured per process, 4 at once, 300 plaques a photo:
+# 8.3 megapixels 0.22 GB, 24 megapixels 0.39 GB; and 0.30 and 0.70 GB when the photo is bright,
+# because it is then dimmed in floating point (24 bytes per pixel for a moment). The estimate
+# covers the bright case: 0.41 and 0.80 GB.
 WORKER_MB = 200
-MB_PER_MEGAPIXEL = 300
+MB_PER_MEGAPIXEL = 25
 
 
 def machine_memory_mb():
