@@ -15,8 +15,11 @@ Folder layout produced:
   <root>/SUMMARY.csv
 
 Usage:  python measure_samples.py [--root "Plaques to measure"] [--plate 100] [--key-on-figure]
+
+Exit code 1 when a photo was left unmeasured because one of its result files is a symbolic link
+(SUMMARY.csv and the console name the link); the other photos are measured all the same.
 """
-import argparse, os, csv
+import argparse, os, csv, sys
 import cv2
 import plaque_gui as pgui
 import plaque_size_tool as pst
@@ -113,7 +116,7 @@ def main():
     pst.watershed_enabled = False
 
     root = a.root if os.path.isabs(a.root) else os.path.join(os.path.dirname(os.path.abspath(__file__)), a.root)
-    rows = []
+    rows, linked = [], 0
     for sample in sorted(os.listdir(root)):
         sdir = os.path.join(root, sample)
         if not os.path.isdir(sdir):
@@ -126,6 +129,12 @@ def main():
             try:
                 r = measure_one(ppath, outdir, base, a.plate, a.small, a.key_on_figure)
                 r = {"sample": sample, **r}
+            except pgui.LinkedOutputError as e:
+                # L12 int6b: the whole sentence (it names the link and what to do), and exit code 1
+                linked += 1
+                rows.append({"sample": sample, "photo": photo, "error": str(e)})
+                print("NOT MEASURED  %s %s: %s" % (sample, photo, e))
+                continue
             except Exception as e:
                 # keep the count columns numeric/empty; the message goes in its own column
                 r = {"sample": sample, "photo": photo, "error": "%s: %s" % (type(e).__name__, str(e)[:120])}
@@ -142,7 +151,10 @@ def main():
         for r in rows:
             w.writerow({k: _safe_cell(v) for k, v in r.items()})     # L12 SEC-S2
     print("SUMMARY_WRITTEN ->", os.path.join(root, "SUMMARY.csv"), "| photos:", len(rows))
+    if linked:
+        print("%d of %d photos NOT MEASURED because of a link (see above)" % (linked, len(rows)))
+    return 1 if linked else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

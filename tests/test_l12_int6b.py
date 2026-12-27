@@ -10,6 +10,7 @@ pytest.importorskip("cv2")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import plaque_size_tool as pst  # noqa: E402
+from test_l12_apps5 import _intact, _plant, needs_links  # noqa: E402,F401
 
 SAMPLE = os.path.join(ROOT, "app", "resources", "sample.tif")
 
@@ -109,3 +110,37 @@ def test_the_header_size_is_the_one_pillow_reports(tmp_path):
     (tmp_path / "cut.png").write_bytes((tmp_path / "PNG.png").read_bytes()[:20])
     for p in ("empty.png", "junk.png", "cut.png", "absent.png", ""):
         assert pst.header_size(str(tmp_path / p)) is None, p
+
+
+# ------------------------------------------------------------ item 6: measure_samples.py and links
+@needs_links
+def test_measure_samples_names_the_link_and_ends_with_code_1(tmp_path):
+    import csv
+    import shutil
+    root = tmp_path / ("a folder with a long name " * 5) / "root"       # the old text was cut at 120
+    for name in ("p1", "p2"):
+        (root / "S1").mkdir(parents=True, exist_ok=True)
+        shutil.copy(SAMPLE, str(root / "S1" / (name + ".tif")))
+    (root / "S1" / "p3.tif").write_bytes(b"not a picture")
+    link = "data-green-p1.csv"
+    victim = _plant(root / "S1" / "p1", link)
+
+    def run():
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "measure_samples.py"), "--root", str(root),
+                            "--plate", "90"], capture_output=True, text=True,
+                           env=dict(os.environ, MPLBACKEND="Agg"))
+        with open(str(root / "SUMMARY.csv"), newline="") as fh:
+            return r, {row["photo"]: row for row in csv.DictReader(fh)}
+    r, rows = run()
+    said = ("%s is a symbolic link, so writing there would change the file it points to; remove the "
+            "link or choose another folder." % (root / "S1" / "p1" / link))
+    assert r.returncode == 1 and _intact(victim), r.stderr
+    assert "NOT MEASURED  S1 p1.tif: " + said in r.stdout
+    assert "1 of 3 photos NOT MEASURED because of a link (see above)" in r.stdout
+    assert rows["p1.tif"]["error"] == said and rows["p1.tif"]["normal_count"] == ""
+    assert int(rows["p2.tif"]["normal_count"]) > 10 and rows["p2.tif"]["error"] == ""
+    broken = rows["p3.tif"]["error"]
+    os.remove(str(root / "S1" / "p1" / link))
+    r, rows = run()                         # a photo that cannot be read is reported as before
+    assert r.returncode == 0 and rows["p3.tif"]["error"] == broken != "" and "NOT MEASURED" not in r.stdout
+    assert int(rows["p1.tif"]["normal_count"]) > 10
