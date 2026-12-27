@@ -295,3 +295,57 @@ print("@@".join(["", os.path.dirname(a), open(a).readline().strip(), oct(os.stat
     assert os.path.basename(folder) != "plaque_stats_example" and not os.path.exists(folder)  # gone at exit
     with open(v) as fh:
         assert fh.read() == "PRECIOUS"
+
+
+# ------------------------------------------------------------ security-10: the megapixel limit
+def _declares(path, w, h):
+    """A PNG of under 200 kB whose header says w x h; its pixels are missing."""
+    import struct
+    import zlib
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(b"\0" * (w + 1))) + chunk(b"IEND", b""))
+    return str(path)
+
+
+TOO_LARGE = ("it declares 40000 x 40000 pixels (1600 megapixels), above the limit of 1000; "
+             "measure a smaller copy of the image")
+
+
+@pytest.mark.parametrize("scale", [None, "standard", "auto"])
+def test_the_desktop_engine_refuses_a_huge_picture_before_decoding_it(tmp_path, monkeypatch, scale):
+    from PIL import Image
+    from app import engine_api
+    big, limit = _declares(tmp_path / "big.png", 40000, 40000), Image.MAX_IMAGE_PIXELS
+    monkeypatch.setattr(engine_api.pst, "read_image_bgr", lambda p: pytest.fail("decoded"))
+    with pytest.raises(ValueError) as e:
+        engine_api.detect_single(big, plate_mm=90, scale=scale)
+    assert str(e.value) == TOO_LARGE
+    assert limit and Image.MAX_IMAGE_PIXELS == limit                # Pillow's own guard is as it was
+
+
+def test_a_large_scan_is_measured_with_the_size_tools_warning(tmp_path, capsys, monkeypatch):
+    from app import engine_api
+    mid = _declares(tmp_path / "mid.png", 12000, 10000)
+    small = cv2.imread(SAMPLE)
+    monkeypatch.setattr(engine_api.pst, "read_image_bgr", lambda p: small)
+    assert engine_api.detect_single(mid, plate_mm=90, scale="standard")["n_plaques"] > 0
+    assert "WARNING: large image, 12000 x 10000 pixels (120 megapixels)" in capsys.readouterr().out
+
+
+def test_measure_and_batch_say_the_size_and_the_limit(tab, qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from app import batch_measure, messages
+    folder = tmp_path / "scans"
+    folder.mkdir()
+    big, shown = _declares(folder / "big.png", 40000, 40000), []
+    monkeypatch.setattr(messages, "show_error", lambda _p, title, text, details="", **k: shown.append(text))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (big, "")))
+    tab.open_btn.click()
+    qtbot.waitUntil(lambda: not tab.busy, timeout=60000)
+    assert shown == ["big.png could not be opened: %s." % TOO_LARGE]
+    batch_measure.batch_measure(str(folder), plate_mm=90, out_dir=str(tmp_path / "b"))
+    with open(str(tmp_path / "b" / "per_plate.csv"), encoding="utf-8") as fh:
+        assert TOO_LARGE in fh.read()

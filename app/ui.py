@@ -424,6 +424,16 @@ def _flag_head(text):
     return re.split(r";\s|\.\s|\s—\s", t, maxsplit=1)[0].rstrip(".") + "."
 
 
+def _image_error(msg, path):
+    """messages.image_error, except for a picture above the size limit (L12 security-10): the
+    engine's own reason is written for the user and gives the size and the limit."""
+    reason, details = messages.split_error(msg)
+    if "megapixels), above the limit" in reason:
+        return "%s could not be opened: %s." % (os.path.basename(str(path or "")) or "The image",
+                                                reason.split("\n")[0]), details
+    return messages.image_error(msg, path)
+
+
 class _EditorFiles:
     """The editor's own file-writing code (PlaqueCanvas.save / export_all) run on a copy of what it
     reads, so it can work off the UI thread (L12 SP-3) without a second version of it. The copy is
@@ -1934,7 +1944,7 @@ class MeasureTab(QWidget):
     def on_error(self, msg):
         req, self._pending = self._pending, None     # nothing was opened: the tab is unchanged
         self._set_busy(False)
-        text, details = messages.image_error(msg, (req or {}).get("image_path") or self.image_path)
+        text, details = _image_error(msg, (req or {}).get("image_path") or self.image_path)
         # the drop area keeps its instructions (L12 UX-U10)
         self._set_placeholder(text + "\n\n" + self._DROP_TEXT)
         self.window().statusBar().showMessage(self._not_opened_message(req, "Detection failed"))
@@ -1948,7 +1958,7 @@ class MeasureTab(QWidget):
         self._start_small_check()
         self.window().statusBar().showMessage(self._not_opened_message(
             req, "Precise unavailable — pick another engine"))
-        text, details = messages.image_error(msg, (req or {}).get("image_path") or self.image_path)
+        text, details = _image_error(msg, (req or {}).get("image_path") or self.image_path)
         if "PreciseUnavailable" in details:          # its text is already written for the user
             text = messages.split_error(msg)[0]
         messages.show_error(self, "Precise engine unavailable", text, details)

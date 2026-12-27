@@ -82,7 +82,11 @@ def run_detection(image_path, plate_size, small, sensitive=False, scale=None, in
 
     ``info``: an optional dict this call fills with how the result was made (scale, where the
     dish came from or why there is none, n_outside_dish, dish_warnings); the 8-tuple return
-    stays as it was for every existing caller."""
+    stays as it was for every existing caller.
+
+    L12 security-10: raises ValueError for a picture whose header declares more than the size
+    tool's limit (1000 megapixels), before anything is decoded, and prints its warning from 100."""
+    pst.check_image_size(image_path)
     if scale is not None:
         if pst.use_published:
             small = resolve_scale(scale, small, published=True) == "small"
