@@ -226,3 +226,123 @@ def test_perf2_batch_asks_with_the_photos_and_writes_the_same_tables(tmp_path, m
         out[gb] = _files(tmp_path / ("o%d" % gb))
     assert pools == [2, 3]
     assert out[2] == out[4] == out[64] and "all_plaques.csv" in out[2]
+
+
+# ------------------------------------------------------------------ perf-3 + perf-9 first use of SciPy
+GUI = r'''
+import sys, threading, time
+sys.path.insert(0, %r)
+WHERE = {}                                  # module -> did the UI thread import it?
+class Spy:
+    def find_spec(self, name, path=None, target=None):
+        WHERE.setdefault(name, threading.current_thread() is threading.main_thread())
+sys.meta_path.insert(0, Spy())
+from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtWidgets import QApplication
+from app import main_gc, ui, study_tab, warm_imports
+app = QApplication([])
+main_gc.install(app)                        # as ui.launch() does
+win = ui.MainWindow()
+win.show()
+app.processEvents()
+assert "scipy.stats" not in sys.modules     # the window itself needs none of it
+last, longest = [time.perf_counter()], [0.0]
+def tick():
+    now = time.perf_counter()
+    longest[0] = max(longest[0], now - last[0])
+    last[0] = now
+timer = QTimer(); timer.setInterval(20); timer.timeout.connect(tick); timer.start()
+def pump(until, seconds=60):
+    end = time.perf_counter() + seconds
+    while not until():
+        assert time.perf_counter() < end, "timed out"
+        app.processEvents()
+        time.sleep(.002)
+study, agree = win.study_tab, win.agreement_tab
+def analyse():
+    if not study._plates:
+        study._try_example()
+    pump(lambda: time.perf_counter() - t0 > .1)
+    last[0] = time.perf_counter(); longest[0] = 0.0
+    study._analyse()
+    tick()
+    assert study._last is not None and study._chips["test"].text() != "\u2014", study.err.text()
+t0 = time.perf_counter()
+''' % ROOT
+
+
+def _gui(body, tmp_path):
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", PLAQUE_NO_SMALL_CHECK="1", HOME=str(tmp_path))
+    r = subprocess.run([sys.executable, "-B", "-c", GUI + body], cwd=str(tmp_path), env=env,
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def test_perf3_scipy_is_loaded_in_the_background_after_the_window_is_shown(tmp_path):
+    """Before: 2.4 s frozen at the first Analyze, 2.1 s at the first Fiji-agreement result."""
+    out = _gui('''
+pump(warm_imports.ready)
+assert WHERE["scipy.stats"] is False and WHERE["matplotlib.figure"] is False
+print("GAP warm-up", longest[0])
+assert longest[0] < 1.0
+analyse()
+print("GAP analyze", longest[0])
+assert longest[0] < 1.0
+last[0] = time.perf_counter(); longest[0] = 0.0
+agree._example(); tick()
+print("GAP agreement", longest[0])
+assert longest[0] < 1.0 and "limits of agreement" in agree.report.toPlainText()
+print("FINE")
+''', tmp_path)
+    assert "FINE" in out
+
+
+def test_perf3_analyze_before_the_warm_up_loads_scipy_off_the_ui_thread(tmp_path):
+    out = _gui('''
+warm_imports.start = lambda: None           # as if the timer had not fired yet
+analyse()
+assert WHERE["scipy.stats"] is False and warm_imports.ready() and warm_imports._thread is None
+print("GAP", longest[0])
+assert longest[0] < 1.0
+print("FINE")
+''', tmp_path)
+    assert "FINE" in out
+
+
+def test_perf3_analyze_and_agreement_while_the_warm_up_is_running(tmp_path):
+    """The import is not started twice and the results are those of a session that waited."""
+    body = '''
+%s
+analyse()
+agree._example()
+print("RESULT", study._chips["test"].text(), study._chips["p"].text(), agree.report.toPlainText())
+'''
+    during = _gui(body % ('warm_imports.start()\nassert not warm_imports.ready()\n'
+                          'first = warm_imports._thread\nwarm_imports.start()\n'
+                          'assert warm_imports._thread is first'), tmp_path)
+    after = _gui(body % "warm_imports.load()", tmp_path)
+    assert during.split("RESULT")[1] == after.split("RESULT")[1]
+
+
+def test_perf3_the_warm_up_never_holds_up_closing(tmp_path):
+    for wait in (0.0, 0.05, 0.3, 0.8):
+        out = _gui('''
+warm_imports.start()
+assert warm_imports._thread.daemon
+time.sleep(%r)
+QTimer.singleShot(0, app.quit)
+app.exec()
+print("ENDED", warm_imports.ready(), flush=True)
+''' % wait, tmp_path)
+        assert "ENDED" in out
+
+
+def test_perf3_no_background_thread_where_the_collector_is_on():
+    """Tests and scripts keep Python's own collector, which could then run on that thread."""
+    code = ("import gc, sys\nsys.path.insert(0, %r)\nfrom app import warm_imports as w\n"
+            "assert gc.isenabled(); w.start(); assert w._thread is None and not w.ready()\n"
+            "gc.disable(); w.MODULES = ('no_such_module_l12', 'json')\n"
+            "w.start(); w._thread.join(); assert w.ready()\nprint('FINE')" % ROOT)
+    r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True)
+    assert "FINE" in r.stdout, r.stderr

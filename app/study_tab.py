@@ -37,10 +37,13 @@ from PySide6.QtWidgets import (
     QSizePolicy, QTableWidget, QTableWidgetItem, QInputDialog,
 )
 
-from app import study_jobs, style
+from app import study_jobs, style, warm_imports
 from app.messages import plain
 from app.widgets import PandasTableModel
 from label_store import csv_cell, csv_name, csv_names
+
+
+WARM_UP_AFTER_MS = 500
 
 
 def _stats_available():
@@ -710,6 +713,14 @@ class StudyTab(QWidget):
         lay.addWidget(self._build_analyse_card(), 1)
         self._building = False
         self._refresh_tree(dirty=False)
+        if self._stats_ok:                 # L12 perf-3: after the window has been shown and drawn
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(WARM_UP_AFTER_MS, self, self._warm_up)
+
+    def _warm_up(self):
+        """L12 perf-3 / perf-9: load SciPy in the background while nobody is waiting for it."""
+        if self.window().isVisible():
+            warm_imports.start()
 
     # ---------------------------------------------------------------- actions
     def _bind(self, button, fn):
@@ -2207,6 +2218,8 @@ class StudyTab(QWidget):
         if len(self._plates) < 2:
             self._invalidate_analysis()
             self._warn("Add at least two plates (ideally ≥2 samples) before analyzing."); return
+        if not warm_imports.ready():       # L12 perf-3: the first Analyze loaded SciPy on this thread
+            self._off_thread(warm_imports.load)
         metric_key = self.metric_sel.currentData()
         vcol = self._column(metric_key)
         metric_name = "Diameter (mm)" if metric_key == "diam" else "Area (mm²)"
