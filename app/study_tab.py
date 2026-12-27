@@ -1497,7 +1497,8 @@ class StudyTab(QWidget):
             else:
                 msg = "Added %d replicate plate(s)%s." % (len(added), left)
             extra = " ".join(notes + ([_no_qc_note(no_qc)] if no_qc else []))
-            self._status(msg + ((" " + extra) if extra else ""), 12000)
+            msg += (" " + extra) if extra else ""
+            self._status(msg, 12000)
             if check and not problems:                   # the line below takes the status bar's place
                 problems.append(msg)
         if problems or check:

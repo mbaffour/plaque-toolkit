@@ -200,6 +200,7 @@ def test_1_a_windows_1252_file_keeps_its_names_apart(tab, pick, tmp_path):
         err = read(tab, pick, path)
         assert [s["group"] for s in tab._samples] == ["phage é", "phage è"]
         assert "w.csv is " + engine in err and err.startswith(("Loaded 2 sample(s)", "Added 2 samples"))
+    assert "w.csv has no QC_FLAG column" in err                # what Add CSV says of every such file is not lost
     for enc in ("utf-8", "utf-8-sig"):
         assert _load(tab, pick, _write(tmp_path / "u.csv", text, enc)) == ""
         assert [s["group"] for s in tab._samples] == ["phage é", "phage è"]
@@ -207,6 +208,13 @@ def test_1_a_windows_1252_file_keeps_its_names_apart(tab, pick, tmp_path):
     (tmp_path / "x.csv").write_bytes(b"group,replicate,diameter_mm\nT\x81,p1,1.5\nT\x8d,p1,2.5\n")
     _load(tab, pick, tmp_path / "x.csv")
     assert len({s["group"] for s in tab._samples}) == 2
+
+
+@pytest.mark.parametrize("cell", ["inf", "1e999"])
+def test_1_an_infinite_size_is_refused_as_not_a_number(cell, tab, pick, tmp_path):
+    path = _write(tmp_path / "i.csv", "group,replicate,diameter_mm\nA,p1,1.5\nA,p1,%s\nB,p1,2\n" % cell)
+    assert "line 3: diameter_mm '%s' (not a number)" % cell in _load(tab, pick, path) and tab._plates == []
+    assert _add(tab, pick, path) == "i.csv: 1 cell(s) of 'diameter_mm' are not numbers. Skipped."
 
 
 def _long(tmp_path, metrics, metric="metric", sample=True, value="value"):
