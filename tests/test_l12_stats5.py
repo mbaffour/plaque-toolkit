@@ -350,3 +350,53 @@ def test_stats10_a_frame_with_infinite_values(tmp_path):
     assert list(d["value"]) == [1.0, 1.1, 2, 2.1, 2.2] and "(1 not a number, 0 empty)" in ps.data_notes(d)[0]
     with pytest.raises(ps.StatsError, match="1 value is infinite"):          # a frame that skipped normalize()
         ps.run_stats(raw.rename(columns={"d": "value"}), ["A", "B"], "auto", "auto")
+
+
+# ------------------------------------------------------------------ stats-9: samples without any spread
+def _flat_csv(tmp_path, values, host=False):
+    """One plate value per plate, 4 plaques each: values = {name: [plate values]}."""
+    rows = ["group,%sreplicate,diameter_mm" % ("host," if host else "")]
+    for g, vs in values.items():
+        rows += ["%s,p%d,%s" % (("G," + g) if host else g, i, v) for i, v in enumerate(vs) for _ in range(4)]
+    return _write(tmp_path / "flat.csv", "\n".join(rows) + "\n")
+
+
+NO_SPREAD = "The test judges a difference by that spread, so its p-value is not meaningful here."
+
+
+@pytest.mark.parametrize("values", [{"A": [2.0] * 3, "B": [2.1] * 3}, {"A": [2.0] * 3, "B": [2.1] * 3, "C": [2.3] * 3}])
+def test_stats9_no_spread_is_said_in_console_report_and_sentence(values, tmp_path, capsys):
+    path = _flat_csv(tmp_path, values)
+    _cli(path, "--value", "diameter_mm", "--formats", "png", "--equivalence-margin", "0.5", "--out", tmp_path / "a")
+    console, report = capsys.readouterr().out, _text(tmp_path / "a" / "report_diameter_mm.md")
+    names = "A and B" if len(values) == 2 else "A, B and C"
+    for text in (console, report):
+        assert "No spread: in %s every plate mean has the same value. %s" % (names, NO_SPREAD) in text
+        assert "the equivalence test (TOST) between samples without spread (%s) is not meaningful" % names in text
+    sentence = [ln for ln in report.splitlines() if ln.startswith("> ")][0]
+    assert sentence.endswith("(Note: this p-value is not meaningful, because no sample has any spread.)")
+    assert "- A vs B: TOST p < 0.001 — equivalent within ±0.5 (not meaningful: neither sample has any spread)." in report
+    # no number changes: the CSV still says what was computed
+    assert pd.read_csv(tmp_path / "a" / "pairwise_tests_diameter_mm.csv")["p_adj"].iloc[0] < 1e-10
+    assert pd.read_csv(tmp_path / "a" / "omnibus_test_diameter_mm.csv")["n_warnings"].iloc[0] <= 1
+
+
+def test_stats9_one_flat_sample_of_two_asks_for_caution(tmp_path):
+    df, _ = ps.normalize(pd.read_csv(_flat_csv(tmp_path, {"A": [2.0] * 3, "B": [2.1, 2.3, 2.2]})),
+                         "group", "diameter_mm", "replicate", "metric")
+    omni, _p, unit, rep = ps.run_stats(df, ["A", "B"], "auto", "auto")
+    assert len(omni["no_spread"]) == 1 and "so the p-value rests on the spread of B alone" in omni["no_spread"][0]
+    assert "(Note: A has no spread, so treat this p-value with caution.)" in ps.paste_sentence(
+        "diameter_mm", ps.group_summary(df, ["A", "B"]), omni, unit, rep)
+
+
+def test_stats9_grouped_and_ordinary_data(tmp_path, capsys):
+    path = _flat_csv(tmp_path, {"WT": [2.0] * 3, "m1": [2.1] * 3, "m2": [2.1, 2.4, 2.2]}, host=True)
+    _cli(path, "--value", "diameter_mm", "--subgroup", "host", "--control", "WT", "--formats", "png", "--out", tmp_path / "a")
+    console, report = capsys.readouterr().out, _text(tmp_path / "a" / "grouped_report_diameter_mm.md")
+    for text in (console, report):
+        assert "G, m1 vs WT: No spread: in WT and m1 every plate mean has the same value." in text
+        assert "G, m2 vs WT: No spread: in WT every plate mean has the same value, so" in text
+    assert "(Note, G, m1: this p-value is not meaningful, because no sample has any spread.)" in report
+    _cli(WIDE, "--value", "diameter_mm", "--equivalence-margin", "0.5", "--formats", "png", "--out", tmp_path / "b")
+    assert "spread:" not in capsys.readouterr().out and "(Note" not in _text(tmp_path / "b" / "report_diameter_mm.md")

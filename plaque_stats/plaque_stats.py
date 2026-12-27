@@ -1436,6 +1436,35 @@ def _refuse_infinite(df):
                          % ("1 value is" if n == 1 else "%d values are" % n, "it" if n == 1 else "them"))
 
 
+def _flat(v):
+    """Two or more values that are all the same (up to the rounding of a mean)."""
+    v = np.asarray(v, float)
+    return len(v) >= 2 and float(np.ptp(v)) <= 1e-12 * float(np.max(np.abs(v)))
+
+
+def _no_spread(groups, tested, p, uw, margin=None):
+    """L12 stats-9: (texts, clause for the sentence) when a p-value that assumes a spread rests on samples
+    without any (heavily rounded or copied values). No number changes. `tested`: the samples of the test;
+    p: its p-value (NaN: nothing was computed); margin: the equivalence margin, when one was tested."""
+    flat = [g for g in tested if _flat(groups[g])]
+    same = "every %s has the same value" % ("plate mean" if uw == "plate" else "plaque")
+    check = "Check whether the values were rounded or copied."
+    texts, clause = [], ""
+    if p == p and flat and len(flat) == len(tested):
+        texts.append("No spread: in %s %s. The test judges a difference by that spread, so its p-value is "
+                     "not meaningful here. %s" % (_and_list(flat), same, check))
+        clause = "this p-value is not meaningful, because no sample has any spread"
+    elif p == p and flat and len(tested) == 2:
+        other = [g for g in tested if g not in flat][0]
+        texts.append("No spread: in %s %s, so the p-value rests on the spread of %s alone; treat it with "
+                     "caution. %s" % (flat[0], same, other, check))
+        clause = "%s has no spread, so treat this p-value with caution" % flat[0]
+    if margin and len(flat) >= 2:
+        texts.append("No spread: the equivalence test (TOST) between samples without spread (%s) is not "
+                     "meaningful, whatever its p-value." % _and_list(flat))
+    return texts, clause
+
+
 def _once(memo, what, groups, compute):
     """L12 SP-5: a post-hoc test that one run needs twice (the analysis and its sensitivity check)
     is computed once. `memo` is one run_stats() call's own dict; the key is the test and the exact
@@ -1884,6 +1913,11 @@ def run_stats(df, order, unit, parametric, equal_var="auto", posthoc="auto", con
     if margin is not None and margin <= 0:
         raise StatsError("--equivalence-margin must be greater than 0 (got %r)." % (equivalence_margin,))
     omni["equivalence_margin"] = margin
+    # stats-9: beside omni["warnings"], whose number is a column of omnibus_test_<metric>.csv
+    omni["no_spread"], omni["no_spread_clause"] = _no_spread(
+        groups, tg, omni["p"] if use_param else float("nan"), uw, margin)
+    omni["flat_samples"] = [g for g in tg if _flat(groups[g])]
+    notes += omni["no_spread"]
     pw = pairwise_table(groups, posthoc, omni, margin) if posthoc else pd.DataFrame()
     omni["pairwise"] = pw.to_dict("records")
     try:
@@ -3381,6 +3415,7 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
         t = "n/a" if c is None else _value_text(c[0], c[1], c[2], c[3], error)
         return t if t == "n/a" else t + u
 
+    caution = " (Note: %s.)" % omni["no_spread_clause"] if omni.get("no_spread_clause") else ""
     if len(order) == 2:
         g1, g2 = order
         eff = omni.get("effect", {}) or {}
@@ -3395,8 +3430,8 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
             res = "%s on %s could not be computed (p = n/a)" % (test, on)
         else:
             res = "%s on %s, %s" % (test, on, p_text(p))
-        return ("%s in %s was %s (%s; %s) vs %s in %s (%s); %s%s."
-                % (metric, g1, val(g1), what, nn(g1), val(g2), g2, nn(g2), res, e_txt))
+        return ("%s in %s was %s (%s; %s) vs %s in %s (%s); %s%s.%s"
+                % (metric, g1, val(g1), what, nn(g1), val(g2), g2, nn(g2), res, e_txt, caution))
     if len(order) < 2:
         return "%s: only one sample (%s), so nothing was compared." % (metric, order[0] if order else "none")
     k = len(order)
@@ -3416,7 +3451,7 @@ def paste_sentence(metric, summ=None, omni=None, unit=None, have_rep=None, opts=
     pairs = [(r["group_a"], r["group_b"], r["p_adj"]) for r in omni.get("pairwise", [])]
     s = "%s. Values are %s: %s." % (verdict, what, vals)
     pt = _pairs_text(pairs, post)
-    return s + (" " + pt if pt else "")
+    return s + (" " + pt if pt else "") + caution
 
 
 def _paste_grouped(metric, comp, unit, control):
@@ -3442,6 +3477,8 @@ def _paste_grouped(metric, comp, unit, control):
                         % (_num(r["mean_subgroup"]) + u, r["subgroup"], _num(r["mean_control"]) + u, control,
                            r["test"], on, int(r["n_subgroup"]), int(r["n_control"]), uw, ptxt))
         out.append("In %s, %s was %s." % (g, metric, "; ".join(bits)))
+        out += ["(Note, %s, %s: %s.)" % (gg, s, c) for (gg, s), c in
+                (getattr(comp, "attrs", {}).get("no_spread") or {}).items() if gg == g]
     return ("Each subgroup was compared with the control %s within its group (values are means of "
             "the %s). " % (control, on)) + " ".join(out)
 
@@ -3499,7 +3536,7 @@ def write_report(path, metric, summ, rep_summ, omni, posthoc, unit, have_rep, ar
     sens = sensitivity_text(omni)
     if sens:
         L.append("- **Sensitivity:** %s\n" % sens)
-    for w in omni.get("warnings", []):
+    for w in omni.get("warnings", []) + omni.get("no_spread", []):
         L.append("- ⚠️ **%s**\n" % w)
     pw = omni.get("pairwise") or []
     if posthoc:
@@ -3535,8 +3572,10 @@ def write_report(path, metric, summ, rep_summ, omni, posthoc, unit, have_rep, ar
                  "difference lies inside ±%g. TOST p-values are per pair, not adjusted across pairs."
                  "\n" % (uw, m, m))   # CT-R2 N11
         for r in pw:
-            L.append("- %s vs %s: TOST %s — %s." % (r["group_a"], r["group_b"], p_text(r.get("tost_p")),
-                                                   r.get("equivalence", "not testable")))
+            flat = {r["group_a"], r["group_b"]} <= set(omni.get("flat_samples", []))
+            L.append("- %s vs %s: TOST %s — %s%s." % (r["group_a"], r["group_b"], p_text(r.get("tost_p")),
+                                                     r.get("equivalence", "not testable"),
+                                                     " (not meaningful: neither sample has any spread)" if flat else ""))
     L.append("\n## Paste-ready sentence\n")
     L.append("> " + paste_sentence(metric, summ, omni, unit, have_rep, args, centers=args.get("_centers")))
     L.append("\n## Figure\n")
@@ -3871,7 +3910,7 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
                      % (" because --unit plaque was chosen" if pm is not None else
                         " (no replicate/plate column)" if not _unused_plate(df) else
                         " (the column %r was not used)" % _unused_plate(df)))
-    rows, comps = [], []
+    rows, comps, no_spread = [], [], {}
     for g in group_order:
         ctrl = src[(src["group"] == g) & (src["subgroup"] == control)]["value"].values.astype(float)
         dn_p, dn_ci = {}, {}
@@ -3909,6 +3948,11 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
                             h = float(st.t.ppf(0.975, dfree)) * se
                             lo, hi = float(np.mean(vals) - np.mean(ctrl) - h), float(np.mean(vals) - np.mean(ctrl) + h)
                             cim = "Welch t, unadjusted"
+                    if not rank:
+                        texts, clause = _no_spread({control: ctrl, s: vals}, [control, s], p, _unit_word(unit, 1))
+                        warns += ["%s, %s vs %s: %s" % (g, s, control, t) for t in texts]
+                        if clause:
+                            no_spread[(g, s)] = clause
                 mc, mm = float(np.mean(ctrl)), float(np.mean(vals))
                 cd = float("nan") if rank else cohens_d(vals, ctrl)
                 comps.append({"group": g, "subgroup": s, "control": control,
@@ -3947,6 +3991,7 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
         notes.append("Dunnett's test (each subgroup vs %s within its group, simultaneous 95 %% CIs) "
                      "assumes similar variances in all subgroups of a group." % control)
     comps_df.attrs["warnings"], comps_df.attrs["notes"] = warns, notes
+    comps_df.attrs["no_spread"] = no_spread
     summ = pd.DataFrame(rows)
     if return_info:
         return summ, comps_df, unit, {"warnings": warns, "notes": notes}
@@ -4531,7 +4576,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     print("[data] " + parse_note)
     for n in notes:
         print("[data] " + n)
-    for w in omni.get("warnings", []):
+    for w in omni.get("warnings", []) + omni.get("no_spread", []):
         print("[warn] " + w)
     print(f"[done] {metric}: {omni['test']} {p_text(omni['p'])} (unit={unit}) -> {os.path.abspath(out)}")
     sentence = paste_sentence(metric, summ, omni, unit, have_rep, args, centers=centers)
