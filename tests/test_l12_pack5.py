@@ -103,3 +103,99 @@ def test_mac_and_linux_scripts_are_executable_in_git():
     assert {p: m for p, m in scripts.items() if m != "100755"} == {}
     for p in scripts:
         assert _read(p).startswith("#!"), p
+
+
+# ------------------------------------------- packaging-3: the statistics and labelling launchers
+# Read by cmd.exe's rules, not run: NOT VERIFIED ON WINDOWS.
+HELPER = "plaque_stats/find_stats_python.bat"
+STATS_LAUNCHERS = {              # launcher -> the program it starts
+    "plaque_stats/Run Analysis App.bat": "plaque_stats/app_py.py",
+    "plaque_stats/Run CLI (example).bat": "plaque_stats/plaque_stats.py",
+    "plaque_stats/Make Example + Template Data.bat": "plaque_stats/plaque_stats.py",
+    "plaque_stats/agreement/Run Agreement (tool vs manual).bat": "plaque_stats/agreement/agreement.py",
+    "plaque_stats/agreement/Run Agreement App (browser).bat": "plaque_stats/agreement/app_py.py",
+    "labelling/Import Fiji labels.bat": "summarize_plates.py",       # both labelling tools reach
+    "labelling/Ingest labels into training store.bat": "summarize_plates.py",   # it via label_store
+}
+
+
+def _code_lines(rel):
+    return [x.strip() for x in _read(rel).splitlines()
+            if x.strip() and not x.strip().lower().startswith("rem ")]
+
+
+@pytest.mark.parametrize("rel", sorted(STATS_LAUNCHERS))
+def test_stats_launchers_ask_the_helper_for_what_their_program_imports(rel):
+    lines = _code_lines(rel)
+    (i,) = [k for k, x in enumerate(lines) if "find_stats_python.bat" in x]
+    path, needs = re.match(r'call "%~dp0([^"]+)" "([a-z,]+)"$', lines[i]).groups()
+    target = os.path.normpath(os.path.join(ROOT, os.path.dirname(rel), path.replace("\\", os.sep)))
+    assert target == os.path.join(ROOT, *HELPER.split("/")) and os.path.isfile(target)
+    assert lines[i + 1:i + 5] == ["if not defined PYCMD (", "pause", "exit /b 1", ")"]
+    assert min(k for k, x in enumerate(lines) if "%PYCMD%" in x) > i
+    assert not any("plaqueapp" in x for x in lines)         # no launcher settles on one name itself
+    top = ast.parse(_read(STATS_LAUNCHERS[rel])).body
+    imported = {a.name.split(".")[0] for n in top if isinstance(n, ast.Import) for a in n.names}
+    imported |= {n.module.split(".")[0] for n in top if isinstance(n, ast.ImportFrom) and n.module}
+    third_party = imported & {"pandas", "scipy", "matplotlib", "shiny"}
+    assert third_party and third_party <= set(needs.split(","))
+
+
+def test_stats_python_helper_tries_each_place_in_order_and_tests_it():
+    text = "\n".join(_code_lines(HELPER))
+    order = ['if exist "%PLAQUE_PY%" set PYCMD="%PLAQUE_PY%"',
+             "for %%E in (plaqueapp plaque) do for %%B in (",
+             "for %%C in (conda mamba) do for %%E in (plaqueapp plaque) do call :pt_try_conda",
+             'call :pt_try_path "py -3" py', 'call :pt_try_path "python" python',
+             "*** No Python with the packages this needs was found"]
+    where = [text.index(x) for x in order]
+    assert where == sorted(where)
+    # every candidate must import the packages before it is chosen; none is taken on its name
+    assert text.count('-c "import %PT_NEEDS%"') == 3
+    assert text.count('if "%errorlevel%"=="0" set') == 3
+    # conda is usually conda.bat: started without "call" it never returns to the launcher
+    assert "call %1 run" in text and 'set "PYCMD=call %1 run' in text
+    # the environment it names is the one environment.yml creates
+    assert "\nname: plaque\n" in _read("environment.yml")
+    assert "conda run -n plaque python -m pip install -r" in text
+
+
+def _bats():
+    for base, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_research")) and d != "dist"]
+        for f in sorted(files):
+            if f.lower().endswith(".bat"):
+                yield os.path.relpath(os.path.join(base, f), ROOT)
+
+
+def _paren_faults(lines):
+    """An unquoted, unescaped ) in an `echo` inside a ( block ) ends the block early: cmd.exe
+    then stops the whole file with "... was unexpected at this time", even when the block's
+    condition is false."""
+    depth, faults = 0, []
+    for line in lines:
+        s = line.strip()
+        if s.lower().startswith("rem"):
+            continue
+        plain = re.sub(r"\^.", "", re.sub(r'"[^"]*"?', "", s))
+        if s.lower().lstrip("@").startswith("echo"):
+            if depth and ")" in plain:
+                faults.append(s)
+        else:
+            depth += plain.count("(") - plain.count(")")
+    return faults if depth == 0 else faults + ["blocks do not balance"]
+
+
+def test_no_batch_message_closes_its_block_early():
+    assert _paren_faults(["if errorlevel 1 (", "echo a (b).", ")"]) == ["echo a (b)."]
+    assert {rel: _paren_faults(_read(rel).splitlines()) for rel in _bats()
+            if _paren_faults(_read(rel).splitlines())} == {}
+
+
+def test_batch_jumps_go_to_labels_that_exist():
+    for rel in _bats():
+        lines = _code_lines(rel)
+        labels = {x[1:].split()[0].lower() for x in lines if x.startswith(":")} | {"eof"}
+        used = {m.lower() for x in lines for m in re.findall(r"(?i)\bgoto\s+:?(\w+)", x)}
+        used |= {m.lower() for x in lines for m in re.findall(r"(?i)\bcall\s+:(\w+)", x)}
+        assert used <= labels, rel

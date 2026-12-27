@@ -12,27 +12,14 @@ echo or run it and type a path. Each is filed into  training_data\  with a
 echo copy of its image + a catalog row, ready for retraining.
 echo.
 
-rem --- find a Python interpreter ------------------------------------------
-rem --- find a Python interpreter (portable: no hard-coded paths -- PT-5) ----
-set "PYCMD="
-if defined PLAQUE_PY if exist "%PLAQUE_PY%" set "PYCMD="%PLAQUE_PY%""
-if not defined PYCMD for %%B in (
-    "%USERPROFILE%\Miniconda3" "%USERPROFILE%\Anaconda3" "%USERPROFILE%\miniforge3"
-    "%USERPROFILE%\mambaforge" "%ProgramData%\Miniconda3" "%ProgramData%\Anaconda3"
-) do (
-    if not defined PYCMD if exist "%%~B\envs\plaqueapp\python.exe" set "PYCMD="%%~B\envs\plaqueapp\python.exe""
-)
+rem --- Find a Python that has what this needs (find_stats_python.bat; set PLAQUE_PY
+rem     to choose one yourself). It says what to do when there is none.
+call "%~dp0..\plaque_stats\find_stats_python.bat" "pandas"
 if not defined PYCMD (
-    where conda >nul 2>nul
-    if not errorlevel 1 set "PYCMD=conda run --no-capture-output -n plaqueapp python"
+    pause
+    exit /b 1
 )
-if not defined PYCMD (
-    where py >nul 2>nul
-    if not errorlevel 1 set "PYCMD=py -3"
-)
-if not defined PYCMD set "PYCMD=python"
 
-:run
 set "TARGET=%~1"
 if "%TARGET%"=="" set /p "TARGET=Folder or labels_*.json to ingest: "
 if "%TARGET%"=="" (

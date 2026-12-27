@@ -30,57 +30,13 @@ echo.
 
 
 
-rem --- Find a Python interpreter --------------------------------------------
-
-rem --- resolve the env interpreter portably (no hard-coded paths -- PT-5) ---
-
-set "PYEXE="
-
-if defined PLAQUE_PY if exist "%PLAQUE_PY%" set "PYEXE=%PLAQUE_PY%"
-
-if not defined PYEXE for %%B in ("%USERPROFILE%\Miniconda3" "%USERPROFILE%\Anaconda3" "%USERPROFILE%\miniforge3" "%USERPROFILE%\mambaforge" "%ProgramData%\Miniconda3" "%ProgramData%\Anaconda3") do (
-
-    if not defined PYEXE if exist "%%~B\envs\plaqueapp\python.exe" set "PYEXE=%%~B\envs\plaqueapp\python.exe"
-
+rem --- Find a Python that has what this needs (find_stats_python.bat; set PLAQUE_PY
+rem     to choose one yourself). It says what to do when there is none.
+call "%~dp0find_stats_python.bat" "pandas,scipy,matplotlib"
+if not defined PYCMD (
+    pause
+    exit /b 1
 )
-
-if exist "%PYEXE%" (
-
-    set "PYCMD="%PYEXE%""
-
-    goto :run
-
-)
-
-echo Default plaqueapp Python not found; trying 'conda run -n plaqueapp'...
-
-where conda >nul 2>nul
-
-if not errorlevel 1 (
-
-    set "PYCMD=conda run --no-capture-output -n plaqueapp python"
-
-    goto :run
-
-)
-
-echo conda not found; falling back to 'python' on your PATH...
-
-where py >nul 2>nul
-
-if not errorlevel 1 (
-
-    set "PYCMD=py -3"
-
-    goto :run
-
-)
-
-set "PYCMD=python"
-
-
-
-:run
 
 rem Generate the example data first if it isn't there yet.
 

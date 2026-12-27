@@ -12,27 +12,14 @@ echo or run it and type the path. You'll be asked for the image and the mm/px
 echo (use the same calibration the app shows, e.g. ~0.0393 mm/px).
 echo.
 
-rem --- find a Python interpreter ------------------------------------------
-rem --- find a Python interpreter (portable: no hard-coded paths -- PT-5) ----
-set "PYCMD="
-if defined PLAQUE_PY if exist "%PLAQUE_PY%" set "PYCMD="%PLAQUE_PY%""
-if not defined PYCMD for %%B in (
-    "%USERPROFILE%\Miniconda3" "%USERPROFILE%\Anaconda3" "%USERPROFILE%\miniforge3"
-    "%USERPROFILE%\mambaforge" "%ProgramData%\Miniconda3" "%ProgramData%\Anaconda3"
-) do (
-    if not defined PYCMD if exist "%%~B\envs\plaqueapp\python.exe" set "PYCMD="%%~B\envs\plaqueapp\python.exe""
-)
+rem --- Find a Python that has what this needs (find_stats_python.bat; set PLAQUE_PY
+rem     to choose one yourself). It says what to do when there is none.
+call "%~dp0..\plaque_stats\find_stats_python.bat" "pandas"
 if not defined PYCMD (
-    where conda >nul 2>nul
-    if not errorlevel 1 set "PYCMD=conda run --no-capture-output -n plaqueapp python"
+    pause
+    exit /b 1
 )
-if not defined PYCMD (
-    where py >nul 2>nul
-    if not errorlevel 1 set "PYCMD=py -3"
-)
-if not defined PYCMD set "PYCMD=python"
 
-:run
 set "CSV=%~1"
 if "%CSV%"=="" set /p "CSV=Path to plaque_labels_*.csv: "
 if "%CSV%"=="" (

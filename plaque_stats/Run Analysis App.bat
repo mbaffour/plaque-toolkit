@@ -30,69 +30,13 @@ echo.
 
 
 
-rem --- Find a Python interpreter --------------------------------------------
-
-rem --- resolve the env interpreter portably (no hard-coded paths -- PT-5) ---
-
-set "PYEXE="
-
-if defined PLAQUE_PY if exist "%PLAQUE_PY%" set "PYEXE=%PLAQUE_PY%"
-
-if not defined PYEXE for %%B in ("%USERPROFILE%\Miniconda3" "%USERPROFILE%\Anaconda3" "%USERPROFILE%\miniforge3" "%USERPROFILE%\mambaforge" "%ProgramData%\Miniconda3" "%ProgramData%\Anaconda3") do (
-
-    if not defined PYEXE if exist "%%~B\envs\plaqueapp\python.exe" set "PYEXE=%%~B\envs\plaqueapp\python.exe"
-
+rem --- Find a Python that has what this needs (find_stats_python.bat; set PLAQUE_PY
+rem     to choose one yourself). It says what to do when there is none.
+call "%~dp0find_stats_python.bat" "pandas,scipy,matplotlib,shiny"
+if not defined PYCMD (
+    pause
+    exit /b 1
 )
-
-if exist "%PYEXE%" (
-
-    set "PYCMD="%PYEXE%""
-
-    echo Using Python: "%PYEXE%"
-
-    goto :run
-
-)
-
-
-
-echo Default plaqueapp Python not found at:
-
-echo     "%PYEXE%"
-
-echo Trying 'conda run -n plaqueapp' instead...
-
-where conda >nul 2>nul
-
-if not errorlevel 1 (
-
-    set "PYCMD=conda run --no-capture-output -n plaqueapp python"
-
-    goto :run
-
-)
-
-
-
-echo conda not found either; falling back to 'python' on your PATH...
-
-where py >nul 2>nul
-
-if not errorlevel 1 (
-
-    set "PYCMD=py -3"
-
-    goto :run
-
-)
-
-set "PYCMD=python"
-
-
-
-:run
-
-echo.
 
 rem Always use port 8000, and free it first so a leftover server from a previous run
 rem can't keep serving the OLD app. Only the listener on this exact port is stopped.
@@ -127,9 +71,9 @@ echo.
 
 echo The app has stopped. If you saw errors above and it never opened,
 
-echo make sure the 'plaqueapp' conda env has shiny installed:
+echo install the packages it needs, then start it again:
 
-echo     pip install shiny openpyxl
+echo     %PYCMD% -m pip install shiny openpyxl
 
 echo.
 
