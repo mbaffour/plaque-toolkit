@@ -2895,10 +2895,9 @@ class StudyTab(QWidget):
             view.setModel(PandasTableModel())
         # L12 perf-3: Qt lays out every cell to find the column widths (it asks the model some seven
         # times per cell: 2.6-4 s of frozen window for the 780 pairs of 40 samples). It gets the
-        # rows with the longest texts to fit, then the whole table: the same widths.
-        longest = self._longest_rows(df, view.font())
-        if len(longest) < len(df):
-            view.model().set_dataframe(df.iloc[longest])
+        # longest cells of each column to fit, then the whole table: the same widths.
+        if len(df) > FIT_CELLS:
+            view.model().set_dataframe(self._longest_cells(df, view.font()))
             view.resizeColumnsToContents()
             view.model().set_dataframe(df)
         else:
@@ -2906,15 +2905,17 @@ class StudyTab(QWidget):
             view.resizeColumnsToContents()      # L12 UXA-15: the 95 % CI was cut off with "..."
 
     @staticmethod
-    def _longest_rows(df, font):
-        """Positions of the rows that hold the FIT_CELLS longest texts of a column, as shown."""
-        metrics, keep = QFontMetricsF(font), set()
+    def _longest_cells(df, font):
+        """A table of FIT_CELLS rows holding the longest texts, as shown, of every column of df."""
+        metrics, columns = QFontMetricsF(font), []
         for c in range(df.shape[1]):
             rows = {}                                         # shown text -> its first row
             for r, value in enumerate(df.iloc[:, c].tolist()):
                 rows.setdefault(_display(value, df.columns[c]), r)
-            keep.update(rows[t] for t in sorted(rows, key=metrics.horizontalAdvance)[-FIT_CELLS:])
-        return sorted(keep)
+            top = [rows[t] for t in sorted(rows, key=metrics.horizontalAdvance)[-FIT_CELLS:]]
+            top += top[-1:] * (FIT_CELLS - len(top))          # fewer different texts than rows
+            columns.append(df.iloc[top, c].reset_index(drop=True))
+        return pd.concat(columns, axis=1)
 
     def _invalidate_analysis(self):
         """A change to the compiled samples makes a prior analysis stale — clear everything shown or

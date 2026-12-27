@@ -566,4 +566,4 @@ def test_perf3_qt_is_not_asked_for_every_cell(tab, monkeypatch):
     whole = len(asked)
     asked.clear()
     tab._set_table(tab.tbl_cmp, d)
-    assert whole > 780 * 7 and len(asked) < whole / 5, (whole, len(asked))
+    assert whole > 780 * 7 and len(asked) < whole / 20, (whole, len(asked))
