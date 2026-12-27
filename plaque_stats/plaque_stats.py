@@ -3743,7 +3743,20 @@ _fmt_p = fmt_p          # the old private name (the web app imports it)
 
 # ----------------------------------------------------------------------- example
 def make_example(folder):
-    """Write example_data_long.csv, example_data_wide.csv and TEMPLATE.csv (reproducible)."""
+    """Write example_data_long.csv, example_data_wide.csv and TEMPLATE.csv (reproducible). A file of
+    that name with other content -- a template somebody filled in -- is kept (L12 stats-13)."""
+    done, kept = [], []
+
+    def write(df, name):
+        path = os.path.join(folder, name)
+        text = df.to_csv(index=False)
+        if os.path.exists(path):
+            with open(path, "rb") as fh:                 # (line ends differ between systems)
+                same = fh.read().decode("utf-8", "replace").splitlines() == text.splitlines()
+            (done if same else kept).append(name)
+            return
+        df.to_csv(path, index=False)
+        done.append(name)
     rng = np.random.default_rng(42)
     os.makedirs(folder, exist_ok=True)
     rows = []
@@ -3757,16 +3770,21 @@ def make_example(folder):
                 turb = float(np.clip(rng.normal(0.35 if phage != "T7" else 0.6, 0.12), 0, 1))
                 rows.append((phage, f"plate{pl}", round(d, 3), round(area, 3), round(turb, 3)))
     wide = pd.DataFrame(rows, columns=["group", "replicate", "diameter_mm", "area_mm2", "turbidity"])
-    wide.to_csv(os.path.join(folder, "example_data_wide.csv"), index=False)
+    write(wide, "example_data_wide.csv")
     long = wide.melt(id_vars=["group", "replicate"], var_name="metric", value_name="value")
-    long.to_csv(os.path.join(folder, "example_data_long.csv"), index=False)
+    write(long, "example_data_long.csv")
     tmpl = pd.DataFrame({"group": ["SampleA", "SampleA", "SampleB"],
                          "replicate": ["plate1", "plate1", "plate1"],
                          "diameter_mm": [2.30, 2.55, 1.80],
                          "area_mm2": [4.15, 5.11, 2.54],
                          "turbidity": [0.20, 0.15, 0.62]})
-    tmpl.to_csv(os.path.join(folder, "TEMPLATE.csv"), index=False)
-    print("wrote example_data_long.csv, example_data_wide.csv, TEMPLATE.csv ->", os.path.abspath(folder))
+    write(tmpl, "TEMPLATE.csv")
+    if done:
+        print("wrote %s ->" % ", ".join(sorted(done, key=lambda n: (n == "TEMPLATE.csv", n))),
+              os.path.abspath(folder))
+    if kept:
+        print("kept %s: the file has other content (your data?), so it was not overwritten. Rename or move it "
+              "and run this again to get a fresh one. -> %s" % (", ".join(kept), os.path.abspath(folder)))
 
 
 _TABLE_RC = {"svg.fonttype": "none", "pdf.fonttype": 42, "ps.fonttype": 42}

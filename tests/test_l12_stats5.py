@@ -483,3 +483,33 @@ def test_stats7_the_sentence_and_the_labels_of_a_small_measure(grouped, tmp_path
     svg = _text(tmp_path / "a" / (fig + "_od.svg"))
     assert "0.0021" in sentence and "0.000042" in sentence and "0.00 " not in sentence
     assert ">0.0021<" in svg and ">0.000042<" in svg and ">0.00<" not in svg
+
+
+# ------------------------------------------------------------------ stats-13: --make-example
+def test_stats13_a_filled_in_template_is_never_overwritten(tmp_path, capsys):
+    ps.make_example(str(tmp_path))
+    assert "wrote example_data_long.csv, example_data_wide.csv, TEMPLATE.csv ->" in capsys.readouterr().out
+    tmpl = tmp_path / "TEMPLATE.csv"
+    fresh = tmpl.read_bytes()
+    mine = fresh + b"SampleC,plate1,2.0,3.1,0.4\n"
+    tmpl.write_bytes(mine)
+    (tmp_path / "example_data_wide.csv").unlink()
+    ps.make_example(str(tmp_path))
+    out = capsys.readouterr().out
+    assert tmpl.read_bytes() == mine
+    assert "wrote example_data_long.csv, example_data_wide.csv ->" in out and "kept TEMPLATE.csv: the file has other content" in out
+    assert (tmp_path / "example_data_wide.csv").read_text() == _text(WIDE)
+    # Windows line ends are not a change; a removed template is written again
+    tmpl.write_bytes(fresh.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    ps.make_example(str(tmp_path))
+    assert "kept" not in capsys.readouterr().out
+    tmpl.unlink()
+    ps.make_example(str(tmp_path))
+    assert tmpl.read_bytes() == fresh
+
+
+def test_stats13_the_launcher_says_so_and_stays_a_dos_file():
+    with open(os.path.join(STATS, "Make Example + Template Data.bat"), "rb") as fh:
+        raw = fh.read()
+    assert b"that you have changed is kept, never overwritten." in raw
+    assert raw.count(b"\n") == raw.count(b"\r\n") and raw.decode("ascii")
