@@ -237,27 +237,52 @@ def test_r_launcher_takes_the_newest_installed_r_then_the_path():
 
 
 # --------------------------------------------------- packaging-x2: what the macOS build needs
+def _asks_for_the_workflows_packages(out):
+    """The printed pip lines name the packages the macOS workflow installs, numpy<2 last."""
+    flow = _read(".github/workflows/build-macos.yml")
+    asked = flow[flow.index("pip install pyinstaller"):flow.index("# Pin numpy<2")]
+    for name in re.findall(r"[A-Za-z][\w-]+", asked.replace("pip install", "")):
+        assert name in out, name
+    assert out.index("ultralytics\n") < out.index("pip install 'numpy<2'")
+
+
 @needs_bash
+@pytest.mark.parametrize("env_name", ["plaqueapp", "mine"])
 @pytest.mark.parametrize("have_conda", [False, True])
-def test_macos_build_says_which_environment_it_needs(tmp_path, have_conda):
-    """Without conda, and with a conda that lacks the build environment: the same full answer."""
+def test_macos_build_without_its_environment_says_how_to_create_it(tmp_path, have_conda, env_name):
+    """No conda, or a conda that has no such environment. Never with -y: conda then deletes an
+    environment of that name without asking (found by the verifier of the first round)."""
     if have_conda:
         _executable(tmp_path / "bin" / "conda", "#!/bin/sh\nexit 1\n")
     elif any(shutil.which(c, path="/usr/bin:/bin") for c in ("conda", "mamba", "micromamba")):
         pytest.skip("conda is in the system folders")
-    r = _run_build_macos(tmp_path, {})
+    r = _run_build_macos(tmp_path, {} if env_name == "plaqueapp" else {"PLAQUE_ENV": env_name})
     assert r.returncode == 1 and not (tmp_path / "dist").exists()
-    assert ("no environment 'plaqueapp' with PyInstaller" if have_conda else "no conda/mamba found") in r.stdout
-    assert "conda env create" not in r.stdout and "environment.yml does not create it" in r.stdout
-    assert "conda create -n plaqueapp python=3.11 -y" in r.stdout
-    # the packages are the ones the macOS workflow installs
-    flow = _read(".github/workflows/build-macos.yml")
-    asked = flow[flow.index("pip install pyinstaller"):flow.index("# Pin numpy<2")]
-    for name in re.findall(r"[A-Za-z][\w-]+", asked.replace("pip install", "")):
-        assert name in r.stdout, name
-    assert r.stdout.index("ultralytics\n") < r.stdout.index("pip install 'numpy<2'")
-    other = _run_build_macos(tmp_path, {"PLAQUE_ENV": "mine"})
-    assert "conda create -n mine python=3.11 -y" in other.stdout
+    assert ("there is no environment '%s'" % env_name if have_conda else "no conda/mamba found") in r.stdout
+    assert ("leave the first line out if you already have" in r.stdout) == (not have_conda)
+    assert "conda env create" not in r.stdout and "environment.yml does not create" in r.stdout
+    assert "    conda create -n %s python=3.11\n" % env_name in r.stdout
+    assert not re.search(r"(^|\s)(-y|--yes)\b", r.stdout)
+    _asks_for_the_workflows_packages(r.stdout)
+
+
+@needs_bash
+@pytest.mark.parametrize("env_name", ["plaqueapp", "plaque"])
+def test_macos_build_never_says_to_create_an_environment_that_exists(tmp_path, env_name):
+    """A conda whose environment is there but has no PyInstaller: only what to install into it."""
+    _executable(tmp_path / "bin" / "conda",
+                '#!/bin/sh\necho "$*" >> "%s"\n[ "$1 $2 $3" = "run -n %s" ] || exit 1\n'
+                'case "$*" in *PyInstaller*|*pyinstaller*) exit 1;; esac\nexit 0\n'
+                % (tmp_path / "calls", env_name))
+    r = _run_build_macos(tmp_path, {"PLAQUE_ENV": env_name})
+    assert r.returncode == 1 and not (tmp_path / "dist").exists()
+    assert "ERROR: the environment '%s' has no PyInstaller" % env_name in r.stdout
+    assert "create" not in r.stdout and "there is no environment" not in r.stdout
+    assert not re.search(r"(^|\s)(-y|--yes)\b", r.stdout)
+    assert "    conda run -n %s python -m pip install pyinstaller " % env_name in r.stdout
+    _asks_for_the_workflows_packages(r.stdout)
+    # the script itself only looks: every conda call it makes is a "run"
+    assert all(x.startswith("run -n ") for x in (tmp_path / "calls").read_text().splitlines())
 
 
 # --------------------------------------------------------------- packaging-10: wording and licence
