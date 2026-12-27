@@ -1,5 +1,6 @@
 """Regression tests of the lane "stats5" of the improvement loop 2026-12: the statistics engine at its edges
 (how a file is read, options that were accepted but not honoured, what the text says). Synthetic inputs only."""
+import importlib.util
 import json
 import os
 import re
@@ -13,12 +14,26 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATS = os.path.join(ROOT, "plaque_stats")
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
 
-import plaque_stats as ps                                  # noqa: E402
-if not hasattr(ps, "run_stats"):                           # the folder, not the module, was found first
-    from plaque_stats import plaque_stats as ps            # noqa: E402
+
+def _load_engine():
+    """The engine under a name of its own. The other test files import it as `plaque_stats` (the file) or as
+    plaque_stats.plaque_stats (the folder as a package); whichever name were cached here, some of them would
+    then get the wrong one, depending on the order. sys.path and sys.modules are left as they were."""
+    path, had = list(sys.path), "legend_key" in sys.modules
+    spec = importlib.util.spec_from_file_location("_l12_stats5_engine", os.path.join(STATS, "plaque_stats.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, STATS)                              # the engine finds its legend_key.py there
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path[:] = path
+        if not had:
+            sys.modules.pop("legend_key", None)
+    return mod
+
+
+ps = _load_engine()
 
 WIDE = os.path.join(STATS, "example_data_wide.csv")
 LONG = os.path.join(STATS, "example_data_long.csv")
@@ -50,6 +65,19 @@ def rscript():
     if ok.returncode != 0:
         pytest.skip("the R app's packages are not installed")
     return exe
+
+
+def test_this_file_leaves_the_engine_of_the_other_test_files_alone():
+    code = ("import sys; sys.path.insert(0, %r)\n"
+            "path, mods = list(sys.path), set(sys.modules)\n"
+            "import test_l12_stats5 as t; assert t.ps.run_stats\n"
+            "assert sys.path == path\n"
+            "new = {m for m in set(sys.modules) - mods if m.split('.')[0] in ('plaque_stats', 'legend_key', 'app_py')}\n"
+            "assert not new, new\n"
+            "sys.path.insert(0, %r); import plaque_stats; assert plaque_stats.read_table\n"
+            % (os.path.join(ROOT, "tests"), STATS))
+    r = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr[-2000:]
 
 
 # ------------------------------------------------------------------ stats-1 / stats-x1: thousands
