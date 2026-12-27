@@ -199,3 +199,21 @@ def test_batch_jumps_go_to_labels_that_exist():
         used = {m.lower() for x in lines for m in re.findall(r"(?i)\bgoto\s+:?(\w+)", x)}
         used |= {m.lower() for x in lines for m in re.findall(r"(?i)\bcall\s+:(\w+)", x)}
         assert used <= labels, rel
+
+
+# ----------------------------------------------------- packaging-8: Windows PowerShell 5.1 syntax
+def test_powershell_scripts_use_no_powershell_7_operator():
+    """The README calls `powershell` (5.1). `?.`, `?[`, `??`, `&&` and `||` exist only in 7 and make
+    5.1 refuse the whole file. NOT VERIFIED ON WINDOWS: there is no PowerShell here."""
+    scripts = [os.path.relpath(os.path.join(base, f), ROOT)
+               for base, dirs, files in os.walk(os.path.join(ROOT, "plaque_stats"))
+               for f in files if f.endswith(".ps1")]
+    assert "plaque_stats/build_exe/build_app.ps1" in [s.replace(os.sep, "/") for s in scripts]
+    for rel in scripts:
+        for line in _read(rel).splitlines():
+            code = "" if line.strip().startswith("#") else re.sub(r"\"[^\"]*\"|'[^']*'", "''", line)
+            assert not [op for op in ("?.", "?[", "??", "&&", "||") if op in code], (rel, line)
+    build = _read("plaque_stats/build_exe/build_app.ps1")
+    # single quotes: in double quotes PowerShell would print the variable's value, which is empty here
+    assert "throw 'No Python interpreter found. Set $env:PLAQUE_PY to your python.exe.'" in build
+    assert build.isascii()             # 5.1 reads a file without a BOM in the Windows code page

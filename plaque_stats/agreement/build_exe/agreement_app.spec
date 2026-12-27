@@ -3,7 +3,7 @@
 #
 # Build (from agreement/build_exe/):
 #   python -m PyInstaller --noconfirm --clean agreement_app.spec
-#   (from the plaqueapp environment; build_app.ps1 finds that interpreter for you)
+#   (with a Python that has PyInstaller, shiny, pandas, scipy and matplotlib; this folder has no build_app.ps1)
 # Output:
 #   dist/Plaque Agreement App/Plaque Agreement App.exe   (one-dir bundle; ship the whole folder)
 #

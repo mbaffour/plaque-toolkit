@@ -24,9 +24,15 @@ if (-not $Py) {
         if (Test-Path $cand) { $Py = $cand; break }
     }
 }
-if (-not $Py) { $Py = (Get-Command py -ErrorAction SilentlyContinue)?.Source }
-if (-not $Py) { $Py = (Get-Command python -ErrorAction SilentlyContinue)?.Source }
-if (-not $Py) { throw "No Python interpreter found. Set $env:PLAQUE_PY to your python.exe." }
+# L12 packaging-8: plain "if", not the "?" + "." operator of PowerShell 7. Windows PowerShell 5.1, which the
+# README's "powershell" command starts, cannot read that operator and rejects the whole file.
+foreach ($name in @("py", "python")) {
+    if (-not $Py) {
+        $found = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { $Py = $found.Source }
+    }
+}
+if (-not $Py) { throw 'No Python interpreter found. Set $env:PLAQUE_PY to your python.exe.' }
 Write-Host "==> Using interpreter: $Py"
 
 Write-Host "==> Building 'Plaque Stats App' with PyInstaller (this can take a few minutes)..."
