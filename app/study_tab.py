@@ -28,7 +28,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFontMetricsF
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QPushButton,
     QComboBox, QCheckBox, QFrame, QTreeWidget, QTreeWidgetItem, QHeaderView, QFileDialog,
@@ -37,10 +37,15 @@ from PySide6.QtWidgets import (
     QSizePolicy, QTableWidget, QTableWidgetItem, QInputDialog,
 )
 
-from app import study_jobs, style
+from app import study_jobs, style, warm_imports
 from app.messages import plain
-from app.widgets import PandasTableModel
+from app.widgets import PandasTableModel, _display
 from label_store import csv_cell, csv_name, csv_names
+
+
+WARM_UP_AFTER_MS = 500
+WARM_UP_TRIES = 120       # looks for the window every WARM_UP_AFTER_MS, for a minute (StudyTab._warm_up)
+FIT_CELLS = 10            # longest cells per column given to Qt to fit (StudyTab._set_table)
 
 
 def _stats_available():
@@ -710,6 +715,23 @@ class StudyTab(QWidget):
         lay.addWidget(self._build_analyse_card(), 1)
         self._building = False
         self._refresh_tree(dirty=False)
+        if self._stats_ok:                 # L12 perf-3: after the window has been shown and drawn
+            from PySide6.QtCore import QTimer
+            self._warm_up_tries = WARM_UP_TRIES
+            QTimer.singleShot(WARM_UP_AFTER_MS, self, self._warm_up)
+
+    def _warm_up(self):
+        """L12 perf-3 / perf-9: load SciPy in the background while nobody is waiting for it.
+        In the real app the first call comes too early: ui.launch() waits in QSplashScreen.finish(),
+        which runs timers, before it shows the window. So look again until the window is there. The
+        timer belongs to this tab and does not keep the app from quitting."""
+        if self.window().isVisible():
+            warm_imports.start()
+            return
+        self._warm_up_tries -= 1
+        if self._warm_up_tries > 0:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(WARM_UP_AFTER_MS, self, self._warm_up)
 
     # ---------------------------------------------------------------- actions
     def _bind(self, button, fn):
@@ -1863,6 +1885,7 @@ class StudyTab(QWidget):
         (CT-R1 F5: None / NA / 007 / 1.0 used to become nan / 7.0 / 1.0)."""
         src_df = df                      # keeps the file line numbers (attrs) for messages
         df = df.copy()
+        df.attrs = {}                    # L12 perf-10: pandas copies them again at every step
         df.columns = [str(c).strip().lower() for c in df.columns]
         if "group" not in df.columns:
             self._warn("The study file needs a 'group' column."); return
@@ -1905,42 +1928,52 @@ class StudyTab(QWidget):
                        "plaques). Fix these cells and load the file again."
                        % (source, len(bad), "; ".join(where), "; …" if len(bad) > 8 else ""))
             return
-        samples, plates, index = [], [], {}
-        for _, r in df.iterrows():
-            g = str(r["group"]).strip()
+        # L12 perf-10: plain lists, one per column, instead of a pandas row object per plaque (5 s
+        # for 200 000 rows). df.values gives the cells the types the rows had.
+        cells = df.values
+
+        def column(name):
+            return cells[:, df.columns.get_loc(name)].tolist()
+
+        def labels(name):
+            return [str(v).strip() for v in column(name)]
+        n_rows = len(df)
+        no_text, no_size = [""] * n_rows, [np.nan] * n_rows
+        rows = zip(labels("group"), labels(scol) if scol else no_text,
+                   labels(rcol) if rcol else ["plate1"] * n_rows,
+                   column(dcol) if dcol else no_size, column(acol) if acol else no_size,
+                   *[labels(c) if c in df.columns else no_text
+                     for c in ("source", "left_out_plaques", "left_out_why")])
+        samples, plates, index, known = [], [], {}, set()
+        for g, sg, rep, d, a, source_text, lo, why in rows:
             if not g:
                 continue
-            sg = str(r[scol]).strip() if scol else ""
-            rep = str(r[rcol]).strip() if rcol else "plate1"
-            d = r[dcol] if dcol else np.nan
-            a = r[acol] if acol else np.nan
-            if not any(x["group"] == g and x["subgroup"] == sg for x in samples):
+            if (g, sg) not in known:
+                known.add((g, sg))
                 samples.append({"group": g, "subgroup": sg})
             if rcol and not rep:
                 if d == d or a == a:
                     rep = "plate1"                  # values with a blank plate id: one pooled plate
                 else:
                     continue                         # an empty-sample placeholder row
-            key = (g, sg, rep)
-            if key not in index:
-                index[key] = {"group": g, "subgroup": sg, "replicate": rep, "diam": [], "area": [],
-                              "source": str(r["source"]).strip() if "source" in df.columns else "",
-                              "left_out": 0, "left_out_why": ""}
-                plates.append(index[key])
+            plate = index.get((g, sg, rep))
+            if plate is None:
+                plate = index[(g, sg, rep)] = {
+                    "group": g, "subgroup": sg, "replicate": rep, "diam": [], "area": [],
+                    "source": source_text, "left_out": 0, "left_out_why": ""}
+                plates.append(plate)
             # CT-R2 F7: the left-out account saved with the plate comes back with it
-            lo = str(r["left_out_plaques"]).strip() if "left_out_plaques" in df.columns else ""
-            if lo and not index[key]["left_out"]:
+            if lo and not plate["left_out"]:
                 try:
-                    index[key]["left_out"] = int(float(lo))
+                    plate["left_out"] = int(float(lo))
                 except ValueError:
                     pass
-            why = str(r["left_out_why"]).strip() if "left_out_why" in df.columns else ""
-            if why and not index[key]["left_out_why"]:
-                index[key]["left_out_why"] = why
+            if why and not plate["left_out_why"]:
+                plate["left_out_why"] = why
             if d == d:
-                index[key]["diam"].append(float(d))
+                plate["diam"].append(float(d))
             if a == a:
-                index[key]["area"].append(float(a))
+                plate["area"].append(float(a))
         self._samples, self._plates = samples, plates
         self._refresh_tree(dirty=False)
         self._dirty = False
@@ -1955,19 +1988,13 @@ class StudyTab(QWidget):
     def _bad_sizes(raw, num, mask, col):
         """CT-R2 F5: [(row, column, cell, why)] for the non-empty cells of a size column that are
         not a positive number (Load study used to drop text silently and analyse 0 and -1.0)."""
-        out = []
         txt = raw.astype(str).str.strip()
-        for i in range(len(raw)):
-            if mask is not None and not bool(mask.iloc[i]):
-                continue
-            cell = txt.iloc[i]
-            if not cell or pd.isna(raw.iloc[i]):
-                continue
-            v = num.iloc[i]
-            if v != v:
-                out.append((i, col, cell, "not a number"))
-            elif v <= 0:
-                out.append((i, col, cell, "zero or negative"))
+        text_only = num.isna()
+        bad = (text_only | (num <= 0)) & txt.ne("") & raw.notna()       # L12 perf-10: whole columns
+        if mask is not None:
+            bad &= mask.astype(bool)
+        out = [(int(i), col, txt.iloc[i], "not a number" if text_only.iloc[i] else "zero or negative")
+               for i in np.flatnonzero(bad.to_numpy())]
         return out
 
     # ================================================================ ANALYSIS
@@ -2207,6 +2234,8 @@ class StudyTab(QWidget):
         if len(self._plates) < 2:
             self._invalidate_analysis()
             self._warn("Add at least two plates (ideally ≥2 samples) before analyzing."); return
+        if not warm_imports.ready():       # L12 perf-3: the first Analyze loaded SciPy on this thread
+            self._off_thread(warm_imports.load)
         metric_key = self.metric_sel.currentData()
         vcol = self._column(metric_key)
         metric_name = "Diameter (mm)" if metric_key == "diam" else "Area (mm²)"
@@ -2871,12 +2900,32 @@ class StudyTab(QWidget):
 
     # ---------------------------------------------------------------- results helpers
     def _set_table(self, view, df):
-        model = view.model()
-        if isinstance(model, PandasTableModel):
-            model.set_dataframe(df if df is not None else pd.DataFrame())
+        df = df if df is not None else pd.DataFrame()
+        if not isinstance(view.model(), PandasTableModel):
+            view.setModel(PandasTableModel())
+        # L12 perf-3: Qt lays out every cell to find the column widths (it asks the model some seven
+        # times per cell: 2.6-4 s of frozen window for the 780 pairs of 40 samples). It gets the
+        # longest cells of each column to fit, then the whole table: the same widths.
+        if len(df) > FIT_CELLS:
+            view.model().set_dataframe(self._longest_cells(df, view.font()))
+            view.resizeColumnsToContents()
+            view.model().set_dataframe(df)
         else:
-            view.setModel(PandasTableModel(df))
-        view.resizeColumnsToContents()          # L12 UXA-15: the 95 % CI was cut off with "..."
+            view.model().set_dataframe(df)
+            view.resizeColumnsToContents()      # L12 UXA-15: the 95 % CI was cut off with "..."
+
+    @staticmethod
+    def _longest_cells(df, font):
+        """A table of FIT_CELLS rows holding the longest texts, as shown, of every column of df."""
+        metrics, columns = QFontMetricsF(font), []
+        for c in range(df.shape[1]):
+            rows = {}                                         # shown text -> its first row
+            for r, value in enumerate(df.iloc[:, c].tolist()):
+                rows.setdefault(_display(value, df.columns[c]), r)
+            top = [rows[t] for t in sorted(rows, key=metrics.horizontalAdvance)[-FIT_CELLS:]]
+            top += top[-1:] * (FIT_CELLS - len(top))          # fewer different texts than rows
+            columns.append(df.iloc[top, c].reset_index(drop=True))
+        return pd.concat(columns, axis=1)
 
     def _invalidate_analysis(self):
         """A change to the compiled samples makes a prior analysis stale — clear everything shown or

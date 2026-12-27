@@ -265,19 +265,27 @@ def check_out_links(out_dir, image_paths):
 LARGE_IMAGE_MP, TOO_LARGE_IMAGE_MP = 100, 1000
 
 
-def check_image_size(image_path):
-    """L12 S5: a file of a few KB can declare gigabytes of pixels. Read the size from the
-    header, before anything is decoded: warn from 100 megapixels (large flatbed scans are
-    real) and raise above 1000 megapixels. An unreadable header is left to the reader."""
+def header_size(image_path):
+    """(width, height) from the file's header, nothing decoded; None when it cannot be read."""
     limit = Image.MAX_IMAGE_PIXELS
     try:
         Image.MAX_IMAGE_PIXELS = None            # only the header is read here
         with Image.open(image_path) as im:
-            width, height = im.size
+            return im.size
     except Exception:
-        return
+        return None
     finally:
         Image.MAX_IMAGE_PIXELS = limit
+
+
+def check_image_size(image_path):
+    """L12 S5: a file of a few KB can declare gigabytes of pixels. Read the size from the
+    header, before anything is decoded: warn from 100 megapixels (large flatbed scans are
+    real) and raise above 1000 megapixels. An unreadable header is left to the reader."""
+    size = header_size(image_path)
+    if size is None:
+        return
+    width, height = size
     mp = width * height / 1e6
     if mp > TOO_LARGE_IMAGE_MP:
         raise ValueError("it declares %d x %d pixels (%.0f megapixels), above the limit of %d; "
@@ -1018,8 +1026,24 @@ def mean_gray_in_mask(gray, mask):
     return float(cv2.mean(gray, mask)[0])
 
 
-def estimate_lawn_gray(gray, dish_mask=None, exclude_masks=None):
-    """Median grey of the bacterial lawn (dish interior minus plaque regions)."""
+def mean_in_contour(img, contour):
+    """First-channel mean of ``img`` inside one filled contour: cv2.mean over a full-photo mask
+    of the contour, computed on its bounding box instead. The same pixels and the same value,
+    without a photo-sized mask per plaque (L12 perf-1). 0.0 for a contour wholly off the image."""
+    height, width = img.shape[:2]
+    x, y, w, h = cv2.boundingRect(contour)
+    x0, y0 = max(0, x - 2), max(0, y - 2)                    # 2 px of margin round the outline
+    x1, y1 = min(width, x + w + 2), min(height, y + h + 2)
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    mask = np.zeros((y1 - y0, x1 - x0), dtype="uint8")
+    cv2.drawContours(mask, [contour], -1, 255, -1, offset=(-x0, -y0))
+    return cv2.mean(img[y0:y1, x0:x1], mask)[0]
+
+
+def estimate_lawn_gray(gray, dish_mask=None, exclude_masks=None, exclude_contours=None):
+    """Median grey of the bacterial lawn (dish interior minus plaque regions). The plaques come as
+    full-photo masks, or (L12 perf-1: no mask per plaque) as contours filled into ONE mask."""
     if dish_mask is None:
         region = np.full(gray.shape[:2], 255, dtype="uint8")
     else:
@@ -1027,6 +1051,9 @@ def estimate_lawn_gray(gray, dish_mask=None, exclude_masks=None):
     if exclude_masks:
         for m in exclude_masks:
             region[m > 0] = 0
+    if exclude_contours is not None:
+        for c in exclude_contours:
+            cv2.drawContours(region, [np.asarray(c, dtype=np.int32)], -1, 0, -1)
     vals = gray[region > 0]
     if vals.size == 0:
         vals = gray.ravel()
@@ -1061,9 +1088,11 @@ def add_turbidity(orig_bgr, plate_df, green_df):
     if plate_df is not None and not plate_df.empty:
         big = plate_df['ENCL_DIAMETER_PXL'].idxmax()
         dish_mask = _mask_from_contour(gray.shape, plate_df.loc[big, 'HULL'])
-    plaque_masks = [_mask_from_contour(gray.shape, h) for h in green_df['HULL']]
-    lawn = estimate_lawn_gray(gray, dish_mask, plaque_masks)
-    means = [mean_gray_in_mask(gray, m) for m in plaque_masks]
+    # L12 perf-1: one mask per plaque, all held at once, took photo pixels x plaques bytes
+    # (2.5 GB for 8 megapixels and 300 plaques)
+    hulls = [np.asarray(h, dtype=np.int32) for h in green_df['HULL']]
+    lawn = estimate_lawn_gray(gray, dish_mask, exclude_contours=hulls)
+    means = [float(mean_in_contour(gray, h)) for h in hulls]
     green_df['MEAN_GRAY'] = [round(v, 2) for v in means]
     green_df['TURBIDITY_REL'] = [round(v, 3) for v in turbidity_indices(means, lawn)]
     return green_df
@@ -1482,10 +1511,7 @@ def renumerate_df(df):
 
 
 def get_mean_grey_colour(img, contour):
-    contour_mask = np.zeros(img.shape[:2], dtype="uint8")
-    contour_mask = cv2.drawContours(contour_mask, [contour], -1, 255, -1)
-    mean = cv2.mean(img, contour_mask)
-    return mean[0]
+    return mean_in_contour(img, contour)
 
 
 # --------------------------------------------------------------------------- #
