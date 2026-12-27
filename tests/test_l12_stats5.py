@@ -448,3 +448,38 @@ def test_stats15_a_log_axis_is_explained(argv, words, tmp_path):
         assert all((words in t) == (name == "log") and ("logarithmic" in t) == (name == "log") for t in texts)
     a, b = _outputs(tmp_path / "log"), _outputs(tmp_path / "lin")
     assert {k: v for k, v in a.items() if k.endswith(".csv")} == {k: v for k, v in b.items() if k.endswith(".csv")}
+
+
+# ------------------------------------------------------------------ stats-7: digits of small values
+def test_stats7_values_from_a_tenth_up_are_written_as_before():
+    r = np.random.default_rng(1)
+    for cen in list(10 ** r.uniform(-1, 9, 300)) + [0.1, -0.1, -3.456, 200554902.83]:
+        half = abs(cen) * 10 ** r.uniform(-6, 0)
+        assert ps._value_text(cen, cen - half, cen + half, 3, "sem") == "%.2f ± %.2f" % (cen, (cen + half) - cen)
+        assert ps._value_text(cen, cen - half, cen + half, 3, "ci95") == "%.2f (%.2f–%.2f)" % (cen, cen - half, cen + half)
+        assert ps._value_text(cen, cen, cen, 3, "none") == ps._short_value(cen) == "%.2f" % cen
+
+
+@pytest.mark.parametrize("cen,half,want", [
+    (0.002, 0.0003, "0.00200 ± 0.00030"), (0.05, 0.02, "0.050 ± 0.020"), (0.0996, 0.05, "0.100 ± 0.050"),
+    (-0.0042, 0.0011, "-0.0042 ± 0.0011"), (0.0, 0.004, "0.0000 ± 0.0040"), (0.02, 1e-18, "0.020 ± 0.000"),
+    (0.03, 0.4, "0.030 ± 0.400"), (0.0, 0.0, "0.00")])
+def test_stats7_small_values_show_two_significant_digits(cen, half, want):
+    hi = cen + half if half > 1e-17 else np.nextafter(cen, 1) if half else cen
+    assert ps._value_text(cen, cen - half, hi, 3, "sem") == want
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_stats7_the_sentence_and_the_labels_of_a_small_measure(grouped, tmp_path):
+    rows = ["group,host,replicate,od"]
+    for g, m in (("A", 0.002), ("B", 0.00004)):
+        rows += ["%s,%s,p%d,%.8f" % (("G", g, p, m * (1 + 0.05 * p)) if grouped else (g, "x", p, m * (1 + 0.05 * p)))
+                 for p in range(3) for _ in range(3)]
+    path = _write(tmp_path / "od.csv", "\n".join(rows) + "\n")
+    extra = ["--subgroup", "host"] if grouped else []
+    _cli(path, "--value", "od", *extra, "--formats", "svg", "--out", tmp_path / "a")
+    kind, fig = ("grouped_report", "grouped") if grouped else ("report", "violin")
+    sentence = [ln for ln in _text(tmp_path / "a" / (kind + "_od.md")).splitlines() if ln.startswith("> ")][0]
+    svg = _text(tmp_path / "a" / (fig + "_od.svg"))
+    assert "0.0021" in sentence and "0.000042" in sentence and "0.00 " not in sentence
+    assert ">0.0021<" in svg and ">0.000042<" in svg and ">0.00<" not in svg

@@ -3135,7 +3135,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
                 if hi > lo:
                     ax.plot([x0, x0], [lo, hi], color="#12211d", lw=_lw(opts, 1.1), zorder=7)
                 if show_val:
-                    ax.annotate("%.2f" % cen, (x0 + 0.21, cen), fontsize=vfs, fontweight="bold",
+                    ax.annotate(_short_value(cen), (x0 + 0.21, cen), fontsize=vfs, fontweight="bold",
                                 va="center", ha="left", color="#12211d", zorder=8,
                                 bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.75))
         else:                                             # -------- no replicates: bar on the plaques --------
@@ -3147,7 +3147,7 @@ def _plot_violin(df, order, opts, metric_name, posthoc):
                 ax.plot([x0, x0], [lo, hi], color="#33413c", lw=_lw(opts, 1.4), zorder=5)
                 ax.plot([x0 - 0.10, x0 + 0.10], [cen, cen], color="#12211d", lw=_lw(opts, 2.2), zorder=6)
                 if show_val:
-                    ax.annotate("%.2f" % cen, (x0 + 0.12, cen), fontsize=vfs, fontweight="bold",
+                    ax.annotate(_short_value(cen), (x0 + 0.12, cen), fontsize=vfs, fontweight="bold",
                                 va="center", ha="left", color="#12211d", zorder=8,
                                 bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.75))
         if ok_bar and hi == hi:
@@ -3316,15 +3316,34 @@ def _n_list(ns, unit):
     return ", ".join("%s %d" % (g, n) for g, n in ns.items()) + " " + _unit_word(unit)
 
 
+def _decimals(cen, *others):
+    """Decimals of a mean or median in a sentence or on the figure, and of what is written beside it: two,
+    as always, from 0.1 up; below that as many as give each of the values two significant digits
+    (L12 stats-7: 0.002 and 0.004 both read "0.00"). Values a million times smaller than the largest
+    (rounding noise) do not count."""
+    vals = [abs(float(v)) for v in (cen,) + others if v == v and math.isfinite(v)]
+    if not vals or abs(cen) >= 0.1:
+        return 2
+    small = [v for v in vals if 0 < v < 0.1 and v > 1e-6 * max(vals)]
+    return min(15, max([2] + [1 - int(math.floor(math.log10(v))) for v in small]))
+
+
+def _short_value(cen):
+    """The value label of the figure: "2.59", "0.0021"."""
+    return "%.*f" % (_decimals(cen), cen)
+
+
 def _value_text(cen, lo, hi, n, error):
     """'2.59 ± 0.06', '2.63 (2.41–2.82)' or '2.59' -- never '± nan' (CT-R1 SM-F10)."""
     if cen is None or cen != cen:
         return "n/a"
     if error in ("sd", "sem") and n is not None and n >= 2 and hi == hi and hi > cen:
-        return "%.2f ± %.2f" % (cen, hi - cen)
+        nd = _decimals(cen, hi - cen)
+        return "%.*f ± %.*f" % (nd, cen, nd, hi - cen)
     if error in ("ci95", "iqr") and lo == lo and hi == hi and hi > lo:
-        return "%.2f (%.2f–%.2f)" % (cen, lo, hi)
-    return "%.2f" % cen
+        nd = _decimals(cen, lo, hi)
+        return "%.*f (%.*f–%.*f)" % (nd, cen, nd, lo, nd, hi)
+    return _short_value(cen)
 
 
 def _centers_from(summ, omni, center, error):
@@ -3474,6 +3493,7 @@ def _paste_grouped(metric, comp, unit, control):
     if control is None:
         control = comp["control"].iloc[0]
     out = []
+    exact = getattr(comp, "attrs", {}).get("means") or {}        # (the table's means have 4 decimals)
     for g, sub in comp.groupby("group", sort=False):
         bits = []
         for _, r in sub.iterrows():
@@ -3484,8 +3504,13 @@ def _paste_grouped(metric, comp, unit, control):
                 ptxt = "Dunnett-adjusted " + p_text(p)
             else:
                 ptxt = "Holm-adjusted " + p_text(p)
+            m_ctrl, m_sub = exact.get((g, r["subgroup"]), (r["mean_control"], r["mean_subgroup"]))
+            if abs(m_sub) >= 0.1:                                # as always from the table's means
+                m_sub = r["mean_subgroup"]
+            if abs(m_ctrl) >= 0.1:
+                m_ctrl = r["mean_control"]
             bits.append("%s on %s vs %s on %s (%s on %s, %d vs %d %s, %s)"
-                        % (_num(r["mean_subgroup"]) + u, r["subgroup"], _num(r["mean_control"]) + u, control,
+                        % (_short_value(m_sub) + u, r["subgroup"], _short_value(m_ctrl) + u, control,
                            r["test"], on, int(r["n_subgroup"]), int(r["n_control"]), uw, ptxt))
         out.append("In %s, %s was %s." % (g, metric, "; ".join(bits)))
         out += ["(Note, %s, %s: %s.)" % (gg, s, c) for (gg, s), c in
@@ -3943,7 +3968,7 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
                         " (no replicate/plate column)" if not _unused_plate(df) else
                         " (the column %r was not used)" % _unused_plate(df)))
     warns += ["%s was not compared: %s." % x for x in _left_out(df, group_order, sub_order, control)]
-    rows, comps, no_spread = [], [], {}
+    rows, comps, no_spread, means = [], [], {}, {}
     for g in group_order:
         ctrl = src[(src["group"] == g) & (src["subgroup"] == control)]["value"].values.astype(float)
         dn_p, dn_ci = {}, {}
@@ -3987,6 +4012,7 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
                         if clause:
                             no_spread[(g, s)] = clause
                 mc, mm = float(np.mean(ctrl)), float(np.mean(vals))
+                means[(g, s)] = (mc, mm)
                 cd = float("nan") if rank else cohens_d(vals, ctrl)
                 comps.append({"group": g, "subgroup": s, "control": control,
                               "mean_control": round(mc, 4), "mean_subgroup": round(mm, 4),
@@ -4024,7 +4050,7 @@ def grouped_stats(df, group_order, sub_order, control, parametric="auto", unit="
         notes.append("Dunnett's test (each subgroup vs %s within its group, simultaneous 95 %% CIs) "
                      "assumes similar variances in all subgroups of a group." % control)
     comps_df.attrs["warnings"], comps_df.attrs["notes"] = warns, notes
-    comps_df.attrs["no_spread"] = no_spread
+    comps_df.attrs["no_spread"], comps_df.attrs["means"] = no_spread, means
     summ = pd.DataFrame(rows)
     if return_info:
         return summ, comps_df, unit, {"warnings": warns, "notes": notes}
@@ -4109,7 +4135,7 @@ def _plot_grouped(df, group_order, sub_order, control, opts, metric_name, comp):
                 if hi > lo:
                     ax.plot([x, x], [lo, hi], color="#12211d", lw=_lw(opts, 1.1), zorder=7)
                 if opts.get("show_value", True):             # the mean/median value, beside the crossbar
-                    ax.annotate("%.2f" % cen, (x + slot * 0.38, cen), ha="left", va="center",
+                    ax.annotate(_short_value(cen), (x + slot * 0.38, cen), ha="left", va="center",
                                 fontsize=_pt(opts, 7.5), fontweight="bold", color="#12211d", zorder=8,
                                 bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="#cdd6d1", lw=_lw(opts, 0.6), alpha=0.9))
                 if hi == hi:
