@@ -1324,6 +1324,23 @@ def _report_few(s):
 NA_FEW = "n/a (needs %d pairs)" % VERDICT_MIN_N
 
 
+def refuse_links(out, suf, formats):
+    """L12 security-1: stop before anything is written when a file this run writes is a symbolic
+    link: writing through it overwrites the file it points at. The rule and the words of
+    plaque_size_tool.check_out_links, repeated because this tool is shipped on its own."""
+    names = ["agreement_stats_%s.csv" % suf, "agreement_report_%s.md" % suf, "run_config_%s.json" % suf]
+    for part in ("", "_A_method_comparison", "_B_bland_altman"):
+        base = "agreement_%s%s" % (suf, part)
+        names += ["%s.%s" % (base, f) for f in formats] + [base + "_legend_text.txt"]
+        names += ["%s_legend_key.%s" % (base, str(f).lstrip(".")) for f in formats]
+    for name in names:
+        path = os.path.join(out, name)
+        if os.path.islink(path):
+            raise SystemExit("agreement.py: error: %s is a symbolic link, so writing there would "
+                             "change the file it points to; remove the link or choose another "
+                             "folder with --out." % path)
+
+
 def run(args):
     df, rnote = read_paired(args["data"])
     num = _numeric_cols(df)
@@ -1357,8 +1374,10 @@ def run(args):
 
     unit = "mm" if convert else args["unit"]; what = args["what"]
     lt, lm = args["label_tool"], args["label_manual"]
-    out = args["out"]; os.makedirs(out, exist_ok=True)
     suf = _safe(what)
+    out = args["out"]
+    refuse_links(out, suf, args["formats"])
+    os.makedirs(out, exist_ok=True)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     # figures (multi-format, editable vectors): the combined panel AND each panel on its own,

@@ -1,0 +1,193 @@
+"""L12 apps5: the whole-tool review of 2026-12-27, the desktop app, the web apps and small tools."""
+import csv
+import os
+import shutil
+import stat
+import subprocess
+import sys
+
+import cv2
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SAMPLE = os.path.join(ROOT, "app", "resources", "sample.tif")
+AGREE = os.path.join(ROOT, "plaque_stats", "agreement")
+
+needs_links = pytest.mark.skipif(sys.platform.startswith("win"), reason="making a link needs rights")
+
+
+# ------------------------------------------------------------ security-1: planted links
+def _plant(folder, name, victim="victim.txt"):
+    """`folder`/`name` is a link to a file outside `folder`; returns that file."""
+    os.makedirs(str(folder), exist_ok=True)
+    v = os.path.join(os.path.dirname(str(folder)), victim)
+    with open(v, "w") as fh:
+        fh.write("PRECIOUS")
+    os.symlink(v, os.path.join(str(folder), name))
+    return v
+
+
+def _intact(victim):
+    with open(victim) as fh:
+        return fh.read() == "PRECIOUS"
+
+
+def _cli(*args, **kw):
+    return subprocess.run([sys.executable, "-B"] + list(args), capture_output=True, text=True,
+                          env=dict(os.environ, MPLBACKEND="Agg", QT_QPA_PLATFORM="offscreen"), **kw)
+
+
+@needs_links
+def test_summarize_refuses_a_linked_summary(tmp_path):
+    import summarize_plates
+    out = tmp_path / "out"
+    v = _plant(out, "summary.csv")
+    (out / "data-green-P1.csv").write_text("INDEX_COL,DIAMETER_MM,AREA_MM2\n1,1.5,1.7\n")
+    r = _cli(os.path.join(ROOT, "summarize_plates.py"), "-o", str(out))
+    assert r.returncode == 1 and _intact(v)
+    assert r.stderr.strip() == (
+        "ERROR: %s is a symbolic link, so writing there would change the file it points to; "
+        "remove the link or choose another folder with -o." % (out / "summary.csv"))
+    with pytest.raises(OSError, match="is a symbolic link"):
+        summarize_plates.summarize(str(out))
+    assert _intact(v)
+    os.remove(str(out / "summary.csv"))
+    assert _cli(os.path.join(ROOT, "summarize_plates.py"), "-o", str(out)).returncode == 0
+
+
+def _agree(out, *more):
+    return _cli(os.path.join(AGREE, "agreement.py"), os.path.join(AGREE, "example_agreement.csv"),
+                "--out", str(out), "--what", "d", "--formats", "png", *more)
+
+
+@needs_links
+def test_agreement_refuses_every_linked_output_before_it_writes(tmp_path):
+    good = _agree(tmp_path / "good")
+    assert good.returncode == 0, good.stderr
+    names = sorted(os.listdir(str(tmp_path / "good")))
+    assert "agreement_stats_d.csv" in names and "run_config_d.json" in names and len(names) == 12
+    sys.path.insert(0, AGREE)
+    try:
+        import agreement as ag
+    finally:
+        sys.path.remove(AGREE)
+    for name in names:                              # every file a run really writes is checked
+        folder = tmp_path / ("x_" + name)
+        _plant(folder, name)
+        with pytest.raises(SystemExit) as e:
+            ag.refuse_links(str(folder), "d", ["png"])
+        assert str(folder / name) in str(e.value)
+    out = tmp_path / "case" / "out"
+    v = _plant(out, "agreement_stats_d.csv")
+    r = _agree(out)
+    assert r.returncode == 1 and _intact(v) and os.listdir(str(out)) == ["agreement_stats_d.csv"]
+    assert r.stderr.strip().endswith("is a symbolic link, so writing there would change the file it "
+                                     "points to; remove the link or choose another folder with --out.")
+
+
+@needs_links
+def test_the_label_store_never_writes_through_a_planted_temporary_file(tmp_path):
+    import label_store as ls
+    store = tmp_path / "store"
+    v = _plant(store, "catalog.csv.tmp")
+    for i in range(2):                              # a new catalog, then one more row
+        ls.file_into_store({"image": "a.png"}, [{"index": i, "x_px": 1}], None, root=str(store))
+    assert _intact(v) and os.path.islink(str(store / "catalog.csv.tmp"))
+    assert ls.catalog_summary(str(store))[:2] == (2, 2)
+    assert sorted(os.listdir(str(store))) == ["catalog.csv", "catalog.csv.tmp", "images", "labels"]
+    plain = tmp_path / "plain"                      # a shared store stays readable for the others
+    plain.write_text("")
+    assert stat.S_IMODE(os.stat(str(store / "catalog.csv")).st_mode) == stat.S_IMODE(
+        os.stat(str(plain)).st_mode)
+
+
+def _circle(x=60.0, y=60.0, r=12.0):
+    return {"source": "auto", "kind": "circle", "center": (x, y), "radius": r,
+            "area_pxl": float(np.pi * r * r)}
+
+
+@needs_links
+def test_the_click_editor_save_refuses_a_linked_output(tmp_path):
+    import plaque_gui as pg
+    img = np.full((200, 200, 3), 120, np.uint8)
+    args = ([_circle()], img, "p1.png")
+    good = tmp_path / "good"
+    pg.save_results(args[0], img, "p1.png", str(good), 0.05, write_key=True)
+    names = sorted(os.listdir(str(good)))
+    assert names == ["data-green-p1.csv", "out_p1.png", "out_p1_legend_key.png",
+                     "out_p1_legend_text.txt", "run_metadata.json"]
+    for name in names:
+        out = tmp_path / ("x_" + name) / "out"
+        v = _plant(out, name)
+        with pytest.raises(pg.LinkedOutputError) as e:
+            pg.save_results(args[0], img, "p1.png", str(out), 0.05, write_key=True)
+        assert str(e.value) == (
+            "%s is a symbolic link, so writing there would change the file it points to; remove "
+            "the link or choose another folder." % (out / name))
+        assert _intact(v) and os.listdir(str(out)) == [name]
+    link = tmp_path / "chosen"                      # the folder itself may be a link
+    os.symlink(str(good), str(link))
+    assert pg.save_results(args[0], img, "p1.png", str(link), 0.05)[2] == 1
+
+
+@needs_links
+def test_the_click_editor_stops_before_editing_and_survives_a_late_link(tmp_path, capsys, monkeypatch):
+    import plaque_gui as pg
+    out = tmp_path / "out"
+    v = _plant(out, "out_sample.tif")
+    r = _cli(os.path.join(ROOT, "plaque_gui.py"), "-i", SAMPLE, "-p", "90", "-o", str(out), "--selftest")
+    assert r.returncode == 1 and _intact(v) and "Auto-detected" not in r.stdout
+    assert r.stderr.strip().startswith("ERROR: ") and "with -o." in r.stderr
+    from matplotlib.figure import Figure
+    img = np.full((200, 200, 3), 120, np.uint8)
+    ed = pg.PlaqueEditor(img, img, img[:, :, 0], [_circle()], 0.05, "sample.tif", str(out), fig=Figure())
+    ed._save()
+    assert ed.ax.get_title().startswith("NOT SAVED: a file in the output folder is a link")
+    assert "out_sample.tif is a symbolic link" in capsys.readouterr().out and _intact(v)
+
+
+@pytest.fixture
+def tab(qtbot, tmp_path, monkeypatch):
+    """The Measure tab with one small plate, nothing on the user's disk or screen touched."""
+    pytest.importorskip("pytestqt")
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from app import ui
+    monkeypatch.setenv("PLAQUE_NO_SMALL_CHECK", "1")
+    monkeypatch.setenv("PLAQUE_TRAINING_DIR", str(tmp_path / "store"))
+    for name in ("information", "warning", "critical", "question"):
+        monkeypatch.setattr(QMessageBox, name, staticmethod(lambda *a, **k: QMessageBox.Ok))
+    monkeypatch.setattr(ui.MeasureTab, "_start_small_check", lambda self: None)
+    win = ui.MainWindow()
+    qtbot.addWidget(win)
+    t = win.measure_tab
+    p = tmp_path / "photos" / "p1.tif"
+    p.parent.mkdir()
+    shutil.copy(SAMPLE, str(p))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **k: (str(p), "")))
+    t.open_btn.click()
+    qtbot.waitUntil(lambda: not t.busy and t.editor is not None, timeout=120000)
+    return t
+
+
+@needs_links
+@pytest.mark.parametrize("what,name", [
+    ("export_all", "data_p1.csv"), ("export_all", "figure_p1.png"), ("export_all", "run_metadata.json"),
+    ("export_all", "figure_p1_legend_text.txt"), ("save", "data-green-p1.csv"), ("save", "out_p1.tif")])
+def test_measure_saves_refuse_a_linked_output_and_say_so(tab, monkeypatch, what, name):
+    from app import messages, ui
+    out = tab.editor.out_dir
+    v = _plant(out, name)
+    shown = []
+    monkeypatch.setattr(messages, "show_error", lambda _p, title, text, details="", other_folder=None:
+                        shown.append((title, text, other_folder is not None)))
+    monkeypatch.setattr(ui, "_ask_other_folder", lambda _p, text: shown.append(("ask", text, True)) and False)
+    getattr(tab, what)()
+    assert _intact(v) and os.listdir(out) == [name]
+    (title, text, other), = shown
+    assert os.path.join(out, name) in text and "link" in text and "choose another" in text and other
+    assert "unexpected" not in text
+    os.remove(os.path.join(out, name))
+    getattr(tab, what)()
+    assert os.path.isfile(os.path.join(out, name)) and _intact(v)

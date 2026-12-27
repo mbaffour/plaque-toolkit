@@ -1899,8 +1899,11 @@ class MeasureTab(QWidget):
             if folder:
                 self._use_out(folder)
                 again()
-        text, details = messages.folder_save_error(
-            exc, "the results of %s" % os.path.basename(self.image_path), self.editor.out_dir)
+        if isinstance(exc, (batch_measure.OutputFolderError, engine_api.pgui.LinkedOutputError)):
+            text, details = str(exc), messages.exception_text(exc)   # says it all (L12 security-1)
+        else:
+            text, details = messages.folder_save_error(
+                exc, "the results of %s" % os.path.basename(self.image_path), self.editor.out_dir)
         messages.show_error(self, title, text, details, other_folder=other)
 
     def _save_results(self):

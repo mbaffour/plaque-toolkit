@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 
 SCHEMA = "plaque-groundtruth-v1"
 CATALOG_COLS = ["date", "label_id", "sample", "replicate", "image", "image_stored", "label_json",
@@ -167,13 +168,17 @@ def _append_to_catalog(cat, row):
     older header is brought up to date and no row lands under the wrong column (L12 ROB-F17)."""
     header, rows = _read_catalog(cat) if os.path.exists(cat) else ([], [])
     cols = CATALOG_COLS + [h for h in header if h not in CATALOG_COLS]
-    tmp = cat + ".tmp"
-    with open(tmp, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow([csv_cell(c) for c in cols])                     # L12 V-security-3
-        for r in rows + [row]:
-            w.writerow([csv_cell(v) for v in [r.get(c, "") for c in cols] + r.get(None, [])])
-    os.replace(tmp, cat)
+    # L12 security-1: in a new folder with a random name, as Batch writes its tables
+    # (app/batch_measure._write_csv_atomic): a fixed "catalog.csv.tmp" could be a link somebody
+    # left in a shared store, and was written through
+    with tempfile.TemporaryDirectory(prefix=".tmp_catalog.", dir=os.path.dirname(cat)) as staging:
+        tmp = os.path.join(staging, "catalog.csv")
+        with open(tmp, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow([csv_cell(c) for c in cols])                 # L12 V-security-3
+            for r in rows + [row]:
+                w.writerow([csv_cell(v) for v in [r.get(c, "") for c in cols] + r.get(None, [])])
+        os.replace(tmp, cat)
 
 
 def store_root():
