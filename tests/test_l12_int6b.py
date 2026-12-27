@@ -92,6 +92,66 @@ def test_a_size_far_above_pillows_limit_is_read_without_lifting_the_limit(tmp_pa
                             "1000; measure a smaller copy of the image")
 
 
+def _checking_itself(kind, width, height, disposal=0):
+    """A small file whose reader compares the size with Pillow's limit while it opens the file."""
+    import io
+    import struct
+    import zlib
+    from PIL import Image
+    if kind == "gbr":
+        return struct.pack(">IIIII", 30, 2, width, height, 1) + b"GIMP" + struct.pack(">I", 10) + b"x" * 60
+    if kind == "gif":                               # a 64 x 48 canvas, the size is in the first frame
+        buf = io.BytesIO()
+        Image.new("L", (64, 48), 90).save(buf, "GIF")
+        b = bytearray(buf.getvalue())
+        at = b.index(b",", 13 + (3 << ((b[10] & 7) + 1) if b[10] & 128 else 0))
+        b[at + 5:at + 9] = struct.pack("<HH", width, height)
+        if disposal:
+            b[at:at] = b"!\xf9\x04" + bytes([disposal << 2, 0, 0, 0]) + b"\0"
+        return bytes(b)
+    if kind == "ico bitmap":                        # its height counts the picture and its mask
+        inside = struct.pack("<IiiHHIIiiII", 40, width, 2 * height, 1, 1, 0, 0, 0, 0, 2, 2) + b"\0" * 99
+    else:
+        def chunk(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+        inside = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 1, 0, 0, 0, 0))
+                  + chunk(b"IDAT", zlib.compress(b"\0" * 99)) + chunk(b"IEND", b""))
+    return struct.pack("<HHHBBBBHHII", 0, 1, 1, 64, 48, 0, 0, 1, 1, len(inside), 22) + inside
+
+
+@pytest.mark.parametrize("kind", ["gif", "gif disposal", "gbr", "ico bitmap", "ico png"])
+def test_a_reader_with_its_own_size_check_does_not_hide_the_size(tmp_path, monkeypatch, capsys, kind):
+    """int6b-repair item 1: the reader stopped at Pillow's limit, the size was "unknown", and the
+    warning (400 megapixels) and the refusal (1200) were gone."""
+    import warnings
+    from PIL import Image
+    limit = Image.MAX_IMAGE_PIXELS
+    filled = []                             # "disposal 2" filled a frame of that size at 9242e7e
+    fill = Image.core.fill
+    monkeypatch.setattr(Image.core, "fill", lambda *a: filled.append(a[1]) or fill(*a))
+
+    def file(width, height):
+        p = tmp_path / ("%d.png" % width)
+        p.write_bytes(_checking_itself(kind.split(" dis")[0], width, height, 2 * ("disposal" in kind)))
+        return str(p)
+    big = file(20000, 20000)
+    with pytest.raises(Image.DecompressionBombError):
+        Image.open(big)
+    assert pst.header_size(big) == (20000, 20000)
+    pst.check_image_size(big)
+    assert capsys.readouterr().out == (
+        "  WARNING: large image, 20000 x 20000 pixels (400 megapixels); measuring it needs a lot of "
+        "memory and time.\n")
+    with pytest.raises(ValueError) as e:
+        pst.check_image_size(file(40000, 30000))
+    assert str(e.value) == ("it declares 40000 x 30000 pixels (1200 megapixels), above the limit of "
+                            "1000; measure a smaller copy of the image")
+    assert max(filled, default=(0, 0)) <= (64, 48) and Image.MAX_IMAGE_PIXELS == limit
+    with warnings.catch_warnings():         # from 90 to 179 megapixels Pillow only warns
+        warnings.simplefilter("error")
+        assert pst.header_size(file(12000, 10000)) == (12000, 10000)
+
+
 def test_the_header_size_is_the_one_pillow_reports(tmp_path):
     from PIL import Image
     pics = [SAMPLE, os.path.join(ROOT, "app", "resources", "sample.heic")]

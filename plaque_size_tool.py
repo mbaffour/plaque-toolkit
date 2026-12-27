@@ -266,6 +266,30 @@ def check_out_links(out_dir, image_paths):
 LARGE_IMAGE_MP, TOO_LARGE_IMAGE_MP = 100, 1000
 
 
+def _reader_size(reader, fp, name):
+    """The size one of Pillow's format readers reports for an open file.
+
+    The GIF, GBR (brush) and ICO readers compare the size with Pillow's limit themselves, while
+    the file is opened. The size is known by then, so it is taken from the unfinished picture
+    (L12 int6b-repair): "size unknown" would silence the warning and the refusal below."""
+    if not isinstance(reader, type):                     # JPEG: a function, without such a check
+        return reader(fp, name).size
+    im = reader.__new__(reader)
+    try:
+        im.__init__(fp, name)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+        icon = getattr(im, "ico", None)
+        if icon is not None:                             # the size of the picture inside the icon
+            first = icon.entry[0]                        # a dictionary in older Pillow versions
+            at = first["offset"] if isinstance(first, dict) else first.offset
+            fp.seek(at)
+            is_png = fp.read(4) == b"\x89PNG"
+            fp.seek(at)
+            width, height = Image.OPEN["PNG" if is_png else "DIB"][0](fp, name).size
+            return width, height if is_png else height // 2      # a bitmap has its mask below it
+    return im.size
+
+
 def header_size(image_path):
     """(width, height) from the file's header, nothing decoded; None when it cannot be read.
 
@@ -285,7 +309,7 @@ def header_size(image_path):
                         fits = not accept or accept(prefix)
                         if fits and not isinstance(fits, str):      # str: why it cannot be read
                             fp.seek(0)
-                            return reader(fp, os.fspath(image_path)).size
+                            return _reader_size(reader, fp, os.fspath(image_path))
                     except (SyntaxError, IndexError, TypeError, struct.error):
                         pass                                        # not this format after all
     except Exception:
