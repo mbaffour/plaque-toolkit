@@ -504,3 +504,66 @@ def test_perf10_the_message_still_names_the_line_of_the_file(tab, tmp_path):
     assert "line 5: diameter_mm 'oops' (not a number)" in tab.err.text()
     assert "line 6: diameter_mm '0' (zero or negative)" in tab.err.text()
     assert df.attrs["line_numbers"] == [4, 5, 6]
+
+
+# ------------------------------------------------------------------ perf-3 the table of many pairs
+def _pairs(n, seed=1):
+    """A comparisons table as the Comparisons tab shows it; the longest cells sit far down."""
+    rng = np.random.default_rng(seed)
+
+    def num():
+        return rng.normal(0, 3, n).round(4)
+    d = pd.DataFrame({
+        "sample A": ["S%02d" % i for i in rng.integers(0, 40, n)],
+        "sample B": ["phage WiW %d" % i for i in rng.integers(0, 40, n)],
+        "mean A": num(), "difference": num(),
+        "95% CI": ["[%.3g, %.3g]" % (a, b) for a, b in zip(num(), num())],
+        "p (adjusted)": rng.choice(["< 0.001", "0.123", "n/a"], n),
+        "signif": rng.choice(["***", "ns", ""], n)})
+    if n > 60:
+        d.loc[n - 40, "sample A"] = "WWWiii \u2014 \u00c5ngstr\u00f6m \u0394fliC"
+        d.loc[n - 50, "mean A"] = np.nan
+        d.loc[n - 45, "95% CI"] = "[-0.000123, 1.23e+04]"
+    return d
+
+
+@pytest.mark.parametrize("sheet", [False, True])
+def test_perf3_table_columns_have_the_widths_qt_would_give(qtbot, sheet):
+    """Hidden tables (the Comparisons tab is behind the first one while Analyze runs)."""
+    from PySide6.QtWidgets import QApplication
+    from app import study_tab, style
+    app = QApplication.instance()
+    before = app.styleSheet()
+    app.setStyleSheet(style.get_stylesheet("light") if sheet else "")
+    try:
+        new, qt = study_tab.StudyTab(), study_tab.StudyTab()
+        qtbot.addWidget(new); qtbot.addWidget(qt)
+        for n in (0, 1, 3, 780, 66, 0, 200):
+            d = _pairs(n, seed=n)
+            new._set_table(new.tbl_cmp, d)
+            qt.tbl_cmp.model().set_dataframe(d)
+            qt.tbl_cmp.resizeColumnsToContents()
+            assert ([new.tbl_cmp.columnWidth(c) for c in range(d.shape[1])]
+                    == [qt.tbl_cmp.columnWidth(c) for c in range(d.shape[1])]), n
+            # the whole table is there: same cells, same order, same text
+            m, q = new.tbl_cmp.model(), qt.tbl_cmp.model()
+            assert m.rowCount() == n and m.dataframe().equals(d)
+            for r in range(0, n, 37):
+                assert [m.index(r, c).data() for c in range(7)] == [q.index(r, c).data() for c in range(7)]
+        new._set_table(new.tbl_cmp, None)
+        assert new.tbl_cmp.model().rowCount() == 0
+    finally:
+        app.setStyleSheet(before)
+
+
+def test_perf3_qt_is_not_asked_for_every_cell(tab, monkeypatch):
+    from app.widgets import PandasTableModel
+    asked, real = [], PandasTableModel.data
+    monkeypatch.setattr(PandasTableModel, "data", lambda self, i, role=0: asked.append(1) or real(self, i, role))
+    d = _pairs(780)
+    tab.tbl_cmp.model().set_dataframe(d)
+    tab.tbl_cmp.resizeColumnsToContents()
+    whole = len(asked)
+    asked.clear()
+    tab._set_table(tab.tbl_cmp, d)
+    assert whole > 780 * 7 and len(asked) < whole / 5, (whole, len(asked))

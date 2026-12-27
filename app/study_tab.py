@@ -28,7 +28,7 @@ import zipfile
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFontMetricsF
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QPushButton,
     QComboBox, QCheckBox, QFrame, QTreeWidget, QTreeWidgetItem, QHeaderView, QFileDialog,
@@ -39,11 +39,12 @@ from PySide6.QtWidgets import (
 
 from app import study_jobs, style, warm_imports
 from app.messages import plain
-from app.widgets import PandasTableModel
+from app.widgets import PandasTableModel, _display
 from label_store import csv_cell, csv_name, csv_names
 
 
 WARM_UP_AFTER_MS = 500
+FIT_CELLS = 10            # longest cells per column given to Qt to fit (StudyTab._set_table)
 
 
 def _stats_available():
@@ -2889,12 +2890,31 @@ class StudyTab(QWidget):
 
     # ---------------------------------------------------------------- results helpers
     def _set_table(self, view, df):
-        model = view.model()
-        if isinstance(model, PandasTableModel):
-            model.set_dataframe(df if df is not None else pd.DataFrame())
+        df = df if df is not None else pd.DataFrame()
+        if not isinstance(view.model(), PandasTableModel):
+            view.setModel(PandasTableModel())
+        # L12 perf-3: Qt lays out every cell to find the column widths (it asks the model some seven
+        # times per cell: 2.6-4 s of frozen window for the 780 pairs of 40 samples). It gets the
+        # rows with the longest texts to fit, then the whole table: the same widths.
+        longest = self._longest_rows(df, view.font())
+        if len(longest) < len(df):
+            view.model().set_dataframe(df.iloc[longest])
+            view.resizeColumnsToContents()
+            view.model().set_dataframe(df)
         else:
-            view.setModel(PandasTableModel(df))
-        view.resizeColumnsToContents()          # L12 UXA-15: the 95 % CI was cut off with "..."
+            view.model().set_dataframe(df)
+            view.resizeColumnsToContents()      # L12 UXA-15: the 95 % CI was cut off with "..."
+
+    @staticmethod
+    def _longest_rows(df, font):
+        """Positions of the rows that hold the FIT_CELLS longest texts of a column, as shown."""
+        metrics, keep = QFontMetricsF(font), set()
+        for c in range(df.shape[1]):
+            rows = {}                                         # shown text -> its first row
+            for r, value in enumerate(df.iloc[:, c].tolist()):
+                rows.setdefault(_display(value, df.columns[c]), r)
+            keep.update(rows[t] for t in sorted(rows, key=metrics.horizontalAdvance)[-FIT_CELLS:])
+        return sorted(keep)
 
     def _invalidate_analysis(self):
         """A change to the compiled samples makes a prior analysis stale — clear everything shown or
