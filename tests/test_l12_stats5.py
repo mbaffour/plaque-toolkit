@@ -133,6 +133,10 @@ RULES = {
     "d,ddd and 1,8263": (["2,345", "1,8263", "1,999", "2,111"], {}, [2.345, 1.8263, 1.999, 2.111], "Decimal commas",
                          [2.345, 1.8263, 1.999, 2.111], "Decimal commas"),
     "d,ddd, 1,5 and 950.5": (["2,345", "1,5", "950.5", "150"], {}, REFUSED, "", REFUSED, ""),
+    "d,ddd and 950.5; another column 1,5": (["1,210", "950.5", "1,105", "87"], COMMAS, [1210, 950.5, 1105, 87], "1,210 = 1210",
+                                            REFUSED, ""),
+    "d,ddd and 1,5; another column 0.5": (["2,345", "1,5", "12,25", "950"], POINTS, [2.345, 1.5, 12.25, 950], "Decimal commas",
+                                          [2.345, 1.5, 12.25, 950], "Decimal commas"),
     "1,234,567 alone": (["1,234,567", "950", "870", "990"], {}, [1234567, 950, 870, 990], "thousands",
                         [1234567, 950, 870, 990], "thousands"),
     # d.ddd
@@ -194,6 +198,14 @@ def test_stats1_an_ambiguous_column_stops_only_the_analysis_that_uses_it(tmp_pat
     with pytest.raises(ps.StatsError, match="ambiguous"):
         _cli(path, "--value", "area", "--out", tmp_path / "o")
     assert not (tmp_path / "o").exists()                                   # before any file is written
+
+
+def test_stats1_a_text_frame_without_a_file_never_guesses(tmp_path):
+    """A DataFrame of text has no other columns to ask (read_table() notes them): d,ddd is refused."""
+    frame = pd.DataFrame({"group": list("ABAB"), "replicate": ["p0", "p0", "p1", "p1"], "area": C3_INT, "d": COMMAS["d"]})
+    with pytest.raises(ps.StatsError, match="ambiguous"):
+        ps.normalize(frame, "group", "area", "replicate", "metric")
+    assert list(ps.normalize(frame, "group", "d", "replicate", "metric")[0]["value"]) == [1.5, 2.5, 1.7, 1.9]
 
 
 def test_stats1_text_cells_of_a_workbook_follow_the_same_rules(tmp_path):
@@ -1062,6 +1074,8 @@ testServer(app, {
     one$area <- seen()
     session$setInputs(value = "d", metric = "d"); one$other <- seen()
     one$omni <- tryCatch(output$omni, error = conditionMessage)
+    session$setInputs(log_y = TRUE); one$log <- tryCatch(output$key_text, error = conditionMessage); session$setInputs(log_y = FALSE)
+    one$lin <- tryCatch(output$key_text, error = conditionMessage)
     session$setInputs(value = "area", metric = "area"); one$again <- seen()
     out[[length(out) + 1]] <<- one
   }
@@ -1085,6 +1099,8 @@ def test_the_r_app_shows_the_refusal_in_place_of_every_result_and_goes_on(rscrip
     for state in ("area", "again"):
         assert {o: w[state][o] for o in results} == dict.fromkeys(results, text)
     assert set(w["other"].values()) == {"shown"} and w["omni"].startswith("Welch t-test: p = ")
+    log_said = "The y axis is logarithmic, but the means and tests are on the untransformed values (arithmetic, not geometric means)."
+    assert log_said in w["log"] and "logarithmic" not in w["lin"]                  # stats-15, in the running app
     # a LONG file: the metric menu, and the same refusal for each of its metrics
     assert '<select id="metric"' in got[1]["menu"]
     for state in ("area", "other"):
