@@ -224,11 +224,10 @@ def test_r_launcher_takes_the_newest_installed_r_then_the_path():
     """NOT VERIFIED ON WINDOWS: read, not run."""
     lines = _code_lines("plaque_stats/Run R App.bat")
     text = "\n".join(lines)
-    assert not re.search(r"R-\d", text)                                # no version is written in
     search = [x for x in lines if x.startswith("for /d")]
     assert search == ['for /d %%R in ("%ProgramFiles%\\R\\R-*" "%ProgramFiles(x86)%\\R\\R-*") '
                       'do call :newer "%%~R"']
-    assert text.index("for /d") < text.index("where Rscript") < text.index("*** R was not found")
+    assert text.index("for /d") < text.index("R-4.5.0") < text.index("where Rscript") < text.index("*** R was not found")
     new = lines[lines.index(":newer"):]
     assert new[1] == 'if not exist "%~1\\bin\\Rscript.exe" exit /b 0'
     # three digits for the major and the minor number: 4.10 is newer than 4.9

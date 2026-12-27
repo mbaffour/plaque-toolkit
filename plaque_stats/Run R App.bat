@@ -25,11 +25,14 @@ echo.
 
 
 rem L12 packaging-9: the newest R-x.y.z folder under either Program Files, whatever its version;
-rem then Rscript on the PATH. (It used to look for R 4.5.0 only.)
+rem then Rscript on the PATH.
 set "RSCRIPT="
 set "RBEST="
 for /d %%R in ("%ProgramFiles%\R\R-*" "%ProgramFiles(x86)%\R\R-*") do call :newer "%%~R"
 if defined RSCRIPT goto :haveR
+rem the one place it looked before, kept as a fallback
+set "RSCRIPT=C:\Program Files\R\R-4.5.0\bin\Rscript.exe"
+if exist "%RSCRIPT%" goto :haveR
 
 
 
