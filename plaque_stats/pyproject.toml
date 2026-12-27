@@ -13,6 +13,9 @@ description = "Publication-ready violin plots + statistics for grouped plaque me
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
+# L12 packaging-10: setuptools puts the LICENSE file beside this one into the wheel by itself
+# (its default license-files pattern). It is a copy of the toolkit's LICENSE: a path outside this
+# folder is not allowed here, and the folder is also used on its own.
 authors = [{ name = "Michael Baffour Awuah", email = "jrrmicrolab@gmail.com" }]
 keywords = ["plaque", "phage", "virology", "violin-plot", "statistics", "microbiology"]
 classifiers = [

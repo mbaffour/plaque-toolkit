@@ -259,3 +259,19 @@ def test_macos_build_says_which_environment_it_needs(tmp_path, have_conda):
     assert r.stdout.index("ultralytics\n") < r.stdout.index("pip install 'numpy<2'")
     other = _run_build_macos(tmp_path, {"PLAQUE_ENV": "mine"})
     assert "conda create -n mine python=3.11 -y" in other.stdout
+
+
+# --------------------------------------------------------------- packaging-10: wording and licence
+def test_plaque_stats_package_folder_holds_the_toolkits_licence():
+    """setuptools takes LICENSE from the project folder by itself, unless license-files is set."""
+    assert _read("plaque_stats/LICENSE") == _read("LICENSE")
+    keys = [x.split("=")[0].strip() for x in _read("plaque_stats/pyproject.toml").splitlines()
+            if "=" in x and not x.lstrip().startswith("#")]
+    assert "license-files" not in keys
+
+
+def test_original_tool_launcher_states_the_documented_difference():
+    text = _read("Original Plaque Size Tool (1 plate).bat")
+    assert "0.04" not in text and "up to 0.5 mm" in text and "docs\\UPSTREAM_EXACT.md" in text
+    assert "**0.5 mm**" in _read("docs/UPSTREAM_EXACT.md")
+    assert '-p %PLATE% %SMALL% --published' in text            # what it runs is unchanged
