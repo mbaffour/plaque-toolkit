@@ -2490,11 +2490,18 @@ class StudyTab(QWidget):
         self.cmp_cap.setText("Pairwise comparisons (%s; on the %s)" % (post, ps._unit_word(unit)))
         self._set_table(self.tbl_cmp, self._pairwise_display(pairwise))
 
-        warns = list(omni.get("warnings") or []) + list(self._plate_warns)
+        warns = self._warnings_and_notes(omni)[0] + list(self._plate_warns)
         self.warn_lbl.setText(self._words("\n".join("⚠ " + w for w in warns)))
         self._refresh_report()
         self._status("Analyzed %d samples (%s)." % (len(order), omni.get("test")), 5000)
         return True
+
+    @staticmethod
+    def _warnings_and_notes(omni):
+        """(warnings, notes) as shown. L12 stats-9: the engine keeps "No spread: ..." beside its warnings
+        (their number is a column of omnibus_test_<metric>.csv) and among its notes; it is a warning."""
+        flat = list(omni.get("no_spread") or [])
+        return list(omni.get("warnings") or []) + flat, [n for n in omni.get("notes") or [] if n not in flat]
 
     def _figure_text(self, fig=None):
         """The figure sentence (+ what the annotation means) of `fig` (default: the figure on
@@ -2579,7 +2586,7 @@ class StudyTab(QWidget):
         if self.canvas is not None:          # L12 UXA-18: a screen reader hears the result
             self.canvas.setAccessibleName(self._words(sentence[0]))
         # L12 UXA-14: the engine's notes about spread, verbatim, beside the chips
-        notes = (pl["omni"] if kind == "single" else pl.get("info") or {}).get("notes") or []
+        notes = self._warnings_and_notes(pl["omni"] if kind == "single" else pl.get("info") or {})[1]
         self.caution_lbl.setText(self._words("\n".join("Note: " + n for n in notes if "spread" in n)))
 
     def _report_lines_single(self, pl):
@@ -2633,8 +2640,9 @@ class StudyTab(QWidget):
             L.append("Plate-to-plate variation: %.0f %% of the variance within a sample lies between "
                      "plates (ICC = %.2f; %d plates, %d plaques)."
                      % (100 * icc["icc"], icc["icc"], icc["n_plates"], icc["n_plaques"]))
-        L += ["⚠ " + w for w in omni.get("warnings") or []]
-        L += ["Note: " + n for n in omni.get("notes") or []]
+        warns, notes = self._warnings_and_notes(omni)
+        L += ["⚠ " + w for w in warns]
+        L += ["Note: " + n for n in notes]
         # L12 analyze3: the COLUMN name, so the screen words the values and units as the ZIP's report
         sentence = [ps.paste_sentence(self._column(pl["metric_key"]), summ, omni, unit, have_rep, o,
                                       centers=centers)]

@@ -338,3 +338,106 @@ def test_2_the_config_of_a_bundle_repeats_it_on_the_command_line(kind, tab, tmp_
         assert "output folder in the config file" not in console and "Not used" not in console
         for f in results:
             assert _text(os.path.join("plaque_stats_out", f)) == _text(bundle / f), (data, f)
+
+
+# ------------------------------------------------------------------ 3: no spread, unused plate column on screen
+@pytest.fixture(scope="module")
+def web():
+    pytest.importorskip("shiny")
+    path = list(sys.path)
+    sys.path.insert(0, STATS)                                 # it imports the engine by its file name
+    try:
+        return _by_path("_l12_int6a_web", "plaque_stats", "app_py.py")
+    finally:
+        sys.path[:] = path
+
+
+def _web_sel(web, df, **kw):
+    d = web.picker_defaults(df)
+    s = dict(group=d["group"], value=d["value"], replicate=d["replicate"], subgroup=web.NONE, control=None,
+             order=web.group_levels(df, d["group"]), compare="all", unit="auto", parametric="auto", equal_var="auto",
+             center="mean", error="auto", violin_fill="auto", brackets="auto", palette_name="", palette_custom="",
+             show_points=True, show_n=True, show_value=True, frame=False, log_y=False, log_drop=False, title="",
+             ylabel="", width=8.0, height=5.2, place_key=True)
+    s.update(kw)
+    return s
+
+
+def _flat(tmp_path, values, host=None):
+    """One value per plate, three plaques each; `host`: {sample: 2nd factor}."""
+    rows = ["group,%sreplicate,diameter_mm" % ("subgroup," if host else "")]
+    for g, vals in values.items():
+        for p, v in enumerate(vals):
+            rows += ["%s,%sp%d,%s" % (g.split("/")[0], g.split("/")[1] + "," if host else "", p, v)] * 3
+    return _write(tmp_path / "flat.csv", "\n".join(rows) + "\n")
+
+
+FLAT = {"all flat": ({"A": [2.0] * 3, "B": [2.1] * 3, "C": [2.3] * 3}, "its p-value is not meaningful here"),
+        "one of two flat": ({"A": [2.0] * 3, "B": [2.1, 2.3, 2.2]}, "the p-value rests on the spread of B alone")}
+
+
+@pytest.mark.parametrize("name", list(FLAT))
+def test_3_no_spread_is_a_warning_on_both_screens_and_said_once(name, tab, web, tmp_path):
+    values, words = FLAT[name]
+    path = _flat(tmp_path, values)
+    # the desktop tab
+    tab._load_frame(ST._read_text_table(path))
+    tab._analyse()
+    omni = tab._last[1]["omni"]
+    text = omni["no_spread"][0]
+    assert words in text and text in omni["notes"] and text not in omni["warnings"]       # as the engine keeps it
+    assert "⚠ " + text in tab.warn_lbl.text().splitlines() and not tab.warn_lbl.isHidden()
+    report = tab.report.toPlainText()
+    assert "⚠ " + text in report.splitlines() and "Note: No spread" not in report and report.count(text) == 1
+    assert "No spread" not in tab.caution_lbl.text()
+    # the files keep the engine's count of its own warnings
+    tab._write_everything(str(tmp_path / "z.zip"))
+    with zipfile.ZipFile(str(tmp_path / "z.zip")) as z:
+        csv = pd.read_csv(io.BytesIO(z.read("omnibus_test_diameter_mm.csv")))
+        assert int(csv["n_warnings"][0]) == len(omni["warnings"])
+        assert "⚠️ **%s**" % text in z.read("report_diameter_mm.md").decode("utf-8")
+    # the browser app
+    df, info = web.read_upload(path)
+    a = web.compute(df, _web_sel(web, df), info)
+    assert a["warnings"].count(text) == 1 and not any("No spread" in n for n in a["notes"])
+
+
+def test_3_no_spread_in_grouped_mode_and_none_in_ordinary_data(tab, web, tmp_path):
+    path = _flat(tmp_path, {"P1/WT": [2.0] * 3, "P1/dA": [2.5] * 3}, host=True)
+    tab._load_frame(ST._read_text_table(path))
+    tab._analyse()
+    assert tab.warn_lbl.text().count("⚠ P1, dA vs WT: No spread:") == 1
+    df, info = web.read_upload(path)
+    a = web.compute(df, _web_sel(web, df, subgroup="subgroup", control="WT"), info)
+    assert sum("No spread" in w for w in a["warnings"]) == 1 and not any("No spread" in n for n in a["notes"])
+    tab._load_frame(ST._read_text_table(WIDE))
+    tab._analyse()
+    df, info = web.read_upload(WIDE)
+    a = web.compute(df, _web_sel(web, df), info)
+    for shown in (tab.warn_lbl.text(), tab.report.toPlainText(), " ".join(a["warnings"] + a["notes"])):
+        assert "No spread" not in shown
+
+
+@pytest.mark.parametrize("column", ["Plate", "replicate"])
+def test_3_the_browser_app_names_a_plate_column_that_is_not_used(column, web, tmp_path):
+    d = pd.read_csv(WIDE).rename(columns={"replicate": column})
+    path = str(tmp_path / "p.csv")
+    d.assign(host=["WT", "dA"] * (len(d) // 2) + ["WT"] * (len(d) % 2)).to_csv(path, index=False)
+    df, info = web.read_upload(path)
+    note = ("The file has a column named '%s', which was not used, so single plaques were tested. If it says which plate "
+            "each plaque is on, choose it as the Replicate (plate) column: the plate is then the statistical unit." % column)
+    for more in ({}, {"subgroup": "host", "control": "WT"}):
+        sel = _web_sel(web, df, replicate=web.NONE, **more)
+        a = web.compute(df, sel, info)
+        assert a["unit"] == "plaque" and a["notes"].count(note) == 1
+        assert "--" not in " ".join(a["notes"] + a["warnings"]) and "Add a 'replicate'" not in " ".join(a["warnings"])
+        # nothing to say: the column is used, the plaque was chosen on purpose, there is no such column
+        for quiet, table in ((dict(sel, replicate=column), df), (dict(sel, unit="plaque"), df),
+                             (sel, df.drop(columns=column))):
+            assert not any("which was not used" in n for n in web.compute(table, quiet, info)["notes"])
+        with pytest.raises(web.ps.StatsError) as e:
+            web.compute(df, dict(sel, unit="replicate"), info)
+        assert "'%s': choose it as the Replicate (plate) column" % column in web.message_of(e.value)
+    # the plate column taken for something else is not "unused"
+    a = web.compute(df, _web_sel(web, df, replicate=web.NONE, group=column, order=web.group_levels(df, column)), info)
+    assert not any("which was not used" in n for n in a["notes"])
