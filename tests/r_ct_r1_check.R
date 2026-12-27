@@ -141,6 +141,9 @@ r <- read_ok(tmp("eu.csv", mk(";", ",")))
 chk("F3_semicolon_decimal_comma", !inherits(r, "error") && all(is.finite(as.numeric(r$df$diameter_mm))) &&
       max(as.numeric(r$df$diameter_mm)) < 5 && any(grepl("decimal comma", r$notes)))
 q <- mk(",", ","); q[-1] <- vapply(strsplit(q[-1], ","), function(x) paste0(x[1], ",", x[2], ',"', x[3], ",", x[4], '"'), "")
+# L12 stats-1: one cell that is not d,ddd shows that the commas are decimal marks (a column of nothing
+# but d,ddd in a comma file is refused as ambiguous: tests/test_l12_stats5.py)
+q[2] <- 'WT,plate1,"2,41"'
 r <- read_ok(tmp("eu_quoted.csv", q))
 # CT-R2: a comma inside a cell of a comma file can only come from quotes, so it is a decimal comma (Python reads it so)
 chk("F3_quoted_decimal_comma_is_read", !inherits(r, "error") && all(is.finite(as.numeric(r$df$diameter_mm))) &&

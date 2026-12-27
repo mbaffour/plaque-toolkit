@@ -272,6 +272,14 @@ _NUM_RE = r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$"
 _DECIMAL_COMMA_RE = r"^[+-]?\d+,\d+$"
 _DELIM_NAMES = {",": "comma", ";": "semicolon", "\t": "tab", "|": "pipe"}
 
+# L12 stats-1 / stats-x1: "1,210" can be 1210 or 1.21. What a mark means is decided once per COLUMN,
+# from all its cells, by number_marks(); the same patterns and rules are in app.R (number_marks).
+_COMMA_GROUPS_RE = r"^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$"       # 1,210  1,234,567  1,210.5
+_POINT_GROUPS_RE = r"^[+-]?[1-9]\d{0,2}(\.\d{3})+(,\d+)?$"       # 1.210  1.234.567  1.210,5
+_COMMA_3_RE = r"^[+-]?[1-9]\d{0,2},\d{3}$"                       # one group only: could be either
+_POINT_3_RE = r"^[+-]?[1-9]\d{0,2}\.\d{3}$"
+_INTEGER_3_RE = r"^[+-]?\d{3,}$"                                 # 950: a whole number of 3+ digits
+
 
 def _cells(series):
     """A column's cells as trimmed text, with only really-empty cells missing (NaN)."""
@@ -299,13 +307,104 @@ def _labels(series):
     return _cells(series).astype(object)
 
 
-def _numbers(series):
-    """(float values, n cells that are text but not a number, decimal-commas-converted?)."""
+def _mark_facts(series):
+    """What the text cells of one column show about its marks: a dict of cell lists / booleans.
+    Real numbers (Excel, a DataFrame) have no typed mark, so they show nothing."""
+    if isinstance(series, pd.DataFrame) or pd.api.types.is_numeric_dtype(series) \
+            or pd.api.types.is_bool_dtype(series):
+        return None
+    txt = series[series.map(lambda v: isinstance(v, str))].astype(str).str.strip()
+    txt = txt[txt.str.contains(r"\d", regex=True)]
+    if not len(txt):
+        return None
+    txt = txt.drop_duplicates()
+
+    def of(rx):
+        return txt.str.match(rx)
+    c3, p3 = of(_COMMA_3_RE), of(_POINT_3_RE)
+    cg, pg = of(_COMMA_GROUPS_RE) & ~c3, of(_POINT_GROUPS_RE) & ~p3
+    return {"comma3": list(txt[c3]), "point3": list(txt[p3]),
+            "comma_groups": bool(cg.any()), "point_groups": bool(pg.any()),
+            "comma_decimal": bool((of(_DECIMAL_COMMA_RE) & ~c3).any()),
+            "point_decimal": list(txt[of(_NUM_RE) & txt.str.contains(".", regex=False) & ~p3])[:1],
+            "integer3": bool(of(_INTEGER_3_RE).any())}
+
+
+def number_marks(series, sep=None, file_commas=False):
+    """What the commas and points of one column mean (L12 stats-1, stats-x1): (kind, example cells).
+
+      ""                 as always: a point is a decimal point, a lone comma a decimal comma
+      "comma"            commas separate thousands (1,210 = 1210)
+      "point"            points separate thousands (1.210 = 1210)
+      "point-decimal"    read as decimals, but the column alone does not prove it: a note says so
+      "comma?" "point?"  thousands or decimals, and nothing tells which: refused when the column is
+                         analysed, never guessed (a wrong guess is a factor of 1000)
+
+    Only groups of exactly three digits can be thousands, so 1,5 / 12,25 / 0,532 / 1,8263 settle a
+    column as decimal. `sep` is the delimiter of the file: a semicolon file writes decimal commas.
+    `file_commas`: another column of that file has decimal commas and none has decimal points."""
+    f = _mark_facts(series)
+    if not f:
+        return "", []
+    c3, p3 = f["comma3"], f["point3"]
+    if f["comma_groups"] or f["point_groups"]:             # 1,234,567 or 1,210.5: no doubt
+        if f["comma_groups"] and not (f["comma_decimal"] or f["point_groups"]):
+            return "comma", c3
+        if f["point_groups"] and not (f["point_decimal"] or f["comma_groups"]):
+            return "point", p3
+        return "", []                                       # contradictory: such cells are not numbers
+    if f["comma_decimal"]:
+        return ("point", p3) if (p3 and sep == ";" and not f["point_decimal"]) else ("", [])
+    if c3:
+        if sep == ";":
+            return ("comma?", c3[:1] + (p3 + f["point_decimal"])[:1]) if (p3 or f["point_decimal"]) else ("", [])
+        return ("comma", c3) if (p3 or f["point_decimal"] or f["integer3"]) else ("comma?", c3[:2])
+    if p3 and sep == ";" and not f["point_decimal"]:
+        return ("point?", p3[:2]) if (f["integer3"] or file_commas) else ("point-decimal", p3)
+    return "", []
+
+
+def _column_marks(df, col):
+    """number_marks() of a column of a read_table() frame, which remembers its file's delimiter."""
+    ctx = getattr(df, "attrs", {}).get("number_marks") or {}
+    commas = ctx.get("comma_columns") or []
+    return number_marks(df[col], ctx.get("sep"),
+                        bool([c for c in commas if c != col]) and not ctx.get("points"))
+
+
+def _ambiguous_text(col, kind, examples):
+    """The refusal, word for word as in app.R (marks_problem)."""
+    first = examples[0]
+    whole = first.replace(",", "").replace(".", "")
+    return ("The numbers in column '%s' are ambiguous: %s could be thousands (%s) or decimals (%s), and "
+            "nothing in the column tells which. Write them without a thousands separator (%s) or, if "
+            "they are decimals, with a decimal %s (%s), and read the file again."
+            % (col, " and ".join('"%s"' % e for e in examples), whole, first.replace(",", "."), whole,
+               *(("point", first.replace(",", ".")) if kind == "comma?" else ("comma", first.replace(".", ",")))))
+
+
+def _marks_note(col, kind, examples):
+    """The read note of a column whose marks were read as thousands separators (or could have been)."""
+    if kind == "point-decimal":
+        return ("Points in '%s' were read as decimal points (%s); if they separate thousands, write the "
+                "numbers without them." % (col, examples[0]))
+    e = (" (%s = %s)" % (examples[0], examples[0].replace(",", "").replace(".", ""))) if examples else ""
+    return "%s in '%s' were read as thousands separators%s." % (
+        "Commas" if kind == "comma" else "Points", col, e)
+
+
+def _numbers(series, marks=""):
+    """(float values, n cells that are text but not a number, decimal-commas-converted?).
+    `marks`: the column's kind from number_marks()."""
     if pd.api.types.is_bool_dtype(series):
         return pd.Series(np.nan, index=series.index), int(series.notna().sum()), False
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_numeric(series, errors="coerce").astype(float), 0, False
     txt = _cells(series)
+    if marks in ("comma", "point"):                        # L12 stats-1: thousands separators
+        hit = txt.astype(str).str.match(_COMMA_GROUPS_RE if marks == "comma" else _POINT_GROUPS_RE)
+        hit &= series.map(lambda v: isinstance(v, str))    # (a real number of an Excel sheet: as it is)
+        txt = txt.where(~hit, txt.astype(str).str.replace("," if marks == "comma" else ".", "", regex=False))
     num = pd.to_numeric(txt, errors="coerce")
     # CT-R2 group 9: any TEXT in a value cell that is not a number ("NA", "nan", "n/a", "-") counts
     # as "not a number"; only a truly empty cell is "empty" (the note is how a user finds a
@@ -333,7 +432,7 @@ def numeric_columns(df, exclude=()):
             continue
         if pd.api.types.is_numeric_dtype(df[c]):
             out.append(c); continue
-        num, nbad, _ = _numbers(df[c])
+        num, nbad, _ = _numbers(df[c], _column_marks(df, c)[0])
         if nbad == 0 and num.notna().any():
             out.append(c)
     return out
@@ -355,7 +454,7 @@ def value_columns(df, exclude=()):
             if df[c].notna().any():
                 out.append(c)
             continue
-        num, nbad, _ = _numbers(df[c])
+        num, nbad, _ = _numbers(df[c], _column_marks(df, c)[0])
         n_num = int(num.notna().sum())
         if n_num and n_num >= nbad:            # at least half of the non-empty cells are numbers
             out.append(c)
@@ -422,6 +521,8 @@ def read_table(path, return_info=False, *, text_columns=None):
     * The delimiter (comma, semicolon, tab, pipe) is detected from the header, and European
       decimal commas ("2,34") are read as numbers. A file that parses to a single column is
       refused with a message that says so.
+    * Thousands separators ("1,210"; in a semicolon file "1.210") are read where the column shows
+      that they are (number_marks()); an ambiguous column stays text and is refused when analysed.
     * A leading apostrophe before = + - @ (or a tab) is read as the formula mark csv_safe() writes
       and is taken off, so a file written by this toolkit comes back exactly, and in a hand-made
       file "'=a" is the sample =a. One exception: if the same column (or the header row) also holds
@@ -501,10 +602,22 @@ def read_table(path, return_info=False, *, text_columns=None):
     keep_all = isinstance(text_columns, str) and text_columns == "all"
     named = None if (text_columns is None or keep_all) else {str(c) for c in text_columns if c}
     df = raw.copy()
+    ctx = {"sep": info["delimiter"], "comma_columns": [], "points": False}
+    if info["delimiter"] == ";" and not raw.columns.duplicated().any():
+        for c in raw.columns:
+            facts = _mark_facts(raw[c]) or {}
+            ctx["points"] = ctx["points"] or bool(facts.get("point_decimal"))
+            if facts.get("comma_decimal"):
+                ctx["comma_columns"].append(c)
+    raw.attrs["number_marks"] = df.attrs["number_marks"] = ctx
+    mark_notes = []
     for c in raw.columns:
         if keep_all or (named is not None and c in named):
             df[c] = _labels(raw[c]); continue
-        num, nbad, comma = _numbers(raw[c])
+        marks, examples = _column_marks(raw, c)
+        if marks.endswith("?"):                 # refused when (and only when) it is analysed
+            df[c] = _labels(raw[c]); continue
+        num, nbad, comma = _numbers(raw[c], marks)
         cells = _cells(raw[c])
         numeric = nbad == 0 and num.notna().any()
         if numeric and named is None:
@@ -513,6 +626,8 @@ def read_table(path, return_info=False, *, text_columns=None):
                 numeric = False
         if numeric:
             df[c] = num
+            if marks:
+                mark_notes.append(_marks_note(c, marks, examples).rstrip("."))
             if comma:
                 info["decimal"] = ","
         else:
@@ -523,6 +638,7 @@ def read_table(path, return_info=False, *, text_columns=None):
         bits.append("%s-separated" % _DELIM_NAMES.get(info["delimiter"], info["delimiter"]))
     if info["decimal"] == ",":
         bits.append("decimal commas read as decimal points")
+    bits += mark_notes
     if info["comment_lines"]:
         bits.append("%d line%s starting with # skipped" % (info["comment_lines"],
                                                           "" if info["comment_lines"] == 1 else "s"))
@@ -564,6 +680,7 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
             raise StatsError("[error] subgroup column %r not found. Columns: %s" % (subgroup, sorted(cols)))
     rcol = _resolve_col(cols, replicate)
     mcol = _resolve_col(cols, metric)
+    whole = df                                   # before one metric is picked: the marks of a column
     vlong = _resolve_col(cols, "value")          # the LONG layout's value column (any case)
     vres = _resolve_col(cols, value)
     labels = [c for c in (gcol, scol, rcol, mcol) if c]
@@ -622,9 +739,14 @@ def _normalize_core(df, group, value, replicate, metric, subgroup=None):
     if scol is not None:
         out["subgroup"] = _labels(df[scol]).values
     out["replicate"] = _labels(df[rcol]).values if rcol is not None else np.nan
-    num, nbad, comma = _numbers(df[vcol])
+    marks, examples = _column_marks(whole, vcol)       # are decided from all of its cells
+    if marks.endswith("?"):
+        raise StatsError(_ambiguous_text(vcol, marks, examples))
+    num, nbad, comma = _numbers(df[vcol], marks)
     out["value"] = num.values
     dropped, notes = [], []
+    if marks:
+        notes.append(_marks_note(vcol, marks, examples))
     if comma:
         notes.append("Decimal commas in %r were read as decimal points." % vcol)
 

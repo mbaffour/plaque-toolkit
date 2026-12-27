@@ -400,6 +400,55 @@ stop_data <- function(...) stop(structure(class = c("plaque_data_problem", "erro
                                           list(message = paste0(...), call = NULL)))
 NUM_RE <- "^[+-]?([0-9]+\\.?[0-9]*|\\.[0-9]+)([eE][+-]?[0-9]+)?$"
 COMMA_NUM_RE <- "^[+-]?[0-9]+,[0-9]+$"
+# L12 stats-1 / stats-x1: "1,210" can be 1210 or 1.21. What a mark means is decided once per COLUMN from
+# all its cells; the patterns, the rules and the texts are those of number_marks() in plaque_stats.py.
+COMMA_GROUPS_RE <- "^[+-]?[1-9][0-9]{0,2}(,[0-9]{3})+(\\.[0-9]+)?$"
+POINT_GROUPS_RE <- "^[+-]?[1-9][0-9]{0,2}(\\.[0-9]{3})+(,[0-9]+)?$"
+mark_facts <- function(x) {
+  x <- unique(x[grepl("[0-9]", x)])
+  c3 <- grepl("^[+-]?[1-9][0-9]{0,2},[0-9]{3}$", x); p3 <- grepl("^[+-]?[1-9][0-9]{0,2}\\.[0-9]{3}$", x)
+  list(comma3 = x[c3], point3 = x[p3],
+       comma_groups = any(grepl(COMMA_GROUPS_RE, x) & !c3), point_groups = any(grepl(POINT_GROUPS_RE, x) & !p3),
+       comma_decimal = any(grepl(COMMA_NUM_RE, x) & !c3),
+       point_decimal = utils::head(x[grepl(NUM_RE, x) & grepl(".", x, fixed = TRUE) & !p3], 1),
+       integer3 = any(grepl("^[+-]?[0-9]{3,}$", x)))
+}
+# list(kind, examples): "" as always; "comma" / "point" separate thousands; "point-decimal" read as
+# decimals, with a note; "comma?" / "point?" ambiguous: refused when the column is analysed
+number_marks <- function(f, delim, file_commas = FALSE) {
+  res <- function(kind, ex = character(0)) list(kind = kind, examples = ex)
+  c3 <- f$comma3; p3 <- f$point3; pdec <- length(f$point_decimal) > 0
+  if (f$comma_groups || f$point_groups) {
+    if (f$comma_groups && !(f$comma_decimal || f$point_groups)) return(res("comma", c3))
+    if (f$point_groups && !(pdec || f$comma_groups)) return(res("point", p3))
+    return(res(""))
+  }
+  if (f$comma_decimal)
+    return(if (length(p3) && delim == ";" && !pdec) res("point", p3) else res(""))
+  if (length(c3)) {
+    if (delim == ";")
+      return(if (length(p3) || pdec) res("comma?", c(c3[1], c(p3, f$point_decimal)[1])) else res(""))
+    return(if (length(p3) || pdec || f$integer3) res("comma", c3) else res("comma?", utils::head(c3, 2)))
+  }
+  if (length(p3) && delim == ";" && !pdec)
+    return(if (f$integer3 || file_commas) res("point?", utils::head(p3, 2)) else res("point-decimal", p3))
+  res("")
+}
+marks_problem <- function(col, kind, ex) {
+  one <- ex[1]; whole <- gsub("[,.]", "", one); point <- sub(",", ".", one, fixed = TRUE)
+  paste0("The numbers in column '", col, "' are ambiguous: ", paste0('"', ex, '"', collapse = " and "),
+         " could be thousands (", whole, ") or decimals (", point, "), and nothing in the column tells which. ",
+         "Write them without a thousands separator (", whole, ") or, if they are decimals, with a decimal ",
+         if (kind == "comma?") paste0("point (", point, ")") else paste0("comma (", sub(".", ",", one, fixed = TRUE), ")"),
+         ", and read the file again.")
+}
+marks_note <- function(col, kind, ex) {
+  if (kind == "point-decimal")
+    return(paste0("Points in '", col, "' were read as decimal points (", ex[1],
+                  "); if they separate thousands, write the numbers without them"))
+  paste0(if (kind == "comma") "Commas" else "Points", " in '", col, "' were read as thousands separators",
+         if (length(ex)) paste0(" (", ex[1], " = ", gsub("[,.]", "", ex[1]), ")"))
+}
 
 read_plaque_table <- function(path, name = basename(path)) {
   size <- suppressWarnings(file.size(path))
@@ -473,9 +522,25 @@ read_plaque_table <- function(path, name = basename(path)) {
   if (!nrow(df))
     stop_data("'", name, "' has a header row (", paste(names(df), collapse = ", "),
               ") but no data rows. Add one row per plaque and upload it again.")
+  facts <- lapply(df, mark_facts)                              # L12 stats-1: what the marks mean
+  has_commas <- vapply(facts, function(f) f$comma_decimal, TRUE)
+  has_points <- any(vapply(facts, function(f) length(f$point_decimal) > 0, TRUE))
   # numbers written with a decimal comma
   for (nm in names(df)) {
     x <- df[[nm]]; filled <- nzchar(x)
+    m <- number_marks(facts[[nm]], delim, any(has_commas[names(df) != nm]) && !has_points)
+    if (nzchar(m$kind)) {
+      grouped <- grepl(if (startsWith(m$kind, "comma")) COMMA_GROUPS_RE else POINT_GROUPS_RE, x)
+      if (tolower(nm) %in% c(GROUP_NAMES, REPLICATE_NAMES, "metric") ||      # a label stays as typed
+          sum(grouped | grepl(NUM_RE, x) | grepl(COMMA_NUM_RE, x)) < 0.5 * sum(filled)) next
+      if (endsWith(m$kind, "?")) {            # tidy_plaque_data() refuses it when it is the value column
+        attr(df[[nm]], "ambiguous") <- marks_problem(nm, m$kind, m$examples)
+        next
+      }
+      if (m$kind != "point-decimal") x[grouped] <- gsub(if (m$kind == "comma") "," else ".", "", x[grouped], fixed = TRUE)
+      df[[nm]] <- x
+      notes <- c(notes, marks_note(nm, m$kind, m$examples))
+    }
     comma <- grepl(COMMA_NUM_RE, x); dot <- grepl(NUM_RE, x)
     if (!any(comma) || sum(comma | dot) < 0.5 * sum(filled)) next
     # CT-R2 F3: a comma inside a cell of a comma-separated file can only come from quotes
@@ -490,6 +555,7 @@ read_plaque_table <- function(path, name = basename(path)) {
 # share of the filled cells of a column that are numbers; numeric columns count fully
 numeric_share <- function(x) {
   if (is.numeric(x)) return(if (any(is.finite(x))) 1 else 0)
+  if (!is.null(attr(x, "ambiguous"))) return(1)       # offered as a value column, then refused by name
   x <- trimws(as.character(x)); x <- x[!is.na(x) & nzchar(x)]
   if (!length(x)) return(0)
   mean(is.finite(suppressWarnings(as.numeric(x))))
@@ -529,6 +595,7 @@ tidy_plaque_data <- function(df, group, replicate = NULL, value = NULL, metric =
   d$replicate <- if (!is.null(replicate) && !identical(replicate, "(none)") && replicate %in% names(df))
     as.character(df[[replicate]]) else NA_character_
   vcol <- if (!is.null(lc)) lc$value else value
+  if (!is.null(attr(df[[vcol]], "ambiguous"))) stop_data(attr(df[[vcol]], "ambiguous"))
   raw_val <- trimws(as.character(df[[vcol]])); raw_val[is.na(raw_val)] <- ""
   # a numeric column is used as it is (no round trip through text); a text column is parsed
   d$value <- if (is.numeric(df[[vcol]])) as.numeric(df[[vcol]]) else suppressWarnings(as.numeric(raw_val))
@@ -1784,7 +1851,8 @@ server <- function(input, output, session) {
     req(input$group, input$group %in% names(df))
     lc <- long_cols(df)
     if (!is.null(lc)) req(input$metric) else req(input$value, input$value %in% names(df))
-    d <- tidy_plaque_data(df, input$group, input$replicate, input$value, input$metric, input$order %||% "")
+    d <- tryCatch(tidy_plaque_data(df, input$group, input$replicate, input$value, input$metric, input$order %||% ""),
+                  plaque_data_problem = function(e) shiny::validate(conditionMessage(e)))
     info <- attr(d, "info")
     shiny::validate(shiny::need(nrow(d) > 0, paste0(
       "No usable rows: column '", info$value_col, "' has no numbers for the chosen sample column '",

@@ -1,0 +1,154 @@
+"""Regression tests of the lane "stats5" of the improvement loop 2026-12: the statistics engine at its edges
+(how a file is read, options that were accepted but not honoured, what the text says). Synthetic inputs only."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATS = os.path.join(ROOT, "plaque_stats")
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from plaque_stats import plaque_stats as ps            # noqa: E402
+
+WIDE = os.path.join(STATS, "example_data_wide.csv")
+LONG = os.path.join(STATS, "example_data_long.csv")
+APP = os.path.join(STATS, "app.R")
+
+
+def _write(path, text, encoding="utf-8"):
+    path.write_bytes(text.encode(encoding))
+    return str(path)
+
+
+def _cli(*argv):
+    ps.main([str(a) for a in argv])
+
+
+def _text(path):
+    with open(str(path), encoding="utf-8") as fh:
+        return fh.read()
+
+
+@pytest.fixture(scope="module")
+def rscript():
+    exe = shutil.which("Rscript")
+    if not exe:
+        pytest.skip("R not installed")
+    pkgs = 'c("shiny","ggplot2","dplyr","tidyr","readr","DT","ggpubr","svglite","jsonlite")'
+    ok = subprocess.run([exe, "-e", "q(status = !all(sapply(%s, requireNamespace, quietly = TRUE)))" % pkgs],
+                        capture_output=True)
+    if ok.returncode != 0:
+        pytest.skip("the R app's packages are not installed")
+    return exe
+
+
+# ------------------------------------------------------------------ stats-1 / stats-x1: thousands
+def _table(cells, sep=",", more=None):
+    """group, replicate, area (and, with `more`, a further column) with every cell quoted."""
+    rows = [sep.join(["group", "replicate", "area"] + (["other"] if more else []))]
+    for i, c in enumerate(cells):
+        rows.append(sep.join(["AB"[i % 2], "p%d" % (i // 2), '"%s"' % c] + (['"%s"' % more[i]] if more else [])))
+    return "\n".join(rows) + "\n"
+
+
+BOTH = "ambiguous"
+# name: (cells, delimiter, other column or None, what is read or BOTH, words of the note)
+READING = {
+    "comma, plain whole numbers": (["1,210", "950", "1,105", "870"], ",", None, [1210, 950, 1105, 870], "1,210 = 1210"),
+    "comma, point decimals": (["1,210", "950.5", "1,105.25", "87.1"], ",", None, [1210, 950.5, 1105.25, 87.1], "thousands"),
+    "comma, groups repeated": (["1,234,567", "950", "870", "990"], ",", None, [1234567, 950, 870, 990], "thousands"),
+    "comma, groups repeated, semicolon": (["1,234,567", "950", "870", "990"], ";", None, [1234567, 950, 870, 990], "thousands"),
+    "tab, plain whole numbers": (["1,210", "950", "-1,105", "870"], "\t", None, [1210, 950, -1105, 870], "thousands"),
+    "comma, nothing tells": (["1,210", "1,105", "1,620", "1,710"], ",", None, BOTH, ""),
+    "comma, small whole numbers": (["2,345", "2", "1,876", "3"], ",", None, BOTH, ""),
+    "comma, other column has points": (["1,210", "1,105", "1,620", "1,710"], ",", ["0.5", "0.25", "1.5", "2.5"], BOTH, ""),
+    "semicolon, comma beside a decimal point": (["1,210", "950.5", "1,105", "87.1"], ";", None, BOTH, ""),
+    "semicolon, points with decimal commas": (["1.210", "950,5", "870,2", "990,1"], ";", None, [1210, 950.5, 870.2, 990.1], "1.210 = 1210"),
+    "semicolon, 1.210,5": (["1.210,5", "950", "1.105", "870"], ";", None, [1210.5, 950, 1105, 870], "thousands"),
+    "semicolon, points beside 950": (["1.210", "1.105", "1.050", "950"], ";", None, BOTH, ""),
+    "semicolon, points in a decimal-comma file": (["1.210", "1.105", "1.050", "1.300"], ";", ["4,3", "4,25", "5,1", "3,9"], BOTH, ""),
+    # read as before
+    "semicolon, points only": (["2.345", "1.876", "2.101", "1.555"], ";", None, [2.345, 1.876, 2.101, 1.555], "decimal points (2.345)"),
+    "semicolon, points, 2.3": (["2.345", "1.876", "2.3", "1.555"], ";", None, [2.345, 1.876, 2.3, 1.555], None),
+    "semicolon, decimal commas": (["2,345", "1,876", "2,101", "950"], ";", None, [2.345, 1.876, 2.101, 950], "Decimal commas"),
+    "comma, decimal commas": (["1,5", "12,25", "2,345", "950"], ",", None, [1.5, 12.25, 2.345, 950], "Decimal commas"),
+    "comma, four decimals": (["1,8263", "2,345", "1,999", "2,111"], ",", None, [1.8263, 2.345, 1.999, 2.111], "Decimal commas"),
+    "comma, below one": (["0,532", "1,210", "0,611", "0,598"], ",", None, [0.532, 1.21, 0.611, 0.598], "Decimal commas"),
+    "comma, points": (["2.345", "1.876", "950", "1.555"], ",", None, [2.345, 1.876, 950, 1.555], None),
+}
+
+
+@pytest.mark.parametrize("name", list(READING))
+def test_stats1_marks_are_decided_per_column(name, tmp_path):
+    cells, sep, more, want, words = READING[name]
+    path = _write(tmp_path / "t.csv", _table(cells, sep, more))
+    for df in (ps.read_table(path, text_columns="all"), ps.read_table(path)):        # command line, web app
+        assert "area" in ps.value_columns(df) and "area" in ps.numeric_columns(df)
+        if want is BOTH:
+            with pytest.raises(ps.StatsError) as e:
+                ps.normalize(df, "group", "area", "replicate", "metric")
+            msg = e.value.message
+            assert "column 'area' are ambiguous" in msg and '"%s"' % cells[0] in msg
+            assert msg.count('"') == 4                                               # two example cells
+            assert "(%s)" % cells[0].replace(",", "").replace(".", "") in msg         # how to write it
+        else:
+            d, _ = ps.normalize(df, "group", "area", "replicate", "metric")
+            assert list(d["value"]) == want
+    d_notes = [] if want is BOTH else ps.data_notes(ps.normalize(
+        ps.read_table(path, text_columns="all"), "group", "area", "replicate", "metric")[0])
+    if want is not BOTH:
+        assert (words in " ".join(d_notes)) if words else d_notes == []
+
+
+def test_stats1_an_ambiguous_column_stops_only_the_analysis_that_uses_it(tmp_path):
+    path = _write(tmp_path / "t.csv", _table(["1,210", "1,105", "1,620", "1,710"], ",", ["2.5", "2.25", "1.5", "1.75"]))
+    d, _ = ps.normalize(ps.read_table(path, text_columns="all"), "group", "other", "replicate", "metric")
+    assert list(d["value"]) == [2.5, 2.25, 1.5, 1.75]
+    with pytest.raises(ps.StatsError, match="ambiguous"):
+        _cli(path, "--value", "area", "--out", tmp_path / "o")
+    assert not (tmp_path / "o").exists()                                   # before any file is written
+
+
+def test_stats1_a_long_value_column_is_decided_from_all_of_it(tmp_path):
+    rows = ["group,replicate,metric,value"]
+    for g in "AB":
+        rows += ['%s,p1,area,"1,210"' % g, '%s,p2,area,"1,105"' % g, "%s,p1,diam,2.34" % g, "%s,p2,diam,2.41" % g]
+    raw = ps.read_table(_write(tmp_path / "l.csv", "\n".join(rows)), text_columns="all")
+    d, _ = ps.normalize(raw, "group", "area", "replicate", "metric")
+    assert list(d["value"]) == [1210, 1105, 1210, 1105]
+
+
+def test_stats1_the_r_app_reads_the_same_numbers_and_says_the_same(rscript, tmp_path):
+    paths = [_write(tmp_path / ("%02d.csv" % i), _table(c[0], c[1], c[2])) for i, c in enumerate(READING.values())]
+    script = tmp_path / "read.R"
+    script.write_text(r"""
+a <- commandArgs(trailingOnly = TRUE)
+suppressMessages(suppressWarnings(source(a[1], chdir = TRUE)))
+out <- lapply(a[-1], function(p) tryCatch({
+  r <- read_plaque_table(p); stopifnot("area" %in% numeric_cols(r$df))
+  d <- tidy_plaque_data(r$df, "group", "replicate", "area")
+  list(v = I(d$value), notes = paste(r$notes, collapse = "; "))
+}, plaque_data_problem = function(e) list(stop = conditionMessage(e))))
+cat(jsonlite::toJSON(out, auto_unbox = TRUE, digits = NA), "\n")
+""")
+    r = subprocess.run([rscript, str(script), APP] + paths, capture_output=True, text=True, timeout=300, cwd=STATS)
+    assert r.returncode == 0, r.stderr[-3000:]
+    got = json.loads(r.stdout.strip().splitlines()[-1])
+    for (name, case), path, res in zip(READING.items(), paths, got):
+        try:
+            d, _ = ps.normalize(ps.read_table(path, text_columns="all"), "group", "area", "replicate", "metric")
+        except ps.StatsError as e:
+            assert res == {"stop": e.message}, name                        # word for word
+            continue
+        assert res["v"] == list(d["value"]), name
+        for n in ps.data_notes(d):
+            if not n.startswith("Decimal commas"):
+                assert n.rstrip(".") in res["notes"], name
