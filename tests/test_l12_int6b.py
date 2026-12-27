@@ -240,3 +240,24 @@ def test_compare_saves_no_legend_key_through_a_link(tmp_path, monkeypatch):
     monkeypatch.setattr(ui.QFileDialog, "getExistingDirectory", staticmethod(lambda *a, **k: str(dest)))
     ui.CompareTab._save_keys(type("Tab", (), {"_figures": figs, "last_out": None})())
     assert shown == [("Legend key", str(e.value))]                      # the sentence, not "unexpected error"
+
+
+# ------------------------------------------------------------ item 11: pip install -r requirements.txt
+def test_requirements_txt_has_every_package_the_statistics_launchers_ask_for():
+    """The file is read; nothing was installed from it."""
+    import re
+
+    def read(*rel):
+        with open(os.path.join(ROOT, *rel), encoding="utf-8") as fh:
+            return fh.read()
+    listed = dict(re.findall(r"(?m)^([A-Za-z][\w-]*)([<>=][^\s#]*)", read("requirements.txt")))
+    asked = {}
+    for folder in ("plaque_stats", os.path.join("plaque_stats", "agreement"), "labelling"):
+        for name in sorted(os.listdir(os.path.join(ROOT, folder))):
+            if name.endswith(".bat") and name != "find_stats_python.bat":
+                found = re.findall(r'find_stats_python\.bat" "([a-z,]+)"', read(folder, name))
+                asked[name] = found[0].split(",") if found else []
+    assert sum("shiny" in v for v in asked.values()) == 2               # the two browser launchers
+    assert {n for v in asked.values() for n in v} - set(listed) == set()
+    env = dict(re.findall(r"(?m)^      - ([A-Za-z][\w-]*)([<>=][^\s#]*)", read("environment.yml")))
+    assert listed["shiny"] == env["shiny"] == ">=1.0"
