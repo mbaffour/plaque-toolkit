@@ -81,3 +81,25 @@ def test_macos_build_stops_when_the_app_cannot_export(tmp_path, uitest_rc):
     assert "RAN --smoke" in r.stdout and "RAN --uitest" in r.stdout, r.stdout
     assert (r.returncode == 0) == (uitest_rc == 0), r.stdout
     assert ("ERROR: frozen --uitest failed" in r.stdout) == (uitest_rc != 0)
+
+
+# ------------------------------------------------------------- packaging-2: scripts are executable
+def _git_modes():
+    if not shutil.which("git") or not os.path.exists(os.path.join(ROOT, ".git")):
+        pytest.skip("not a git checkout")
+    out = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=ROOT, stdout=subprocess.PIPE)
+    if out.returncode:
+        pytest.skip("git cannot read this checkout")
+    rows = [r.split("\t", 1) for r in out.stdout.decode("utf-8").split("\0") if r]
+    return {path: meta.split()[0] for meta, path in rows}
+
+
+def test_mac_and_linux_scripts_are_executable_in_git():
+    """README and INSTALL say to double-click or run these: mode 100644 is "permission denied"."""
+    modes = _git_modes()
+    scripts = {p: m for p, m in modes.items() if p.endswith((".sh", ".command"))}
+    assert {"Plaque Toolkit.command", "Plaque Toolkit.sh", "setup.command", "setup.sh",
+            "build_macos.sh"} <= set(scripts)
+    assert {p: m for p, m in scripts.items() if m != "100755"} == {}
+    for p in scripts:
+        assert _read(p).startswith("#!"), p
