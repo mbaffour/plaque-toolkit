@@ -4487,7 +4487,7 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     if log_note:                                           # CT-R1 SM-F13: say how many are hidden
         notes.append(log_note[0].upper() + log_note[1:] + ".")
     out = args["out"]; os.makedirs(out, exist_ok=True)
-    mt = _safe(metric)
+    mt = _file_tag(out, metric)
 
     stats_call = grouped_stats if computed is None else computed.replay(grouped_stats)
     summ, comp, unit, info = stats_call(df, group_order, sub_order, control,
@@ -4533,6 +4533,9 @@ def run_grouped(args, *, computed=None, draw=None, save_figure=None):
     print("[data] " + parse_note)
     for n in notes:
         print("[data] " + n)
+    if mt != _safe(metric):
+        print("[data] The files of %s are named ..._%s, because this folder already has files of another "
+              "measurement named ..._%s." % (metric, mt, _safe(metric)))
     for w in info["warnings"]:
         print("[warn] " + w)
     n_sig = int((comp["p"] < 0.05).sum()) if len(comp) else 0
@@ -4575,7 +4578,7 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     o = _plot_opts(args)                                   # option errors before any file is written
     _, log_note = _log_guard(df["value"].values, o)
     out = args["out"]; os.makedirs(out, exist_ok=True)
-    mt = _safe(metric)                        # suffix outputs by metric so runs don't overwrite
+    mt = _file_tag(out, metric)               # suffix outputs by metric so runs don't overwrite
 
     stats_call = run_stats if computed is None else computed.replay(run_stats)
     omni, posthoc, unit, have_rep = stats_call(
@@ -4656,6 +4659,9 @@ def run(args, *, computed=None, draw=None, save_figure=None):
     print("[data] " + parse_note)
     for n in notes:
         print("[data] " + n)
+    if mt != _safe(metric):
+        print("[data] The files of %s are named ..._%s, because this folder already has files of another "
+              "measurement named ..._%s." % (metric, mt, _safe(metric)))
     for w in omni.get("warnings", []) + omni.get("no_spread", []):
         print("[warn] " + w)
     print(f"[done] {metric}: {omni['test']} {p_text(omni['p'])} (unit={unit}) -> {os.path.abspath(out)}")
@@ -4671,6 +4677,23 @@ def run(args, *, computed=None, draw=None, save_figure=None):
 
 def _safe(s):
     return "".join(c if c.isalnum() else "_" for c in str(s))
+
+
+def _file_tag(out, metric):
+    """The suffix of a run's file names: _safe(metric), and when the folder already holds the files of
+    ANOTHER metric under that suffix ("sig+" and "sig-" are both "sig_"), _2, _3 ... (L12 stats-17).
+    A repeated run finds its own suffix again: run_config_<suffix>.json names the metric."""
+    tag, n = _safe(metric), 1
+    while True:
+        try:
+            with open(os.path.join(out, "run_config_%s.json" % tag), encoding="utf-8") as fh:
+                owner = json.load(fh).get("metric")
+        except (OSError, ValueError, AttributeError):       # none there, or not one of ours
+            return tag
+        if owner is None or owner == metric:
+            return tag
+        n += 1
+        tag = "%s_%d" % (_safe(metric), n)
 
 
 DEFAULT_OUT = "plaque_stats_out"

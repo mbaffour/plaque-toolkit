@@ -513,3 +513,23 @@ def test_stats13_the_launcher_says_so_and_stays_a_dos_file():
         raw = fh.read()
     assert b"that you have changed is kept, never overwritten." in raw
     assert raw.count(b"\n") == raw.count(b"\r\n") and raw.decode("ascii")
+
+
+# ------------------------------------------------------------------ stats-17: metrics that differ in punctuation
+def test_stats17_two_metrics_never_write_to_the_same_files(tmp_path, capsys):
+    d = pd.read_csv(WIDE)[["group", "replicate", "diameter_mm", "area_mm2"]]
+    d.columns = ["group", "replicate", "sig+", "sig-"]
+    d.to_csv(tmp_path / "s.csv", index=False)
+
+    def run(metric):
+        _cli(tmp_path / "s.csv", "--value=" + metric, "--formats", "png", "--no-stats-table", "--out", tmp_path / "o")
+        return set(os.listdir(str(tmp_path / "o"))), capsys.readouterr().out
+    first, out = run("sig+")
+    assert "summary_by_group_sig_.csv" in first and "are named" not in out                # no collision: as always
+    before = _outputs(tmp_path / "o")
+    both, out = run("sig-")
+    assert "The files of sig- are named ..._sig__2, because" in out
+    assert len(both) == 2 * len(first) and {k: _outputs(tmp_path / "o")[k] for k in first} == before
+    assert json.loads(_text(tmp_path / "o" / "run_config_sig__2.json"))["metric"] == "sig-"
+    assert run("sig-")[0] == run("sig+")[0] == both                                       # a repeat replaces its own
+    assert json.loads(_text(tmp_path / "o" / "run_config_sig_.json"))["metric"] == "sig+"
