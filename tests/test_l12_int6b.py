@@ -92,6 +92,66 @@ def test_a_size_far_above_pillows_limit_is_read_without_lifting_the_limit(tmp_pa
                             "1000; measure a smaller copy of the image")
 
 
+def _checking_itself(kind, width, height, disposal=0):
+    """A small file whose reader compares the size with Pillow's limit while it opens the file."""
+    import io
+    import struct
+    import zlib
+    from PIL import Image
+    if kind == "gbr":
+        return struct.pack(">IIIII", 30, 2, width, height, 1) + b"GIMP" + struct.pack(">I", 10) + b"x" * 60
+    if kind == "gif":                               # a 64 x 48 canvas, the size is in the first frame
+        buf = io.BytesIO()
+        Image.new("L", (64, 48), 90).save(buf, "GIF")
+        b = bytearray(buf.getvalue())
+        at = b.index(b",", 13 + (3 << ((b[10] & 7) + 1) if b[10] & 128 else 0))
+        b[at + 5:at + 9] = struct.pack("<HH", width, height)
+        if disposal:
+            b[at:at] = b"!\xf9\x04" + bytes([disposal << 2, 0, 0, 0]) + b"\0"
+        return bytes(b)
+    if kind == "ico bitmap":                        # its height counts the picture and its mask
+        inside = struct.pack("<IiiHHIIiiII", 40, width, 2 * height, 1, 1, 0, 0, 0, 0, 2, 2) + b"\0" * 99
+    else:
+        def chunk(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+        inside = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 1, 0, 0, 0, 0))
+                  + chunk(b"IDAT", zlib.compress(b"\0" * 99)) + chunk(b"IEND", b""))
+    return struct.pack("<HHHBBBBHHII", 0, 1, 1, 64, 48, 0, 0, 1, 1, len(inside), 22) + inside
+
+
+@pytest.mark.parametrize("kind", ["gif", "gif disposal", "gbr", "ico bitmap", "ico png"])
+def test_a_reader_with_its_own_size_check_does_not_hide_the_size(tmp_path, monkeypatch, capsys, kind):
+    """int6b-repair item 1: the reader stopped at Pillow's limit, the size was "unknown", and the
+    warning (400 megapixels) and the refusal (1200) were gone."""
+    import warnings
+    from PIL import Image
+    limit = Image.MAX_IMAGE_PIXELS
+    filled = []                             # "disposal 2" filled a frame of that size at 9242e7e
+    fill = Image.core.fill
+    monkeypatch.setattr(Image.core, "fill", lambda *a: filled.append(a[1]) or fill(*a))
+
+    def file(width, height):
+        p = tmp_path / ("%d.png" % width)
+        p.write_bytes(_checking_itself(kind.split(" dis")[0], width, height, 2 * ("disposal" in kind)))
+        return str(p)
+    big = file(20000, 20000)
+    with pytest.raises(Image.DecompressionBombError):
+        Image.open(big)
+    assert pst.header_size(big) == (20000, 20000)
+    pst.check_image_size(big)
+    assert capsys.readouterr().out == (
+        "  WARNING: large image, 20000 x 20000 pixels (400 megapixels); measuring it needs a lot of "
+        "memory and time.\n")
+    with pytest.raises(ValueError) as e:
+        pst.check_image_size(file(40000, 30000))
+    assert str(e.value) == ("it declares 40000 x 30000 pixels (1200 megapixels), above the limit of "
+                            "1000; measure a smaller copy of the image")
+    assert max(filled, default=(0, 0)) <= (64, 48) and Image.MAX_IMAGE_PIXELS == limit
+    with warnings.catch_warnings():         # from 90 to 179 megapixels Pillow only warns
+        warnings.simplefilter("error")
+        assert pst.header_size(file(12000, 10000)) == (12000, 10000)
+
+
 def test_the_header_size_is_the_one_pillow_reports(tmp_path):
     from PIL import Image
     pics = [SAMPLE, os.path.join(ROOT, "app", "resources", "sample.heic")]
@@ -146,6 +206,50 @@ def test_measure_samples_names_the_link_and_ends_with_code_1(tmp_path):
     assert int(rows["p1.tif"]["normal_count"]) > 10
 
 
+@needs_links
+@pytest.mark.parametrize("there", [True, False], ids=["target exists", "dangling"])
+def test_measure_samples_writes_its_own_two_files_through_no_link(tmp_path, there):
+    """int6b-repair item 2: SUMMARY.csv and <photo>_dish_check.jpg overwrote the target, exit code 0."""
+    import csv
+    import shutil
+    root = tmp_path / "root"
+    (root / "S1" / "p1").mkdir(parents=True)
+    for name in ("p1", "p2"):
+        shutil.copy(SAMPLE, str(root / "S1" / (name + ".tif")))
+    victim = tmp_path / "victim"
+
+    def link(path):
+        if there:
+            victim.write_bytes(b"PRECIOUS")
+        os.symlink(str(victim), str(path))
+        return "%s is a symbolic link, so writing there would change the file it points to; remove the link " \
+               "or choose another folder." % path
+
+    def run():
+        r = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "measure_samples.py"), "--root", str(root),
+                            "--plate", "90"], capture_output=True, text=True, env=dict(os.environ, MPLBACKEND="Agg"))
+        assert victim.read_bytes() == b"PRECIOUS" if there else not victim.exists()
+        return r
+    said = link(root / "SUMMARY.csv")
+    r = run()
+    assert r.returncode == 1 and r.stderr.splitlines()[-1] == "ERROR: " + said and r.stdout == ""
+    assert os.listdir(str(root / "S1" / "p1")) == [] and not (root / "S1" / "p2").exists()    # none measured
+    os.remove(str(root / "SUMMARY.csv"))
+
+    dish = root / "S1" / "p1" / "p1_dish_check.jpg"
+    said = link(dish)
+    r = run()
+    with open(str(root / "SUMMARY.csv"), newline="") as fh:
+        rows = {row["photo"]: row for row in csv.DictReader(fh)}
+    assert r.returncode == 1 and "NOT MEASURED  S1 p1.tif: " + said in r.stdout
+    assert rows["p1.tif"]["error"] == said and os.listdir(str(root / "S1" / "p1")) == [dish.name]
+    assert int(rows["p2.tif"]["normal_count"]) > 10 and (root / "S1" / "p2" / "p2_dish_check.jpg").stat().st_size > 1000
+
+    os.remove(str(dish))
+    r = run()
+    assert r.returncode == 0 and dish.stat().st_size > 1000 and "NOT MEASURED" not in r.stdout
+
+
 # ------------------------------------------------------------ item 7: --uitest on the Light build
 @pytest.mark.parametrize("scipy,require,code,study", [
     (False, "", 0, "not in this build (SciPy is not bundled)"), (False, "1", 1, "False"), (True, "", 0, "True")])
@@ -164,6 +268,24 @@ def test_uitest_skips_the_statistics_where_scipy_is_left_out(tmp_path, scipy, re
     assert len(last) == 1 and last[0].startswith("UITEST %s | rows " % ("FAIL" if code else "OK"))
     assert last[0].endswith("| fiji True | study " + study)
     assert ("study-check error" in r.stdout) == bool(code)
+
+
+def test_the_macos_build_check_asks_for_the_statistics_in_the_window_test_too(tmp_path):
+    """int6b-repair item 4: that build carries SciPy, so --uitest must not leave the statistics out.
+    build_macos.sh runs with the stand-ins of test_l12_pack5.py; the pretend app fails as the real one does."""
+    if sys.platform == "win32":
+        pytest.skip("needs bash")
+    from test_l12_pack5 import _executable, _run_build_macos
+    app = tmp_path / "app_stub"
+    _executable(app, '#!/bin/sh\necho "RAN $1 require=$PLAQUE_SMOKE_REQUIRE_STATS"\n'
+                     '[ "$1" = --uitest ] && [ "$PLAQUE_SMOKE_REQUIRE_STATS" = 1 ] && exit 1\n'
+                     'echo "PRECISE_SMOKE OK"\nexit 0\n')
+    _executable(tmp_path / "py", '#!/bin/sh\n[ "$1" = -c ] && exit 0\n'
+                'd="dist/Plaque Toolkit.app/Contents/MacOS"\nmkdir -p "$d"\n'
+                'cp "%s" "$d/Plaque Toolkit"\n' % app)
+    r = _run_build_macos(tmp_path, {"PLAQUE_PY": str(tmp_path / "py")})
+    assert "RAN --smoke require=1" in r.stdout and "RAN --uitest require=1" in r.stdout, r.stdout
+    assert r.returncode == 1 and "ERROR: frozen --uitest failed" in r.stdout
 
 
 # ------------------------------------------------------------ item 8: links in Measure and Compare

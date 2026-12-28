@@ -184,8 +184,9 @@ def test_perf2_large_photos_get_fewer_workers(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "cpu_count", lambda: 11)
     small = _headers(tmp_path, **{"s%d" % i: (1600, 1195) for i in range(6)})     # 0.25 GB each
     mid = _headers(tmp_path, **{"m%d" % i: (3333, 2500) for i in range(4)})       # 0.41 GB each
-    large = _headers(tmp_path, **{"l%d" % i: (5656, 4242) for i in range(4)})     # 0.80 GB each
-    huge = _headers(tmp_path, **{"h%d" % i: (10000, 6000) for i in range(4)})     # 1.7 GB each
+    large = _headers(tmp_path, **{"l%d" % i: (5656, 4242) for i in range(4)})     # 0.85 GB each
+    huge = _headers(tmp_path, **{"h%d" % i: (10000, 6000) for i in range(4)})     # 1.8 GB each
+    giant = _headers(tmp_path, **{"g%d" % i: (12500, 8000) for i in range(4)})    # 2.9 GB each; 2.6 measured
 
     def n(images, gb, workers=None, mode="current"):
         monkeypatch.setattr(batch_measure, "machine_memory_mb",
@@ -193,8 +194,9 @@ def test_perf2_large_photos_get_fewer_workers(tmp_path, monkeypatch):
         return batch_measure.pool_workers(workers, len(images), mode, images)
     assert [n(small, gb) for gb in (0.5, 1, 2)] == [1, 2, 4]
     assert [n(mid, gb) for gb in (1, 2, 3, 4)] == [1, 2, 3, 4]
-    assert [n(large, gb) for gb in (3, 4, 5, 8)] == [1, 2, 3, 4]
+    assert [n(large, gb) for gb in (3, 4, 6, 8)] == [1, 2, 3, 4]
     assert [n(huge, gb) for gb in (4, 8, 12, 16)] == [1, 2, 3, 4]
+    assert [n(giant, gb) for gb in (11, 16, 22, 24)] == [1, 2, 3, 4]      # 2, 3, 4, 4 with the old 25
     # the largest photos may run at the same time, wherever they are in the folder
     assert n(small + large[:1], 3) == 3 and n(small[:3] + large[:2] + small[3:], 3) == 1
     # in doubt: one at a time

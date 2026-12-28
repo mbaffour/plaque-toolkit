@@ -17,13 +17,15 @@ Folder layout produced:
 Usage:  python measure_samples.py [--root "Plaques to measure"] [--plate 100] [--key-on-figure]
 
 Exit code 1 when a photo was left unmeasured because one of its result files is a symbolic link
-(SUMMARY.csv and the console name the link); the other photos are measured all the same.
+(SUMMARY.csv and the console name the link); the other photos are measured all the same. Also 1,
+with nothing measured, when SUMMARY.csv itself is a symbolic link.
 """
 import argparse, os, csv, sys
 import cv2
 import plaque_gui as pgui
 import plaque_size_tool as pst
 from summarize_plates import _safe_cell     # L12 SEC-S2: the one spreadsheet-formula guard
+from summarize_plates import refuse_link
 
 IMG_EXT = (".jpg", ".jpeg", ".png", ".tif", ".tiff", ".heic", ".heif")
 
@@ -41,6 +43,15 @@ def move_key_files(saved_img, new_img):
     for end in ends:
         if os.path.exists(old + end):
             os.replace(old + end, new + end)
+
+
+def refuse_linked(path):
+    """L12 int6b-repair: raise LinkedOutputError when `path`, which this script itself is about to
+    write, is a symbolic link. The sentence of the other result files (there is no -o here)."""
+    try:
+        refuse_link(path)
+    except OSError as exc:
+        raise pgui.LinkedOutputError(str(exc).replace(" with -o.", ".")) from None
 
 
 def save_dish_check(ov, path, key_on_figure):
@@ -65,6 +76,8 @@ def measure_one(ppath, outdir, base, plate_mm, small=True, key_on_figure=False):
     """Run normal + sensitive on one photo; return a summary row dict."""
     row = {"photo": os.path.basename(ppath)}
     os.makedirs(outdir, exist_ok=True)
+    dish_check = os.path.join(outdir, "%s_dish_check.jpg" % base)
+    refuse_linked(dish_check)                     # before measuring, as save_results does for its own
     plate_info = None
     for mode, sens in (("normal", False), ("sensitive", True)):
         det = pgui.run_detection(ppath, str(plate_mm), small, sens)
@@ -97,7 +110,7 @@ def measure_one(ppath, outdir, base, plate_mm, small=True, key_on_figure=False):
         ov = orig.copy()
         c = (int(plate["center"][0]), int(plate["center"][1]))
         cv2.circle(ov, c, max(int(plate["radius"]), 1), DISH_RGB[::-1], 6)
-        save_dish_check(ov, os.path.join(outdir, "%s_dish_check.jpg" % base), key_on_figure)
+        save_dish_check(ov, dish_check, key_on_figure)
     return row
 
 
@@ -116,6 +129,11 @@ def main():
     pst.watershed_enabled = False
 
     root = a.root if os.path.isabs(a.root) else os.path.join(os.path.dirname(os.path.abspath(__file__)), a.root)
+    summary = os.path.join(root, "SUMMARY.csv")
+    try:
+        refuse_linked(summary)
+    except pgui.LinkedOutputError as e:
+        sys.exit("ERROR: %s" % e)
     rows, linked = [], 0
     for sample in sorted(os.listdir(root)):
         sdir = os.path.join(root, sample)
@@ -145,12 +163,12 @@ def main():
 
     keys = ["sample", "photo", "normal_count", "sensitive_count", "dish_diam_px",
             "dish_axis_ratio", "dish_tilt_flag", "normal_mm_per_px", "sensitive_mm_per_px", "error"]
-    with open(os.path.join(root, "SUMMARY.csv"), "w", newline="") as f:
+    with open(summary, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
         w.writeheader()
         for r in rows:
             w.writerow({k: _safe_cell(v) for k, v in r.items()})     # L12 SEC-S2
-    print("SUMMARY_WRITTEN ->", os.path.join(root, "SUMMARY.csv"), "| photos:", len(rows))
+    print("SUMMARY_WRITTEN ->", summary, "| photos:", len(rows))
     if linked:
         print("%d of %d photos NOT MEASURED because of a link (see above)" % (linked, len(rows)))
     return 1 if linked else 0
