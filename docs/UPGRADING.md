@@ -14,6 +14,22 @@ The size command line's `data-green-*.csv` files (default and `--published`) and
 `plaques_all.csv` and `per_phage.csv` are byte-identical to v1.1.0 on the bundled plates. Earlier
 rounds of changes are listed separately in the CHANGELOG, some with their own "Numbers that change".
 
+**Three ways a statistics run could be wrong without a message** were found by the review of
+27 December 2026 and are closed. If one applies to an analysis you made, run it again:
+
+- **Numbers written with thousands separators** (`1,210`). They were read as 1.21 (statistics
+  command line, web app, R app and the desktop Analyze tab; v1.1.0 dropped such rows instead).
+  They are now read as 1210 where the column proves it and refused where it could mean either.
+- **`--replicate` with a column name that is not in the file** (a typing mistake). The run went
+  on per plaque, without plates, and gave far smaller p-values. It is now an error. Also in v1.1.0.
+- **`--metric` with a name that is not a column**, on a long-format file. Every measurement in
+  the file (diameters and areas together) went into one test. It is now an error. Also in v1.1.0.
+
+The same review's second part found faults that are **not fixed**; three can make a number or a
+picture wrong: the dish circle on a photo with a wide, plain, near-black margin (every mm value
+too small), Measure's "Detect area" adding a plaque twice, and `add_scale.py`'s bar on some
+plates. They are described in the CHANGELOG under "Found by the second run of the review".
+
 ## I built an analysis by adding one combined CSV in Analyze. Is it still right?
 
 **Re-run it.** If one CSV held several samples (a `group` or `sample` column) and you added it with
@@ -34,6 +50,8 @@ Some runs that used to report success now report failure. The full table is in t
 | `python -m app.batch_measure` when an image failed | 1 |
 | `plaque_app.py` with an unknown option | 2 |
 | `make_figure.py` without a CSV | 1 |
+| Statistics tool: `--replicate` or `--metric` naming no column; a number column that could be read two ways; a long file whose measurements would be pooled | 1 |
+| `summarize_plates.py`, the agreement tool, `plaque_gui.py`, `measure_samples.py`: a file they would write is a symbolic link | 1 |
 
 ## Which files and names are different?
 
@@ -94,3 +112,25 @@ Some runs that used to report success now report failure. The full table is in t
   [using your own weights](TRAINING_AND_MODELS.md#using-weights-you-trained-yourself).
 - The photo web app draws the plate as the desktop app does, and refuses uploads over 30 MB or
   60 megapixels. The plot and agreement web apps refuse uploads over 20 MB.
+
+## A statistics file that used to be read is now refused
+
+- **A comma or point that could be a thousands separator or a decimal mark** (`1,210` beside
+  `950`): write the numbers without thousands separators, or with a decimal part.
+- **A long-format file** (one column naming the measurement, one column of numbers): pass
+  `--metric <that column> --value <one measurement>`, or keep one measurement in the file.
+- **A label column called `measurement`, `parameter`, `variable`, `measure`, `quantity` or
+  `metrics`** beside a number column whose name does not say what it holds: rename the label
+  column, or name the number column after its measurement (`diameter_mm`, `area_mm2`, `count`).
+- **The toolkit's grey-value or transmittance column beside a label column that holds a
+  measurement word** (`class` = turbidity / clear): rename the label's values; the message's
+  advice to rename the number column does not fit this case.
+
+## Installing
+
+- An existing `plaque` conda environment needs `conda env update -n plaque -f environment.yml`
+  once (the statistics and agreement browser apps need `shiny`); with pip, run
+  `pip install -r requirements.txt` again.
+- `Run R App.bat` uses the newest installed R; set `PLAQUE_RSCRIPT` to the `Rscript.exe` of the R
+  that has the packages if that is another one. The Windows launchers were rewritten and have
+  not been run on Windows: see [WINDOWS_CHECKLIST.md](WINDOWS_CHECKLIST.md).

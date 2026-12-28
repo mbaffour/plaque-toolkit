@@ -16,10 +16,12 @@ measurement accuracy, the correctness of the maths, robustness to awkward inputs
 and fixed one file-lane at a time, each fix with a regression test that fails on the old code.
 `plaque_size_tool.py` default and `--published` CSVs and the turbidity `plaques_all.csv` /
 `per_phage.csv` stay byte-identical to the frozen v1.1.0 baseline. This entry grows as lanes
-are merged. **Not done yet:** the turbidity tool's lane (QC of over-exposed blank / flat frames,
-dark-frame warning, orientation tags, exit codes) has not run; those findings are still open,
-and the whole-tool review of 27 December added five more for the same tool (see "After the
-whole-tool review" below).
+are merged. **Not done yet:** the second run of the whole-tool review (27 December) found 182 more faults,
+three of them serious, and **none of those is fixed**: see "Found by the second run of the
+review, not fixed" below. The turbidity tool's lane (QC of over-exposed blank / flat frames,
+dark-frame warning, orientation tags, exit codes, 20 items) has been written and is on its own
+branch, `claude/l12-turbidity`; it is **not in this build** because its independent check had
+not finished.
 
 **How this entry was checked.** After the first fixes were merged, seven independent read-only
 verifiers (security, command lines, web and agreement, desktop, analysis and statistics,
@@ -33,19 +35,22 @@ recomputed with SciPy / statsmodels (analysis verifier) and the agreement statis
 in R (web verifier) agree with the toolkit. Timings and file counts quoted below are the
 fixing lanes' own before / after measurements on one Mac.
 
-**The whole-tool review of 27 December 2026 covered four of its sixteen areas.** The statistics
+**The whole-tool review of 27 December 2026 ran in two parts.** In the first, the statistics
 engine, security and privacy, packaging / installers / licences / CI, and speed and memory were
-each read by a reviewer and then checked by an independent verifier. The other twelve areas were
-**not reviewed**: the size engine and its command lines, turbidity and titer, every figure and
-the legend-key rule, the desktop app's Measure tab, its Analyze / Batch / Fiji-agreement tabs,
-the web apps, the R app, the Precise engine and labelling, the documentation, the test suite,
-the validation evidence, and consistency across the tools. Their reviewers were stopped by the
-reviewing model's safeguards before they started and were not rerun, and the review's own
-completeness check was stopped the same way. Nothing in this entry should be read as a review
-of those areas. What the four areas found is under "After the whole-tool review" below; each
-fix there was tested by a second, independent verifier, the faults those verifiers found in the
-fixes were repaired, and the repairs were verified again. Not covered by anyone: Windows, the
-packaged app with the Precise engine, a real Precise run, and the published v1.1.0 installer.
+each read by a reviewer and then checked by an independent verifier; the reviewers of the other
+twelve areas were stopped by the reviewing model's safeguards before they started. What those
+four areas found is under "After the whole-tool review" below; each fix there was tested by a
+second, independent verifier, the faults those verifiers found in the fixes were repaired, and
+the repairs were verified again. In the second part, by the owner's decision, the other twelve
+areas were reviewed on another model, on the build with those fixes in it: the size engine and
+its command lines, turbidity and titer, every figure and the legend-key rule, the desktop
+app's Measure tab, its Analyze / Batch / Fiji-agreement tabs, the web apps, the R app, the
+Precise engine and labelling, the documentation, the test suite, the validation evidence, and
+consistency across the tools. Eleven of those reviews were checked by an independent verifier;
+the test suite's was not checked when this was written, and the review's completeness check
+(what did no area look at?) had not run. **What the second part found is listed, not fixed.**
+Not covered by anyone: Windows, the packaged app with the Precise engine, a real Precise run
+(no torch on the machine used), and the published v1.1.0 installer.
 
 ### Numbers that change
 
@@ -181,7 +186,9 @@ analyses against them:**
   other plates in a second column under no heading. Each section now stays under its heading
   (a section longer than a column goes on in the next one, one row down); entries, order and
   look are unchanged, and a one-column key is as before.
-* The last three pictures without a key have one by default: a save from the `plaque_gui.py`
+* Three more pictures without a key have one by default (not the last: the PlaqSeg overlay of
+  the two-environment Precise run, `plaqseg_overlay_<name>.jpg`, still has none, as the
+  review of 27 December found): a save from the `plaque_gui.py`
   click editor (and `--selftest`) writes `out_<name>_legend_key.*` and the legend text, with
   `--key-on-figure` to place it; the Precise engine's `precise_overlay_<name>.jpg` gets
   `precise_overlay_<name>_legend_key.jpg` (+ `.png`) and its legend text, listing only the
@@ -466,7 +473,7 @@ analyses against them:**
   the dash-dot outlines, the new Batch files and the new script files; the photo web app's
   texts call Precise in-house and not validated, as the README does.
 
-### After the whole-tool review of 27 December 2026 (four of sixteen areas; see the top of this entry)
+### After the whole-tool review of 27 December 2026 (fixes from its first four areas; see the top of this entry)
 
 **Statistics: files and commands that were read wrongly without a message**
 
@@ -482,9 +489,20 @@ analyses against them:**
   differently now; some are refused instead (next section).
 * **`--replicate` and `--metric` must name a column** (see "Numbers that change"). A column
   called `plate` or `replicate` that was not used is named in the console and the report. A
-  long-format file can no longer be pooled across measurements by any route found, in the
-  engine, the web app and the R app; rows without a metric name are refused instead of being
-  counted in.
+  long-format file (one column that names the measurement, one column of numbers) is refused
+  instead of being pooled across measurements, in the engine, the web app, the R app and the
+  desktop Analyze tab, whatever the number column is called (`value`, `number`, `result`);
+  rows without a metric name are refused instead of being counted in. **Still pooled, found
+  by the last verifier:** a long file whose number column is itself named after a
+  measurement (`diameter_mm`, `area`, `count`, `titer`), a metric column with an unusual
+  name whose entries are not the toolkit's own measurement names (`type` = diameter / area),
+  and the Light build's Add CSV(s) / Import (it has no statistics engine). **Refused though
+  nothing is wrong with them:** a file with a label column called `measurement`,
+  `parameter`, `variable`, `measure`, `quantity` or `metrics` beside a number column whose
+  name the rule does not know, and the toolkit's own grey-value and transmittance columns
+  (`MEAN_GRAY`, `TRANSMITTANCE`) beside a label column that holds a measurement word
+  (`class` = turbidity / clear); the message's advice to rename the number column is wrong
+  for that last case. Renaming the label column, or its values, frees the file.
 * **`--config run_config_<metric>.json` repeats the run it came from.** It used to reset the
   log axis, points, frame and other switches, and failed on long-format files. The output
   folder still comes from `--out` or the default, never from the config file (one line says
@@ -527,6 +545,31 @@ analyses against them:**
   line did).
 * The photo web app says "Working… please wait." while it measures, and a second click does
   not start a second measurement.
+
+**Statistics in the desktop Analyze tab, and what the last checks added**
+
+* **The Analyze tab read numbers by its own, older rules.** Load study, Add CSV(s) and Import
+  now read thousands separators, decimal commas and Windows-1252 text as the statistics
+  engine does: `1,210` was read as 1.21 without a message; it is 1210 where the file proves
+  it, and a column that could mean either is refused with the engine's sentence. The tab was
+  compared with the command line on 468 loads of the engine's 117 test tables: no value
+  differs (eight negative values are refused by the tab only). **The Light build (no SciPy, so no engine) still reads by the old rules.**
+* A long file with two diameter or two area measurements (mean and maximum) was loaded with
+  both as one, every plaque counted twice (48 diameters from 24 plaques); it is refused by
+  name. A long file of areas only is no longer offered as diameters.
+* The `run_config_<metric>.json` inside "Export everything (ZIP)" named the ZIP as its output
+  folder, so repeating the run failed; it repeats now (27 bundles replayed: result CSVs byte
+  for byte).
+* Samples without spread are shown once, as a warning, in the Analyze tab and the statistics
+  web app; the web app names a plate column that is not used and how to use it.
+* Loading 200 000 plaques in the Analyze tab takes about 2.9 s of processor time, against
+  0.9 s before these checks, on the window's thread (the speed work had brought it down
+  from 5-9 s).
+* `measure_samples.py` also refuses to write `SUMMARY.csv` and the dish-check pictures
+  through a symbolic link (exit code 1).
+* Batch's memory estimate was re-measured up to 100 megapixels and keeps 13 % in hand there
+  (2 % before).
+* The macOS build's own window test now fails a full build that lacks SciPy.
 
 **Memory, and waits in the window**
 
@@ -590,8 +633,169 @@ analyses against them:**
   Windows:** `docs/WINDOWS_CHECKLIST.md` lists what to run before a release.
 * The `plaque-stats` package includes its licence text.
 
+### Found by the second run of the review (27 December 2026), not fixed
+
+Twelve areas were reviewed on the build of this entry (reports with every reproduction:
+`_research/loop-2026-12/review4/reports/`, kept outside the repository's tracked files). They
+found 182 faults: 3 serious, 34 important, 145 smaller. **None is fixed here**, except one
+sentence of documentation, marked below. "Also in v1.1.0" means the released version has the
+same fault; where nothing is said the fault is in a text or a figure that v1.1.0 did not have.
+The three serious ones were reproduced by the supervisor as well.
+
+**Validation evidence and accuracy** (report `metrology.md`)
+
+* With a wide, plain, near-black margin all round the dish, the dish circle can sit about 100 px
+  outside the rim, and every mm value is then 12-20 % too small. Shown on bundled plates with
+  a border added: Plate_10 with a border of grey level 3, 40 to 150 px wide, gives a dish of
+  1311 px instead of 1121 and a median diameter of 5.04 mm instead of 5.90; a pure black
+  border, a border with a gradient, and the plate as shipped are measured correctly. A "dish
+  looks elliptical" warning was printed in the supervisor's failing runs, but not in all of
+  the reviewer's. No photograph with a wide margin is in the repository, so how often real
+  photos are affected is not known: look at the dish circle on the overlay. (**serious**;
+  also in v1.1.0, default and `--published`)
+* The archived validation figures and reports predate the current tool: superseded ICC interval,
+  no legend key, and the README says they match. (confirmed in part; also in v1.1.0)
+* The documents give two accounts of how the Fiji scale was set, and the check they cite for an
+  exact calibration shares the tool's own scale. (confirmed in part; also in v1.1.0)
+* and 9 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**Desktop app: Measure, Validate, Compare** (report `desk-measure.md`)
+
+* Detect area adds the plaque it finds twice: two rows and two outlines for one plaque, so the
+  count is one too high and the saved CSV carries the duplicate. (**serious**; also in v1.1.0)
+* Validate shows a size error equal to the whole plaque diameter (6.16 mm) when the label file
+  carries no mm scale: null sizes are read as 0 mm. (also in v1.1.0)
+* Measure's Save results and Export all silently replace the results of another photo with the
+  same name and a different extension. (also in v1.1.0)
+* and 8 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**Size tool and the command-line measuring scripts** (report `size.md`)
+
+* add_scale.py scales from the small-plaque pass, so on 4 of 17 bundled plates the bar is 4-5 %
+  too long and on one it is a pixel bar. (**serious**; also in v1.1.0)
+* Files the toolkit's own helper scripts leave beside the photos are measured as extra plates by
+  the next folder run. (also in v1.1.0)
+* measure_samples.py lets two photos with the same name and different extensions in one sample
+  folder overwrite each other's results. (also in v1.1.0)
+* CHANGELOG says add_scale.py has a --no-small option (audit PT-53 marks it fixed), but the
+  command refuses it, so the wrong scale has no opt-out.
+* and 15 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**Turbidity, OD and titer (`plaque_turbidity.py`, the Compare tab)** (report `turbidity.md`)
+
+* --group-by-prefix merges different phages when a file name holds both '_' and '-'
+  (lambda_vir-1 and lambda_cI857-1 both become phage 'lambda'). (also in v1.1.0)
+* Replicates kept in sub-folders become separate phages (rep1__T4), and with --group-by-prefix
+  the phages are the folders, pooling T4 with T7. (not in v1.1.0)
+* A PNG with an EXIF orientation tag gives a wrong TRANSMITTANCE silently under --multiscale and
+  for 16-bit input (0.591 vs 0.905 for one picture); worse than item 8. (not in v1.1.0; known
+  before, worse than listed)
+* The QC summary says all plates passed while plaques are brighter than the blank (TURBIDITY
+  clamped to 0) or the lawn OD is zero or negative (TURBIDITY blank). (also in v1.1.0)
+* The desktop Compare tab ticks 'Group replicates by name prefix' by default, so the turbidity-1
+  merge (lambda_vir-1 + lambda_cI857-1 = lambda) needs no flag there. (also in v1.1.0)
+* and 11 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**Desktop app: Analyze, Batch, Fiji agreement** (report `desk-analysis.md`)
+
+* Compare vs Fiji auto-align multiplies Fiji's diameters by the fitted scale, so a 5 %
+  calibration difference is reported as about 0 mm, unsaid. (confirmed in part; also in v1.1.0)
+* Auto-align fails on fuller plates (from about 40 plaques, always at 200+): 2 to 6 wrong pairs
+  and a message telling the user to choose auto-align. (also in v1.1.0)
+* On bundled large/Plate_6 auto-align gives 35 right and 2 wrong pairs for one Fiji row order,
+  with no 'probably wrong' line and Save enabled. (also in v1.1.0)
+* and 16 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**Web apps and the agreement tool** (report `web.md`)
+
+* Agreement tool reads a thousands separator as a decimal comma: "1,210" beside 950 becomes
+  1.21, verdict and numbers wrong, command line silent. (not in v1.1.0)
+* Agreement reader: data rows with more fields than the header (decimal commas in a comma file
+  or the paste box) shift the columns silently. (also in v1.1.0)
+* Statistics reader (web upload and command line): rows longer than the header shift columns;
+  plates become samples, p 4.7e-05 becomes 0.586, no warning. (also in v1.1.0)
+* and 14 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**R app** (report `rapp.md`)
+
+* R app keeps rows with a blank plate cell in the figure, n and summaries but not in the plate
+  means, with no note (Python drops and counts them). (also in v1.1.0)
+* Legend key download fails when the value column or metric name contains a slash (e.g. PFU/mL);
+  figure downloads work.
+* Mann-Whitney is run when one of two samples has a single plate: R prints p = 0.333 and a
+  bracket beside 'No test can be run'; Python gives n/a. (not in v1.1.0)
+* and 14 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**The same data through different tools** (report `consistency.md`)
+
+* The statistics CLI, Python app and R app ignore QC_FLAG: one stacked Auto table gives group
+  means 3.08/2.57 mm there and 3.48/2.82 mm in the Analyze tab. (not in v1.1.0)
+* and 11 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**Figures and the legend-key rule** (report `figures.md`)
+
+* plot_sensitive_violin.py --metric draws another metric under the label 'Plaque diameter (mm)'
+  and overwrites <mode>_diameter_violin.png without a word. (also in v1.1.0)
+* The PlaqSeg overlay (plaqseg_overlay_<name>.jpg, two-environment Precise route) is written
+  with no legend key, no legend text and no switch.
+* and 12 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**Precise engine, click editor, labelling** (report `ml.md`)
+
+* Click editor: switching Sensitive on or off brings back every plaque the user removed, and
+  Save writes them. (also in v1.1.0)
+* Precise counts a large plaque twice on a plate of mostly small ones when the detectors'
+  centres differ by more than the median small radius (stand-in detector). (confirmed in part;
+  also in v1.1.0)
+* plaqseg_overlay_<tag>.jpg from the two-environment Precise run has no legend key, though the
+  changelog says the last pictures without one were fixed.
+* The classifier gate's on-against-off result is measured on its own training plates with a
+  threshold (0.7) tuned on them, not the shipped 0.5. (also in v1.1.0)
+* The Precise overlay draws every plaque as a ring of one fixed radius while its key is titled
+  Outlines. (also in v1.1.0)
+* and 16 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**Documentation** (report `docs.md`)
+
+* The paste-ready Methods paragraph said overlapping plaques were excluded from size
+  statistics; the build keeps them unless the user removes them. **The two sentences are
+  corrected in this build** (`docs/PAPER_METHODS.md`, `docs/MANUSCRIPT_METHODS_AND_AI.md`:
+  choose "removed" or "kept"); the tool is unchanged. (also in v1.1.0)
+* "Standard does not find plaques under about 2.5 mm" is false in millimetres: the gate is 30 px
+  and a third of Standard detections on the bundled plates are smaller. (not in v1.1.0)
+* The validation Methods sentences call the gold standard built by correcting the engine's own
+  detection "blinded".
+* and 11 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
+**The test suite (this area's findings were not checked by a second reviewer)** (report `tests.md`)
+
+* No test protects the frozen size numbers: three changes to the mm formulas change the bundled
+  plates' default and Published CSVs and every test passes. (not checked by a second reviewer)
+* Nothing checks a turbidity value: OD, transmittance, normalised turbidity, the core option and
+  the per-phage plate mean and SD can be changed and 162 tests pass. (not checked by a second
+  reviewer)
+* and 8 smaller ones (rough edges, inconsistencies, weak tests, polish).
+
 ### Known issues / owner decisions (from this loop's reviews)
 
+* **Licence statements (owner's decision, nothing changed).** The bundled detector weights
+  (`small.pt`, `nano.pt`) carry the detector library's AGPL-3.0 stamp while `LICENSING.md` says
+  the toolkit ships no AGPL code; and the Light build's video library includes GPL-licensed
+  x265. The packaging review's proposed sentences are in its report.
+* **Windows.** Nine launchers were rewritten and none has been run on Windows
+  (`docs/WINDOWS_CHECKLIST.md`).
+* **Statistics, left as they are (owner's decisions):** in grouped mode the automatic choice is
+  always Welch; the result tables have no statistic / degrees-of-freedom columns; the R app
+  shows p = n/a where Python gives 0 for two samples without spread, and prints 1.000 where
+  Python prints "> 0.999"; a label column of comma pairs (`1,2`) settles `d,ddd` as decimals.
+* **Speed, left as it is:** Batch starts its process pool from three photos, though it only
+  pays from about six; the web apps serve one visitor's computation at a time; drawing the
+  figure for 40 samples holds the Analyze window about 0.7 s.
+* **The turbidity lane** (branch `claude/l12-turbidity`, 20 items, not merged) changes exit
+  codes (1 when a photo could not be measured, 2 for a bad `-p`), blanks `POLARITY_OK` on
+  runs without a blank, adds 12 columns to `qc.csv` and two new tables, and prints SATURATED
+  for all 17 bundled plates at its 0.1 % line (rim glare): that threshold, and the exit
+  code, are the owner's to settle before it is merged.
 * **Which edge is the dish?** The tool's circle sits on the outermost edge of the dish in the
   photo (an independent rim fit agrees within 0.9 %), while the Dish box's tooltip says to enter
   the agar base (often ~85 mm). What users should enter is being decided; nothing was changed.
@@ -1269,7 +1473,10 @@ None of these touches `plaque_size_tool.py --published` output.
 * `plaque_size_tool.py -o/--out`; `summarize_plates.py -r/--recursive` (also reads the
   app's `data_<plate>.csv` and the Batch tab's `out_batch/<plate>/`); `--order` on
   `compile_excel.py`, `plot_sensitive_violin.py`, `make_figure.py` (PT-22); `--no-small` on
-  `measure_samples.py`, `run_viralplaque.py`, `add_scale.py`; `run_viralplaque.py --plate`.
+  `measure_samples.py`, `run_viralplaque.py`; `run_viralplaque.py --plate`. (This line also
+  named `add_scale.py`. The review of December 2026 found that `add_scale.py` has no such
+  option and refuses it, and that its scale comes from the small-plaque pass: see that
+  entry's "not fixed" list.)
 * The Batch tab's "Small plaques" checkbox.
 * **Per-plaque QC flags** (`plaque_qc.py`): `EDGE` (touches the image border or dish rim),
   `MERGED?` (far larger than the plate's median, or irregular), `TINY` (only exists because of

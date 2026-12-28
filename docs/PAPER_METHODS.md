@@ -21,7 +21,7 @@ specifics (camera, illumination, host/phage, engine used, number of plates).
 > `[from the dish diameter / from the in‑frame ruler]`. Plaques were detected `[with the Published
 > engine / with the in‑house Precise engine]` `[for Published / Current / Sensitive, state the Plaque size used: Standard (the default), Small or Auto; use one choice for all compared plates]` and then visually inspected; missed or merged plaques
 > were corrected manually (auto‑trace, freehand outline, or watershed splitting), and
-> touching/overlapping plaques were flagged and excluded from size statistics. For each plaque the
+> touching/overlapping plaques were flagged `[and removed before analysis / and kept in the size statistics]`. For each plaque the
 > software reports its area and the **area‑equivalent diameter**, *d* = 2·√(*A*/π).
 
 ### Deep‑learning detection and classifier training (if the Precise engine was used)

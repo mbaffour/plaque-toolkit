@@ -17,7 +17,7 @@ fully-referenced version is in [PAPER_METHODS.md](PAPER_METHODS.md); the pipelin
 > engine** — an in‑house extension that fuses the Plaque Size Tool geometry with a PlaqSeg
 > deep‑learning (YOLO‑segmentation) detector and an optional plaque‑versus‑texture classifier — and
 > every plate was then visually inspected, with missed or merged plaques corrected manually and
-> touching/overlapping plaques excluded from size analysis. For each plaque the software reports the
+> touching/overlapping plaques flagged `[and removed before analysis / and kept in the size analysis]`. For each plaque the software reports the
 > area and the area‑equivalent diameter, *d* = 2·√(*A*/π). `[If you used Published, Current or
 > Sensitive instead of Precise, name it here and state the Plaque size: Standard, Small or Auto; use one
 > choice for all compared plates.]`
