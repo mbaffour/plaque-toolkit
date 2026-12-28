@@ -184,6 +184,8 @@ OPTION_VALUES = {
 }
 _OPTION = re.compile(r"`?--([a-z][a-z0-9-]*)(?: ([A-Za-z0-9-]+))?`?")
 
+_USE_PLATE = re.compile(r"add --replicate (\"[^\"]*\"|[^\s:.]+)")      # the engine's way to use an unused plate column
+
 
 def _option_words(m):
     opt, val = m.group(1), m.group(2)
@@ -199,6 +201,7 @@ def app_words(msg):
     msg = str(msg)
     for cli, app in PHRASES:
         msg = msg.replace(cli, app)
+    msg = _USE_PLATE.sub("choose it as the Replicate (plate) column", msg)
     return _OPTION.sub(_option_words, msg)
 
 
@@ -437,6 +440,18 @@ def check_subgroup(df, sel):
                             "sample. Pick another column, or set Subgroup to (none)." % sg)
 
 
+def unused_plate_note(df, sel, d):
+    """L12 stats-2: Replicate is "(none)" and the file has a plate column: the engine's sentence, with
+    this app's way to use the column. [] when there is none (or it is used for something else). The
+    column is noted in `d`, the frame to analyse, as the engine's reader does without a --replicate."""
+    used = (sel["group"], sel.get("subgroup"), sel["value"])
+    col = next((c for c in map(str, df.columns) if c.strip().lower() in ("plate", "replicate") and c not in used), None)
+    if col is None:
+        return []
+    d.attrs["unused_plate_column"] = col
+    return ps._unused_plate_note(d, {"unit": sel["unit"]})
+
+
 def in_app_words(a, sel):
     """CT-R2 N5/N13: every engine text of the analysis, in the app's words, once."""
     for k in ("sentence", "fig_sentence"):
@@ -493,6 +508,8 @@ def compute(df, sel, info=None, cache=None):
     else:
         d, metric = ps.normalize(df, sel["group"], sel["value"], rep, "metric")
     notes = ps.data_notes(d)
+    if rep == NO_REPLICATE:
+        notes += unused_plate_note(df, sel, d)
     rows_read = int(d.attrs.get("rows_read", len(df)))      # before any filtering below (CT-R3 F1)
     present = list(dict.fromkeys(d["group"]))
     order = ps.resolve_order([g for g in sel["order"] if g in present], present, "Samples")
@@ -546,7 +563,9 @@ def compute(df, sel, info=None, cache=None):
     src = rm if (unit == "replicate" and rm is not None) else d
     base.update(mode="single", omni=omni, posthoc=posthoc, unit=unit, have_rep=have_rep, summ=summ,
                 unit_means=src.groupby("group")["value"].mean().to_dict(),
-                warnings=size_warn + list(omni.get("warnings", [])), notes=notes + list(omni.get("notes", [])),
+                # L12 stats-9: "No spread: ..." is among the engine's notes; it is shown as a warning
+                warnings=size_warn + list(omni.get("warnings", [])) + list(omni.get("no_spread", [])),
+                notes=notes + [n for n in omni.get("notes", []) if n not in omni.get("no_spread", [])],
                 sentence=ps.paste_sentence(metric, summ, omni, unit, have_rep, opts, centers=centers),
                 fig_sentence=ps.figure_sentence(o, have_rep, list(summ["n_units"])))
     return in_app_words(base, sel)

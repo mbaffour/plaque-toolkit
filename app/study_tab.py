@@ -282,19 +282,37 @@ def _sample_cols(df):
     return None, None
 
 
+def _long_sizes(metric, value):
+    """(is a diameter, is an area) for the rows of a long file, from its metric and value columns. ValueError
+    when it has two diameters or two areas (mean_diameter_mm and max_diameter_mm): every plaque would count
+    twice, in one sample."""
+    names = metric.astype(str).str.strip()
+    low = names.str.lower()
+    is_d = low.map(lambda m: "diam" in m and not _NOT_MM_RE.search(m)).astype(bool)
+    is_a = low.map(lambda m: "area" in m and not _NOT_MM_RE.search(m)).astype(bool)
+    filled = value.notna() & value.astype(str).str.strip().ne("")
+    for mask, what in ((is_d, "diameter"), (is_a, "area")):
+        said = {n.lower(): n for n in names[mask & filled].unique()[::-1]}       # one name in two spellings is one
+        if len(said) > 1:
+            raise ValueError("The long file has %d %s metrics (%s), and they would be analysed as one. Keep only "
+                             "the rows of the one you want in the file and load it again."
+                             % (len(said), what, ", ".join(list(said.values())[::-1])))
+    return is_d, is_a
+
+
 def _widen_long(df):
     """The tab's "Long" export (metric / value columns) as diameter_mm / area_mm2 columns, so a
-    combined long file splits like the wide one and the two metrics are never read as one."""
+    combined long file splits like the wide one and the two metrics are never read as one.
+    ValueError: see _long_sizes."""
     met, val = _lower_col(df, "metric"), _lower_col(df, "value")
     if met is None or val is None or _diam_col(df) is not None or _area_col(df) is not None:
         return df
-    m = df[met].astype(str).str.strip().str.lower()
-    is_d = m.map(lambda x: "diam" in x and not _NOT_MM_RE.search(x))
-    is_a = m.map(lambda x: "area" in x and not _NOT_MM_RE.search(x))
+    is_d, is_a = _long_sizes(df[met], df[val])
     if not (is_d.any() or is_a.any()):
         return df
     out = df.assign(diameter_mm=df[val].where(is_d, ""), area_mm2=df[val].where(is_a, ""))
     out.attrs.update(df.attrs)
+    out.attrs["read_from"] = {"diameter_mm": val, "area_mm2": val}      # see _read_numbers
     return out
 
 
@@ -336,7 +354,8 @@ _DECIMAL_COMMA = re.compile(r"^[+-]?\d+,\d+$")
 
 def _numbers(series):
     """(float Series, number of non-empty cells that are not numbers). Decimal commas ("2,34")
-    are read as decimal points when every non-number cell is one (CT-R1 F6)."""
+    are read as decimal points when every non-number cell is one (CT-R1 F6). Only the Light build
+    reads a file with this; see _read_numbers."""
     txt = series.astype(str).str.strip()
     empty = txt.eq("") | series.isna()
     num = pd.to_numeric(txt.where(~empty), errors="coerce")
@@ -345,6 +364,51 @@ def _numbers(series):
         num = pd.to_numeric(txt.str.replace(",", ".", regex=False).where(~empty), errors="coerce")
         bad = ~empty & num.isna()
     return num.astype(float), int(bad.sum())
+
+
+def _reader_engine():
+    """The statistics engine for its rules of reading a file, or None in the Light build (no SciPy)."""
+    try:
+        return _engine()
+    except ImportError:
+        return None
+
+
+def _read_numbers(df, col, cells=None):
+    """(float Series, number of non-empty cells that are not numbers, note or "") of one column of a
+    table as it was read (its own column names, all its rows). `cells`: the cells to return, when not
+    all of them. L12 stats-1: "1,210" was read as 1.21 here. What the commas and points mean is the
+    statistics engine's decision, from the whole column and the rest of the file, so this tab and the
+    command line read a file alike; a column that could mean either raises ValueError with the
+    engine's sentence. The Light build has no engine and reads as before; so does a column that already
+    holds numbers (never from a file: _read_text_table gives text)."""
+    cells = df[col] if cells is None else cells
+    ps = None if pd.api.types.is_numeric_dtype(cells) else _reader_engine()
+    if ps is None:
+        return _numbers(cells) + ("",)
+    col = (df.attrs.get("read_from") or {}).get(col, col)       # a long file's `value` (_widen_long)
+    one = df[[col]]                    # pandas copies the attrs at every step, a line number per row included
+    one.attrs = {"number_marks": df.attrs.get("number_marks")}
+    kind, examples = ps._column_marks(one, col)
+    if kind.endswith("?"):
+        raise ValueError(ps._ambiguous_text(col, kind, examples))
+    num, nbad, _comma = ps._numbers(cells, kind)
+    return num, nbad, ps._marks_note(col, kind, examples) if kind else ""
+
+
+def _one_measurement(df, col, group=None, subgroup=None):
+    """Raise ValueError when another column says that `col` holds the numbers of several measurements
+    (a long file whose metric column has another name): the engine's rule and its sentence, with what
+    to do about it here in place of the command line's options."""
+    ps = _reader_engine()
+    if ps is None or col in (df.attrs.get("read_from") or {}):        # _widen_long took the rows of one
+        return
+    try:
+        ps._refuse_pooled(df, col, group, subgroup, _lower_col(df, "replicate", "plate", "rep"), None, "metric")
+    except ps.StatsError as e:
+        said = _stats_message(e)
+        raise ValueError("%s mix units. Keep only the rows of one of them in the file. %s"
+                         % (said[:1].upper() + said[1:].partition(" mix units.")[0], said[said.rindex("(If "):]))
 
 
 def _read_text_table(path):
@@ -357,13 +421,18 @@ def _read_text_table(path):
     engine) can compile and load studies too (CT-R1 F5/F6).
 
     df.attrs["line_numbers"] holds the file line (1-based) of every data row, so a refusal can
-    name the line (CT-R2 F5)."""
+    name the line (CT-R2 F5); ["number_marks"] what the whole file shows about commas and points
+    (_read_numbers); ["encoding_note"] the engine's note about a file that is not UTF-8."""
     name = os.path.basename(str(path))
     with open(path, "rb") as fh:
         raw = fh.read()
     if b"\x00" in raw[:4096]:
         raise ValueError("%s is not a text table (it is a binary file)." % name)
-    text = raw.decode("utf-8-sig", errors="replace")
+    ps, note = _reader_engine(), ""
+    if ps is None:
+        text = raw.decode("utf-8-sig", errors="replace")
+    else:                             # L12 stats-4: "phage é" and "phage è" had become one sample
+        text, note = ps._decode_text(raw)
     lines, line_no = [], []
     for i, ln in enumerate(text.splitlines(), start=1):
         if not ln.strip():
@@ -402,8 +471,12 @@ def _read_text_table(path):
         read = csv_names(col.unique().tolist())
         df[i] = col.map(lambda v, read=read: read.get(v, v)) if read else col
     df.columns = names
+    if ps is not None:
+        df.attrs["number_marks"] = ps._file_marks(df, sep)
     # one physical line per row unless a quoted cell spans lines; then fall back to row numbers
     df.attrs["line_numbers"] = line_no[1:] if len(line_no) - 1 == len(df) else None
+    if note:
+        df.attrs["encoding_note"] = "%s is %s." % (name, note)
     return df
 
 
@@ -833,7 +906,14 @@ class StudyTab(QWidget):
         self.empty_panel = box
         return box
 
+    def _load_reader(self):
+        """Files are read by the engine's rules, and the engine needs SciPy: when the background has not
+        loaded it yet (L12 perf-3), load it in a worker, so that the window keeps answering."""
+        if _stats_available() and not warm_imports.ready():
+            self._off_thread(warm_imports.load)
+
     def _try_example(self):
+        self._load_reader()
         path = _example_csv()
         with tempfile.TemporaryDirectory(prefix="plaque_example_") as tmp:
             if path is None:
@@ -1371,9 +1451,10 @@ class StudyTab(QWidget):
                                                 "CSV files (*.csv *.tsv *.txt);;All files (*.*)")
         if not paths:
             return
-        problems, notes, no_qc, plain, combined = [], [], [], [], []
+        self._load_reader()
+        problems, notes, no_qc, plain, combined, check = [], [], [], [], [], []
         for p in paths:
-            parts = self._parse_csv(p, problems, notes, no_qc) or []
+            parts = self._parse_csv(p, problems, notes, no_qc, check) or []
             if parts and "group" in parts[0]:            # L12 UXA-1: the file names its samples
                 combined.append((os.path.basename(p), parts))
             else:
@@ -1416,9 +1497,12 @@ class StudyTab(QWidget):
             else:
                 msg = "Added %d replicate plate(s)%s." % (len(added), left)
             extra = " ".join(notes + ([_no_qc_note(no_qc)] if no_qc else []))
-            self._status(msg + ((" " + extra) if extra else ""), 12000)
-        if problems:
-            self._warn(" ".join(problems))
+            msg += (" " + extra) if extra else ""
+            self._status(msg, 12000)
+            if check and not problems:                   # the line below takes the status bar's place
+                problems.append(msg)
+        if problems or check:
+            self._warn(" ".join(problems + check))
 
     def _offer_sample(self, parts):
         """No sample is selected: ask for the new sample's name. None when cancelled."""
@@ -1440,7 +1524,7 @@ class StudyTab(QWidget):
         self._samples.append({"group": group, "subgroup": subgroup})
         return len(self._samples) - 1
 
-    def _parse_csv(self, path, problems=None, notes=None, no_qc=None):
+    def _parse_csv(self, path, problems=None, notes=None, no_qc=None, check=None):
         """Read a per-plaque CSV → a list of plates [{diam, area, left_out, source, stem, n}], or
         None (the reason is appended to `problems`, or shown). CT-R1 F6: the diameter must be a
         diameter-in-mm column (or the column the user names when asked); ';' tables and decimal
@@ -1452,7 +1536,8 @@ class StudyTab(QWidget):
         'plate without sizes' question.
         L12 UXA-1: a COMBINED table (a group / sample column naming several samples) is one plate
         per (sample, 2nd factor, plate), as Load study reads it; those parts also carry "group",
-        "subgroup" and "replicate"."""
+        "subgroup" and "replicate".
+        `check` gets the engine's notes on how the file was read, for the user to check (stats-1, 4)."""
         name = os.path.basename(path)
 
         def fail(msg):
@@ -1467,15 +1552,30 @@ class StudyTab(QWidget):
         except (ValueError, OSError) as e:
             return fail("%s Skipped." % str(e).rstrip())          # CT-R2 F20: no '. —'
         scol, subcol = _sample_cols(df)
-        if scol is not None:
+        # (also a long file of ONE sample: its `value` column was offered as the diameter, areas included)
+        try:
             df = _widen_long(df)
+        except ValueError as e:
+            return fail("%s: %s Skipped." % (name, e))
         keep, flags = _size_mask(df)                   # CT-R1 detection D10a
         if flags is None and no_qc is not None and len(df):
             no_qc.append(name)
         dc, ac = _diam_col(df), _area_col(df)
+        if "read_from" in df.attrs:
+            # (diameter rows whose values are all empty are a plate without a scale: said per plate, below)
+            met = df[_lower_col(df, "metric")]
+            if not _long_sizes(met, df[_lower_col(df, "value")])[0].any():
+                return fail("%s is a long file without a diameter metric (metrics: %s). Skipped."
+                            % (name, ", ".join(dict.fromkeys(m for m in met if m))))
         if dc is None:
             # CT-R2 F20: an area column is never offered as the diameter
-            numeric = [c for c in df.columns if _numbers(df[c])[1] == 0 and _numbers(df[c])[0].notna().any()
+            def holds_numbers(c):
+                try:
+                    num, bad, _note = _read_numbers(df, c)
+                except ValueError:             # thousands or decimals? offered, and refused by name if chosen
+                    return True
+                return bad == 0 and num.notna().any()
+            numeric = [c for c in df.columns if holds_numbers(c)
                        and not _NOT_MM_RE.search(str(c).lower())          # no µm / px / cm columns
                        and "area" not in str(c).lower() and c != _flag_col(df)]
             if not numeric:
@@ -1494,17 +1594,21 @@ class StudyTab(QWidget):
         # or a zero-plaque plate instead of saying why. Checked per plate, below.
         no_mm = (df[dc].astype(str).str.strip().eq("") | df[dc].isna()).tolist()
         kept = df[pd.Series(keep, index=df.index, dtype=bool)]
-        d, nbad = _numbers(kept[dc])
+        a = None
+        try:
+            _one_measurement(df, dc, scol, subcol)
+            d, nbad, note = _read_numbers(df, dc, kept[dc])
+            if ac is not None:
+                a, abad, anote = _read_numbers(df, ac, kept[ac])
+                a, anote = (None, "") if abad else (a, anote)
+                note = " ".join(dict.fromkeys(x for x in (note, anote) if x))
+        except ValueError as e:
+            return fail("%s: %s Skipped." % (name, e))
         if nbad:
             return fail("%s: %d cell(s) of '%s' are not numbers. Skipped." % (name, nbad, dc))
         if any(x <= 0 for x in d.dropna()):
             return fail("%s: %d diameter(s) are zero or negative, which is not a plaque diameter in mm. "
                         "Skipped." % (name, sum(1 for x in d.dropna() if x <= 0)))
-        a = None
-        if ac is not None:
-            a, abad = _numbers(kept[ac])
-            if abad:
-                a = None
         stem = os.path.splitext(name)[0]
         # one entry per plate to make: (which rows, plate label, its (group, subgroup, replicate))
         pcol, word, plates = None, "plate", []
@@ -1585,6 +1689,8 @@ class StudyTab(QWidget):
             notes.append("%s holds %d %ss: added as %d plate(s)%s." % (
                 name, len(plates), word, len(parts),
                 "" if len(parts) == len(plates) else " (%d skipped)" % (len(plates) - len(parts))))
+        if parts and check is not None:
+            check += [x for x in (df.attrs.get("encoding_note"), note and "%s: %s" % (name, note)) if x]
         return parts or None
 
     def _import_assign(self):
@@ -1593,11 +1699,12 @@ class StudyTab(QWidget):
                                                 "CSV files (*.csv *.tsv *.txt);;All files (*.*)")
         if not paths:
             return
-        parsed, problems, notes, no_qc = [], [], [], []
+        self._load_reader()
+        parsed, problems, notes, no_qc, check = [], [], [], [], []
         for p in paths:
-            parsed.extend(self._parse_csv(p, problems, notes, no_qc) or [])
-        if problems:
-            self._warn(" ".join(problems))
+            parsed.extend(self._parse_csv(p, problems, notes, no_qc, check) or [])
+        if problems or check:
+            self._warn(" ".join(problems + check))
         if not parsed:
             return
         empty = [p for p in parsed if p.get("no_plate")]     # L12 UXA-1: a saved study's
@@ -1872,6 +1979,7 @@ class StudyTab(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "Load study", "", "CSV (*.csv *.tsv *.txt);;All files (*.*)")
         if not path:
             return
+        self._load_reader()
         try:
             df = _read_text_table(path)
         except (ValueError, OSError) as e:
@@ -1897,15 +2005,22 @@ class StudyTab(QWidget):
         long_mode = "metric" in df.columns and "value" in df.columns
         df = df.reset_index(drop=True)
         bad = []                       # CT-R2 F5: (row, column, cell, why) -- refused, never analysed
+        check = [src_df.attrs.get("encoding_note")]
+        typed = dict(zip(df.columns, src_df.columns))         # the names as they are in the file
         if long_mode:
             # CT-R1 F25: the tab's own "Long" export loads too
-            met = df["metric"].astype(str).str.strip().str.lower()
-            is_d = met.map(lambda m: "diam" in m and not _NOT_MM_RE.search(m))
-            is_a = met.map(lambda m: "area" in m and not _NOT_MM_RE.search(m))
+            try:
+                is_d, is_a = _long_sizes(df["metric"], df["value"])
+            except ValueError as e:
+                self._warn("Not loaded: %s. %s" % (source, e)); return
             if not (is_d.any() or is_a.any()):
                 self._warn("The long-format file has no diameter or area metric."); return
             size_rows = is_d | is_a        # other metrics (turbidity …) may be 0: not checked here
-            vals, _n = _numbers(df["value"].where(size_rows, ""))
+            try:
+                vals, _n, note = _read_numbers(src_df, typed["value"], df["value"].where(size_rows, ""))
+            except ValueError as e:
+                self._warn("Not loaded: %s. %s" % (source, e)); return
+            check.append(note)
             bad += self._bad_sizes(df["value"], vals, size_rows, "value")
             df = df.assign(_d=vals.where(is_d), _a=vals.where(is_a))
             dcol, acol = "_d", "_a"
@@ -1915,7 +2030,12 @@ class StudyTab(QWidget):
                 self._warn("The study file needs a diameter_mm (or area_mm2) column."); return
             for c in (dcol, acol):
                 if c is not None:
-                    num, _n = _numbers(df[c])
+                    try:
+                        _one_measurement(df, c, "group", scol)
+                        num, _n, note = _read_numbers(src_df, typed[c], df[c])
+                    except ValueError as e:
+                        self._warn("Not loaded: %s. %s" % (source, e)); return
+                    check.append(note)
                     bad += self._bad_sizes(df[c], num, None, c)
                     df[c] = num
         if bad:
@@ -1977,12 +2097,15 @@ class StudyTab(QWidget):
         self._samples, self._plates = samples, plates
         self._refresh_tree(dirty=False)
         self._dirty = False
-        self._status("Loaded %d sample(s) · %d plate(s) from %s"
-                     % (len(self._samples), len(self._plates), source), 5000)
+        said = "Loaded %d sample(s) · %d plate(s) from %s" % (len(self._samples), len(self._plates), source)
+        self._status(said, 5000)
         # CT-R3 F9: a table with no plate column used to load silently as one plate per sample
         self._no_plate_source = None if rcol else source
         if not rcol:
-            self._warn("Loaded %d sample(s) from %s, but %s" % (len(self._samples), source, NO_PLATE_TEXT))
+            said = "Loaded %d sample(s) from %s, but %s" % (len(self._samples), source, NO_PLATE_TEXT)
+        check = list(dict.fromkeys(x for x in check if x))       # how the file was read, to be checked
+        if check or not rcol:
+            self._warn(" ".join([said if said.endswith(".") else said + "."] + check))
 
     @staticmethod
     def _bad_sizes(raw, num, mask, col):
@@ -2393,11 +2516,18 @@ class StudyTab(QWidget):
         self.cmp_cap.setText("Pairwise comparisons (%s; on the %s)" % (post, ps._unit_word(unit)))
         self._set_table(self.tbl_cmp, self._pairwise_display(pairwise))
 
-        warns = list(omni.get("warnings") or []) + list(self._plate_warns)
+        warns = self._warnings_and_notes(omni)[0] + list(self._plate_warns)
         self.warn_lbl.setText(self._words("\n".join("⚠ " + w for w in warns)))
         self._refresh_report()
         self._status("Analyzed %d samples (%s)." % (len(order), omni.get("test")), 5000)
         return True
+
+    @staticmethod
+    def _warnings_and_notes(omni):
+        """(warnings, notes) as shown. L12 stats-9: the engine keeps "No spread: ..." beside its warnings
+        (their number is a column of omnibus_test_<metric>.csv) and among its notes; it is a warning."""
+        flat = list(omni.get("no_spread") or [])
+        return list(omni.get("warnings") or []) + flat, [n for n in omni.get("notes") or [] if n not in flat]
 
     def _figure_text(self, fig=None):
         """The figure sentence (+ what the annotation means) of `fig` (default: the figure on
@@ -2482,7 +2612,7 @@ class StudyTab(QWidget):
         if self.canvas is not None:          # L12 UXA-18: a screen reader hears the result
             self.canvas.setAccessibleName(self._words(sentence[0]))
         # L12 UXA-14: the engine's notes about spread, verbatim, beside the chips
-        notes = (pl["omni"] if kind == "single" else pl.get("info") or {}).get("notes") or []
+        notes = self._warnings_and_notes(pl["omni"] if kind == "single" else pl.get("info") or {})[1]
         self.caution_lbl.setText(self._words("\n".join("Note: " + n for n in notes if "spread" in n)))
 
     def _report_lines_single(self, pl):
@@ -2536,8 +2666,9 @@ class StudyTab(QWidget):
             L.append("Plate-to-plate variation: %.0f %% of the variance within a sample lies between "
                      "plates (ICC = %.2f; %d plates, %d plaques)."
                      % (100 * icc["icc"], icc["icc"], icc["n_plates"], icc["n_plaques"]))
-        L += ["⚠ " + w for w in omni.get("warnings") or []]
-        L += ["Note: " + n for n in omni.get("notes") or []]
+        warns, notes = self._warnings_and_notes(omni)
+        L += ["⚠ " + w for w in warns]
+        L += ["Note: " + n for n in notes]
         # L12 analyze3: the COLUMN name, so the screen words the values and units as the ZIP's report
         sentence = [ps.paste_sentence(self._column(pl["metric_key"]), summ, omni, unit, have_rep, o,
                                       centers=centers)]
@@ -3200,7 +3331,7 @@ class StudyTab(QWidget):
                         fp = os.path.join(out, f)
                         with open(fp, encoding="utf-8") as fh:
                             cfg = json.load(fh)
-                        cfg["out"] = os.path.basename(path)
+                        cfg.pop("out", None)     # L12 stats-3: no folder a repeat of the run could use
                         cfg["data"] = "Analyze tab study (in-memory, %d plaque rows)" % len(tidy)
                         cfg["source"] = "Plaque Toolkit — Analyze tab"
                         cfg["toolkit_version"] = (cfg.get("versions") or {}).get("toolkit")

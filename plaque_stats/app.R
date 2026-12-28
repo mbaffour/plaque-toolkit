@@ -622,26 +622,32 @@ check_plaque_table <- function(df, name = "the file") {
 }
 
 # As _refuse_pooled() in plaque_stats.py: the rows to plot may hold ONE measurement only. A column says what
-# the rows measure when it is called metric, when it holds a measurement of this toolkit, or, beside a
-# `value` column, when it has one of the usual other names.
+# the rows measure when it is called metric or, when the number column's own name (value, number, result ...)
+# does not say what it holds, when it holds a measurement of this toolkit or has one of the usual other names.
+# A label of a WIDE file (class = turbidity / clear beside diameter_mm) proves nothing.
+SAYS_WHAT <- "diam|area|turbid|(^|[^a-z])(counts?|pfu|tit(er|re)s?)([^a-z]|$)"      # _SAYS_WHAT there
 refuse_pooled <- function(df, vcol, group, replicate, mcol = NULL) {
   filled <- nzchar(trimws(as.character(df[[vcol]]))) & !is.na(df[[vcol]])
+  unsaid <- !grepl(SAYS_WHAT, tolower(vcol))
   for (nm in setdiff(names(df), c(vcol, group, mcol))) {
     x <- df[[nm]]; if (is.numeric(x)) next
     mets <- unique(trimws(as.character(x[filled]))); mets <- mets[!is.na(mets) & nzchar(mets)]
     low <- tolower(trimws(nm))
     if (length(mets) < 2) next
     if (low != "metric" && !anyNA(suppressWarnings(as.numeric(mets)))) next
-    sure <- low == "metric" || any(tolower(mets) %in% names(COLUMN_NAMES))
-    likely <- low %in% c("metrics", "measure", "measurement", "variable", "parameter", "quantity") &&
-      tolower(vcol) == "value" && !identical(nm, replicate)
-    if (!sure && !likely) next
+    known <- unsaid && any(tolower(mets) %in% names(COLUMN_NAMES))
+    likely <- unsaid && low %in% c("metrics", "measure", "measurement", "variable", "parameter", "quantity") &&
+      !identical(nm, replicate)
+    if (low != "metric" && !known && !likely) next
     rename <- c(if (tolower(vcol) != "value") sprintf("'%s' to 'value'", vcol), if (low != "metric") sprintf("'%s' to 'metric'", nm))
     stop_data("Column '", nm, "' holds ", length(mets), " metrics (", paste(utils::head(mets, 8), collapse = ", "),
               if (length(mets) > 8) ", ...", ") and '", vcol, "' has the numbers of all of them; pooling them would mix units. ",
               if (length(rename)) paste0("Rename the column ", paste(rename, collapse = " and "), " in the file, load it again and choose the metric.")
               else "Choose another replicate column.",
-              " (If '", nm, "' is not what the rows measure, rename it.)")
+              " (If '", nm, "' is not what the rows measure, ",
+              if (known && low != "metric" && tolower(vcol) != "value")      # (its values give it away under any name)
+                paste0("name the column '", vcol, "' after the one measurement it holds, such as diameter_mm, area_mm2 or count.)")
+              else "rename it.)")
   }
 }
 
